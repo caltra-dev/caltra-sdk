@@ -73,8 +73,10 @@ button:not(:where(.caltra-chat *)) { color: inherit; }
 .profile-list { display: flex; flex-direction: column; gap: 5px; }
 .rail-note { margin: 0; color: var(--muted); font-size: 11px; line-height: 1.5; }
 .rail-error { margin: 0; padding: 10px 12px; color: var(--coral); border: 1px solid var(--coral); font-size: 11px; }
-.live-view-frame { display: flex; flex-direction: column; min-height: 320px; flex: 1; border: 1px solid var(--line); background: #0d0d0a; }
-.live-view-frame .caltra-browser-live-view { display: flex; flex: 1; flex-direction: column; min-height: 320px; padding-top: 8px; }
+.live-view-frame { display: flex; flex-direction: column; border: 1px solid var(--line); background: #0d0d0a; }
+.live-view-frame .caltra-browser-live-view { display: flex; flex-direction: column; padding-top: 8px; }
+/* Anchor renders a 16:10 browser; matching the frame avoids empty space around the page. */
+.live-view-frame iframe { flex: none; width: 100%; height: auto; aspect-ratio: 16 / 10; }
 
 .session-rail {
   position: relative;
