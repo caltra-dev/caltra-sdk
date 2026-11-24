@@ -28,7 +28,11 @@ export function BrowserPanel({ client, capabilitiesPath = "/api/agent-capabiliti
   const { success } = useSuccessToast();
   const mounted = useRef(true);
   const toggleSequence = useRef(0);
-  useEffect(() => () => { mounted.current = false; }, []);
+  // Set on every mount: StrictMode mounts, unmounts and remounts in development.
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
 
   const loadProfiles = useCallback(async () => {
     try {

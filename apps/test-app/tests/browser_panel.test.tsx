@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { StrictMode } from "react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { CaltraBrowserProfile, CaltraClient } from "@caltra/client";
 import { BrowserPanel } from "../src/components/browser_panel.js";
@@ -31,7 +32,8 @@ function setup(options: { profiles?: CaltraBrowserProfile[]; browser?: boolean |
     if ((options.putStatus ?? 200) !== 200) return Response.json({ error: "Agent update failed." }, { status: options.putStatus });
     return Response.json({ browser: body?.browser });
   });
-  render(<SuccessToastProvider><BrowserPanel client={{ browserProfiles } as unknown as CaltraClient} fetch={fetchImplementation as typeof fetch} /></SuccessToastProvider>);
+  // StrictMode matches the demo's entry point, which mounts components twice in development.
+  render(<StrictMode><SuccessToastProvider><BrowserPanel client={{ browserProfiles } as unknown as CaltraClient} fetch={fetchImplementation as typeof fetch} /></SuccessToastProvider></StrictMode>);
   return { browserProfiles, calls };
 }
 
