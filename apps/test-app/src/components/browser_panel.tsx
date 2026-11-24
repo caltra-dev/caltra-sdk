@@ -1,7 +1,7 @@
 import type { CaltraBrowserProfile, CaltraClient } from "@caltra/client";
 import { BrowserLiveView } from "@caltra/react/ui";
 import { Globe, Plus, RefreshCw } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { type KeyboardEvent, type PointerEvent, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useSuccessToast } from "./success_toast.js";
 
 interface BrowserPanelProps {
@@ -13,6 +13,24 @@ interface BrowserPanelProps {
 
 /** Module-level so the default stays the same function across renders (effects depend on it). */
 const defaultFetch: typeof fetch = (input, init) => globalThis.fetch(input, init);
+
+const RAIL_WIDTH_KEY = "caltra-demo:browser-rail-width";
+export const MIN_RAIL_WIDTH = 300;
+export const DEFAULT_RAIL_WIDTH = 440;
+const RAIL_WIDTH_STEP = 24;
+/** The rail may take up to 70% of the window so the chat keeps usable room. */
+const maxRailWidth = () => Math.max(MIN_RAIL_WIDTH, Math.round(window.innerWidth * 0.7));
+const clampRailWidth = (width: number) => Math.min(maxRailWidth(), Math.max(MIN_RAIL_WIDTH, Math.round(width)));
+
+/** A remembered width is a per-viewer convenience; storage can be missing or blocked. */
+function storedRailWidth(): number {
+  try {
+    const value = Number(window.localStorage.getItem(RAIL_WIDTH_KEY));
+    return Number.isFinite(value) && value > 0 ? clampRailWidth(value) : clampRailWidth(DEFAULT_RAIL_WIDTH);
+  } catch {
+    return clampRailWidth(DEFAULT_RAIL_WIDTH);
+  }
+}
 
 type ToolsState = { kind: "loading" } | { kind: "ready"; browser: boolean | null } | { kind: "saving"; browser: boolean | null };
 
@@ -29,6 +47,10 @@ export function BrowserPanel({ client, capabilitiesPath = "/api/agent-capabiliti
   const [tools, setTools] = useState<ToolsState>({ kind: "loading" });
   const [error, setError] = useState<string>();
   const { success } = useSuccessToast();
+  const railRef = useRef<HTMLElement>(null);
+  const [railWidth, setRailWidth] = useState(storedRailWidth);
+  const [resizing, setResizing] = useState(false);
+  const dragStart = useRef<{ x: number; width: number } | null>(null);
   const mounted = useRef(true);
   const toggleSequence = useRef(0);
   // Set on every mount: StrictMode mounts, unmounts and remounts in development.
@@ -36,6 +58,50 @@ export function BrowserPanel({ client, capabilitiesPath = "/api/agent-capabiliti
     mounted.current = true;
     return () => { mounted.current = false; };
   }, []);
+
+  // The rail's width is a grid column of the app frame, so it is set there as a CSS variable.
+  useLayoutEffect(() => {
+    const frame = railRef.current?.parentElement;
+    frame?.style.setProperty("--browser-rail-width", `${railWidth}px`);
+    return () => { frame?.style.removeProperty("--browser-rail-width"); };
+  }, [railWidth]);
+
+  useEffect(() => {
+    try { window.localStorage.setItem(RAIL_WIDTH_KEY, String(railWidth)); } catch { /* Width is not remembered. */ }
+  }, [railWidth]);
+
+  useEffect(() => {
+    const keepInBounds = () => setRailWidth((width) => clampRailWidth(width));
+    window.addEventListener("resize", keepInBounds);
+    return () => window.removeEventListener("resize", keepInBounds);
+  }, []);
+
+  // Dragging the handle left widens the rail. Pointer capture keeps events on the handle while the
+  // pointer crosses the live view iframe.
+  const startResize = (event: PointerEvent<HTMLDivElement>) => {
+    event.preventDefault();
+    event.currentTarget.setPointerCapture?.(event.pointerId);
+    dragStart.current = { x: event.clientX, width: railWidth };
+    setResizing(true);
+  };
+  const moveResize = (event: PointerEvent<HTMLDivElement>) => {
+    if (!dragStart.current) return;
+    setRailWidth(clampRailWidth(dragStart.current.width + dragStart.current.x - event.clientX));
+  };
+  const endResize = (event: PointerEvent<HTMLDivElement>) => {
+    if (!dragStart.current) return;
+    dragStart.current = null;
+    setResizing(false);
+    if (event.currentTarget.hasPointerCapture?.(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
+  };
+  const resizeWithKeys = (event: KeyboardEvent<HTMLDivElement>) => {
+    const next = event.key === "ArrowLeft" ? railWidth + RAIL_WIDTH_STEP
+      : event.key === "ArrowRight" ? railWidth - RAIL_WIDTH_STEP
+        : event.key === "Home" ? MIN_RAIL_WIDTH : event.key === "End" ? maxRailWidth() : null;
+    if (next === null) return;
+    event.preventDefault();
+    setRailWidth(clampRailWidth(next));
+  };
 
   const loadProfiles = useCallback(async () => {
     try {
@@ -111,7 +177,24 @@ export function BrowserPanel({ client, capabilitiesPath = "/api/agent-capabiliti
   const selected = profiles?.find((profile) => profile.id === selectedId);
 
   return (
-    <aside className="browser-rail" aria-label="Browser">
+    <aside ref={railRef} className={`browser-rail${resizing ? " resizing" : ""}`} aria-label="Browser">
+      <div
+        className="rail-resize-handle"
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="Resize browser panel"
+        aria-valuemin={MIN_RAIL_WIDTH}
+        aria-valuemax={maxRailWidth()}
+        aria-valuenow={railWidth}
+        title="Drag to resize. Double-click to reset."
+        tabIndex={0}
+        onPointerDown={startResize}
+        onPointerMove={moveResize}
+        onPointerUp={endResize}
+        onPointerCancel={endResize}
+        onKeyDown={resizeWithKeys}
+        onDoubleClick={() => setRailWidth(clampRailWidth(DEFAULT_RAIL_WIDTH))}
+      />
       <div className="rail-label"><span><Globe size={11} /> Browser</span>
         <button className="icon-button" type="button" aria-label="Refresh profiles" onClick={() => void loadProfiles()}><RefreshCw size={12} /></button>
       </div>

@@ -92,3 +92,27 @@ it("loads profiles and the switch state once on mount with the default fetch", a
     fetchSpy.mockRestore();
   }
 });
+
+it("resizes the panel from its edge with the keyboard and a drag, and remembers the width", async () => {
+  window.localStorage.removeItem("caltra-demo:browser-rail-width");
+  setup();
+  const handle = await screen.findByRole("separator", { name: "Resize browser panel" });
+  const frame = handle.closest(".browser-rail")!.parentElement!;
+  expect(handle.getAttribute("aria-valuenow")).toBe("440");
+  expect(frame.style.getPropertyValue("--browser-rail-width")).toBe("440px");
+  fireEvent.keyDown(handle, { key: "ArrowLeft" });
+  expect(handle.getAttribute("aria-valuenow")).toBe("464");
+  fireEvent.keyDown(handle, { key: "Home" });
+  expect(handle.getAttribute("aria-valuenow")).toBe("300");
+  fireEvent.keyDown(handle, { key: "End" });
+  expect(Number(handle.getAttribute("aria-valuenow"))).toBe(Math.round(window.innerWidth * 0.7));
+  fireEvent.doubleClick(handle);
+  fireEvent.pointerDown(handle, { clientX: 600, pointerId: 1 });
+  fireEvent.pointerMove(handle, { clientX: 500, pointerId: 1 });
+  fireEvent.pointerUp(handle, { clientX: 500, pointerId: 1 });
+  expect(handle.getAttribute("aria-valuenow")).toBe("540");
+  fireEvent.pointerMove(handle, { clientX: 100, pointerId: 1 });
+  expect(handle.getAttribute("aria-valuenow")).toBe("540");
+  expect(frame.style.getPropertyValue("--browser-rail-width")).toBe("540px");
+  expect(window.localStorage.getItem("caltra-demo:browser-rail-width")).toBe("540");
+});

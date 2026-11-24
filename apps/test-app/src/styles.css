@@ -34,7 +34,20 @@ button:not(:where(.caltra-chat *)) { color: inherit; }
   min-height: 100vh;
 }
 
-.app-frame.with-browser { grid-template-columns: 310px minmax(0, 1fr) minmax(320px, 440px); }
+.app-frame.with-browser { grid-template-columns: 310px minmax(0, 1fr) var(--browser-rail-width, 440px); }
+.rail-resize-handle {
+  position: absolute;
+  inset: 0 auto 0 0;
+  z-index: 3;
+  width: 10px;
+  cursor: col-resize;
+  touch-action: none;
+}
+.rail-resize-handle::after { content: ""; position: absolute; inset: 0 4px; background: transparent; transition: background 120ms; }
+.rail-resize-handle:hover::after, .rail-resize-handle:focus-visible::after, .browser-rail.resizing .rail-resize-handle::after { background: var(--acid); }
+.rail-resize-handle:focus-visible { outline: none; }
+.browser-rail.resizing { user-select: none; }
+.browser-rail.resizing iframe { pointer-events: none; }
 
 .browser-rail {
   display: flex;
@@ -46,6 +59,7 @@ button:not(:where(.caltra-chat *)) { color: inherit; }
   padding: 24px 18px;
   background: rgba(24, 24, 17, 0.96);
   border-left: 1px solid var(--line);
+  position: relative;
 }
 .browser-rail .rail-label { align-items: center; color: var(--acid); }
 .browser-rail .rail-label span { display: inline-flex; align-items: center; gap: 6px; }
@@ -302,6 +316,7 @@ button:not(:where(.caltra-chat *)) { color: inherit; }
 @media (max-width: 1100px) {
   .app-frame.with-browser { grid-template-columns: 310px minmax(0, 1fr); }
   .browser-rail, .demo-app .browser-rail { grid-column: 1 / -1; height: auto; border-left: 0; border-top: 1px solid var(--line); }
+  .rail-resize-handle { display: none; }
 }
 
 @media (max-width: 760px) {
