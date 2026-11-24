@@ -26,6 +26,12 @@ Stub browser requests are isolated under `/demo/stub`; real browser requests use
 
 `npm run dev -w @caltra/test-app` remains available for direct Vite development, with the same environment selection.
 
+## Browser panel
+
+On the real API the right-hand **Browser** panel lists the demo user's browser profiles, creates new ones and shows the selected profile's live browser with **Take over** and **Hand back** (the `BrowserLiveView` component from `@caltra/react/ui`). The list refreshes every 10 seconds, so a browser the assistant starts appears on its own. The local stub has no browser endpoints and hides the panel.
+
+**Assistant can use browser tools** turns the hosted assistant's `browser` capability on or off from the next message. The server API replaces an agent's whole capability list, so the switch re-syncs the assistant to `CALTRA_DEMO_CAPABILITIES` (default `web_search,attachments`) plus `browser` when on. Until the switch is used, the demo leaves the assistant's capabilities untouched and shows the state as not set. The assistant browses as the demo user, so it can open any profile that user owns or operates. Real browsers need an API whose Anchor key is real; Sprite previews get one from `.env.anchor-development.gitvaulty`.
+
 ## Packaged chat preview
 
 The demo imports `CaltraChat` from `@caltra/react/ui`, which loads its CSS automatically. Default styling uses the

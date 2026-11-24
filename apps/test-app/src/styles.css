@@ -34,6 +34,34 @@ button:not(:where(.caltra-chat *)) { color: inherit; }
   min-height: 100vh;
 }
 
+.app-frame.with-browser { grid-template-columns: 310px minmax(0, 1fr) minmax(320px, 440px); }
+
+.browser-rail {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  height: 100dvh;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 24px 18px;
+  background: rgba(24, 24, 17, 0.96);
+  border-left: 1px solid var(--line);
+}
+.browser-rail .rail-label { align-items: center; color: var(--acid); }
+.browser-rail .rail-label span { display: inline-flex; align-items: center; gap: 6px; }
+.browser-rail .new-session { margin-bottom: 0; }
+.icon-button { display: grid; place-items: center; padding: 4px; background: transparent; border: 1px solid var(--line); cursor: pointer; }
+.icon-button:hover { background: #202018; }
+.tools-switch { display: flex; gap: 10px; align-items: flex-start; padding: 12px; border: 1px solid var(--line); background: #0d0d0a; cursor: pointer; }
+.tools-switch input { margin-top: 2px; accent-color: var(--acid); }
+.tools-switch strong { display: block; font-size: 12px; }
+.tools-switch small { display: block; margin-top: 4px; color: var(--muted); font-size: 10px; }
+.profile-list { display: flex; flex-direction: column; gap: 5px; }
+.rail-note { margin: 0; color: var(--muted); font-size: 11px; line-height: 1.5; }
+.rail-error { margin: 0; padding: 10px 12px; color: var(--coral); border: 1px solid var(--coral); font-size: 11px; }
+.live-view-frame { display: flex; flex-direction: column; min-height: 320px; flex: 1; border: 1px solid var(--line); background: #0d0d0a; }
+.live-view-frame .caltra-browser-live-view { display: flex; flex: 1; flex-direction: column; min-height: 320px; padding-top: 8px; }
+
 .session-rail {
   position: relative;
   z-index: 2;
@@ -185,6 +213,7 @@ button:not(:where(.caltra-chat *)) { color: inherit; }
 .demo-thinking-button:disabled { opacity: .5; cursor: default; }
 .demo-app .app-frame, .demo-app .boot-state, .demo-app .no-session { min-height: calc(100dvh - var(--toolbar-height)); }
 .demo-app .session-rail, .demo-app .chat-shell { height: calc(100dvh - var(--toolbar-height)); }
+.demo-app .browser-rail { height: calc(100dvh - var(--toolbar-height)); }
 .success-toast-region {
   position: fixed;
   z-index: 20;
@@ -270,12 +299,20 @@ button:not(:where(.caltra-chat *)) { color: inherit; }
   .success-toast { animation: none; }
 }
 
+@media (max-width: 1100px) {
+  .app-frame.with-browser { grid-template-columns: 310px minmax(0, 1fr); }
+  .browser-rail, .demo-app .browser-rail { grid-column: 1 / -1; height: auto; border-left: 0; border-top: 1px solid var(--line); }
+}
+
 @media (max-width: 760px) {
   .demo-app .app-frame {
     grid-template-columns: minmax(0, 1fr);
     grid-template-rows: auto minmax(0, 1fr);
     height: calc(100dvh - var(--toolbar-height));
   }
+  /* The browser rail stacks under the chat, so the frame grows past one screen. */
+  .demo-app .app-frame.with-browser { grid-template-rows: auto minmax(0, 1fr) auto; height: auto; }
+  .browser-rail, .demo-app .browser-rail { height: auto; border-left: 0; border-top: 1px solid var(--line); }
   .session-rail { height: auto; min-height: auto; max-height: 42dvh; border-right: 0; border-bottom: 1px solid var(--line); }
   .brand-lockup { margin-bottom: 18px; }
   .new-session { margin-bottom: 18px; }

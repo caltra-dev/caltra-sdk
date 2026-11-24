@@ -14,6 +14,28 @@ export class TestAppAuthorizationProxy {
   ) {}
 
   private workspace?: Promise<string>;
+  /** The Browser tools state this demo run last applied; null until the switch is first used. */
+  private browserTools: boolean | null = null;
+
+  browserToolsState(): boolean | null {
+    return this.browserTools;
+  }
+
+  /**
+   * Re-syncs the demo agent's capabilities to the configured demo list, plus `browser` when
+   * enabled. The server API replaces the whole list, so the demo owns it while the switch is used.
+   */
+  async setBrowserTools(enabled: boolean): Promise<void> {
+    const server = new CaltraServerClient({ apiKey: this.config.apiKey, apiUrl: this.config.apiUrl, fetch: this.fetchImplementation });
+    const capabilities = this.config.demoCapabilities.filter((capability) => capability !== "browser");
+    await server.agents.get({
+      workspaceId: await this.resolveWorkspace(),
+      owner: { tenantUserExternalId: this.config.tenantUserExternalId },
+      createIfMissing: { name: "SDK demo assistant" },
+      capabilities: enabled ? [...capabilities, "browser"] : capabilities,
+    });
+    this.browserTools = enabled;
+  }
 
   private resolveWorkspace(): Promise<string> {
     if (this.config.workspaceId) return Promise.resolve(this.config.workspaceId);

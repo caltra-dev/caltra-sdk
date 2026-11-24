@@ -18,8 +18,55 @@ export class TestAppAuthorizationPlugin {
           }
           await this.respond(request, response);
         });
+        server.middlewares.use("/api/agent-capabilities", async (request, response) => {
+          await this.capabilities(request, response);
+        });
       },
     };
+  }
+
+  /** GET reports the Browser tools state; PUT {"browser": boolean} re-syncs the demo agent. */
+  private async capabilities(request: IncomingMessage, response: ServerResponse): Promise<void> {
+    const send = (status: number, body: unknown) => {
+      response.statusCode = status;
+      response.setHeader("cache-control", "no-store");
+      response.setHeader("content-type", "application/json");
+      response.end(JSON.stringify(body));
+    };
+    if (request.method === "GET") return send(200, { browser: this.proxy.browserToolsState() });
+    if (request.method !== "PUT") return send(405, { error: "Use GET or PUT." });
+    try {
+      // Same-origin only: rejects requests without an Origin/Referer or from another host.
+      TestAppApiProxy.browserOrigin(request);
+    } catch (error) {
+      return send(403, { error: error instanceof Error ? error.message : "Cross-origin demo access is not allowed." });
+    }
+    let body: unknown;
+    try {
+      body = JSON.parse(await TestAppAuthorizationPlugin.readBody(request));
+    } catch {
+      return send(400, { error: "Send JSON like {\"browser\": true}." });
+    }
+    if (!body || typeof body !== "object" || typeof (body as { browser?: unknown }).browser !== "boolean") {
+      return send(400, { error: "Send JSON like {\"browser\": true}." });
+    }
+    try {
+      await this.proxy.setBrowserTools((body as { browser: boolean }).browser);
+      send(200, { browser: this.proxy.browserToolsState() });
+    } catch (error) {
+      send(502, { error: error instanceof Error ? error.message : "Updating the agent's capabilities failed." });
+    }
+  }
+
+  private static async readBody(request: IncomingMessage): Promise<string> {
+    const chunks: Buffer[] = [];
+    let size = 0;
+    for await (const chunk of request) {
+      size += (chunk as Buffer).length;
+      if (size > 4096) throw new Error("Request body is too large.");
+      chunks.push(chunk as Buffer);
+    }
+    return Buffer.concat(chunks).toString("utf8");
   }
 
   private async respond(request: IncomingMessage, response: ServerResponse): Promise<void> {
