@@ -11,6 +11,9 @@ interface BrowserPanelProps {
   fetch?: typeof fetch;
 }
 
+/** Module-level so the default stays the same function across renders (effects depend on it). */
+const defaultFetch: typeof fetch = (input, init) => globalThis.fetch(input, init);
+
 type ToolsState = { kind: "loading" } | { kind: "ready"; browser: boolean | null } | { kind: "saving"; browser: boolean | null };
 
 /**
@@ -18,7 +21,7 @@ type ToolsState = { kind: "loading" } | { kind: "ready"; browser: boolean | null
  * assistant browser tools. Profiles belong to the signed-in tenant user; the assistant browses as
  * that user, so a profile the user owns or operates is one the assistant can open.
  */
-export function BrowserPanel({ client, capabilitiesPath = "/api/agent-capabilities", fetch: fetchImplementation = globalThis.fetch.bind(globalThis) }: BrowserPanelProps) {
+export function BrowserPanel({ client, capabilitiesPath = "/api/agent-capabilities", fetch: fetchImplementation = defaultFetch }: BrowserPanelProps) {
   const [profiles, setProfiles] = useState<CaltraBrowserProfile[] | null>(null);
   const [selectedId, setSelectedId] = useState<string>();
   const [name, setName] = useState("");

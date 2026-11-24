@@ -76,3 +76,19 @@ it("keeps the previous switch state and reports a failed update", async () => {
   expect((await screen.findByRole("alert")).textContent).toContain("Agent update failed.");
   expect((toggle as HTMLInputElement).checked).toBe(false);
 });
+
+it("loads profiles and the switch state once on mount with the default fetch", async () => {
+  const list = vi.fn(async () => [profile("p-1", "Supplier portal")]);
+  const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async () => Response.json({ browser: false }));
+  try {
+    const client = { browserProfiles: { list, liveView: vi.fn(async () => ({ url: "https://live.example/v", mode: "read_only" as const, sessionId: "s" })), releaseControl: vi.fn(async () => {}) } };
+    render(<StrictMode><SuccessToastProvider><BrowserPanel client={client as unknown as CaltraClient} /></SuccessToastProvider></StrictMode>);
+    expect(await screen.findByText("Supplier portal")).toBeTruthy();
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    // StrictMode runs mount effects twice; anything more means the effect re-runs on every render.
+    expect(list.mock.calls.length).toBeLessThanOrEqual(2);
+    expect(fetchSpy.mock.calls.length).toBeLessThanOrEqual(2);
+  } finally {
+    fetchSpy.mockRestore();
+  }
+});
