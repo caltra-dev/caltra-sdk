@@ -271,8 +271,10 @@ for (const viewport of [{ width: 360, height: 800 }, { width: 1280, height: 900 
     const input = page.getByRole("textbox", { name: "Message", exact: true });
     await input.fill("Keep this draft");
     await input.press("Shift+Enter");
+    await page.getByRole("button", { name: "Settings", exact: true }).click();
     await page.getByLabel("Theme", { exact: true }).selectOption("brand");
     await page.getByLabel("Language", { exact: true }).selectOption("it");
+    await page.getByRole("button", { name: "Close settings" }).click();
     await expect(page.getByRole("textbox", { name: "Messaggio", exact: true })).toHaveValue("Keep this draft\n");
     await expect(page.locator(".caltra-chat__markdown strong")).toHaveText("conversation");
     const composer = await page.locator(".caltra-chat__composer").boundingBox();
@@ -323,6 +325,7 @@ for (const viewport of [{ width: 360, height: 800 }, { width: 1280, height: 900 
     const historyBeforeSwitching = historyRequests;
     expect(historyBeforeSwitching).toBeGreaterThan(0);
 
+    await page.getByRole("button", { name: "Settings", exact: true }).click();
     await page.getByLabel("Color mode", { exact: true }).selectOption("light");
     await expect(chat).toHaveCSS("background-color", "rgb(255, 255, 255)");
     await expect(chat).toHaveCSS("color-scheme", "light");
@@ -340,6 +343,8 @@ for (const viewport of [{ width: 360, height: 800 }, { width: 1280, height: 900 
     await expect(chat).toHaveCSS("background-color", "rgb(28, 20, 16)");
     await page.getByLabel("Color mode", { exact: true }).selectOption("light");
     await expect(chat).toHaveCSS("background-color", "rgb(255, 250, 245)");
+    await expect(page.getByLabel("Color mode", { exact: true })).toBeInViewport();
+    await page.getByRole("button", { name: "Close settings" }).click();
     await expect(page.locator(".caltra-chat__composer")).toHaveCSS("border-radius", "12px");
     await expect(page.locator(".session-rail")).toHaveCSS("background-color", "rgba(24, 24, 17, 0.96)");
     await expect(page.getByRole("textbox", { name: "Message", exact: true })).toHaveValue("Keep this draft");
@@ -347,7 +352,6 @@ for (const viewport of [{ width: 360, height: 800 }, { width: 1280, height: 900 
     expect(historyRequests).toBe(historyBeforeSwitching);
     expect(await viewportElement.evaluate(el => el.scrollTop)).toBeCloseTo(originalScroll, 0);
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(viewport.width);
-    await expect(page.getByLabel("Color mode", { exact: true })).toBeInViewport();
     await page.screenshot({ path: `test-results/theme-controls-${viewport.width}.png` });
   });
 }
@@ -391,7 +395,9 @@ for (const width of [360, 1280]) test(`upstream tool fallback exposes arguments/
   await expect(cards.nth(1).getByRole("button")).toHaveAttribute("aria-expanded", "true");
   await expect(cards.nth(1).locator("pre").last()).toContainText("Intentional demo failure");
   for (const mode of ["dark", "light"]) {
+    await page.getByRole("button", { name: "Settings", exact: true }).click();
     await page.getByLabel("Color mode", { exact: true }).selectOption(mode);
+    await page.getByRole("button", { name: "Close settings" }).click();
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
     await expect(page.getByRole("textbox", { name: "Message", exact: true })).toBeInViewport();
   }

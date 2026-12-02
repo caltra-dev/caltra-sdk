@@ -3,11 +3,12 @@ import {
   type CaltraSession,
 } from "@caltra/client";
 import { LoaderCircle } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { Chat } from "./components/chat.js";
 import { SessionList } from "./components/session_list.js";
 import { useSuccessToast } from "./components/success_toast.js";
 import { TestAppAuthorizationCodeProvider } from "./authorization_code_provider.js";
+import { DemoSettingsBar, DemoSettingsDialog, DemoSettingsRoot } from "./components/ui/demo_settings.js";
 
 import { TestAppPreviewFetch } from "./preview_fetch.js";
 
@@ -17,27 +18,32 @@ type Connection = "stub" | "real";
 
 export function App() {
   const [connection, setConnection] = useState<Connection>(__CALTRA_DEFAULT_CONNECTION__);
-  return <div className="demo-app">
-    <div className="demo-connection-bar">
-      <label className="demo-appearance">Connection
-        <select aria-label="Connection" value={connection} onChange={event => {
-          const url = new URL(window.location.href);
-          url.searchParams.delete("session");
-          window.history.replaceState(null, "", url);
-          setConnection(event.target.value as Connection);
-        }}>
-          <option value="stub">Local stub</option>
-          {__CALTRA_REAL_API_AVAILABLE__ && <option value="real">Real Caltra API</option>}
-        </select>
-      </label>
-      <p>{__CALTRA_REAL_API_AVAILABLE__ ? "Switching connection clears the current draft and opens that connection’s sessions."
-        : "Launch with CALTRA_API_KEY or --caltra-api-key to enable Real Caltra API."}</p>
-    </div>
-    <ConnectedApp key={connection} connection={connection} />
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const connectionSettings = <div className="demo-connection-settings">
+    <label className="demo-appearance">Connection
+      <select value={connection} aria-describedby="demo-connection-help" onChange={event => {
+        const url = new URL(window.location.href);
+        url.searchParams.delete("session");
+        window.history.replaceState(null, "", url);
+        setSettingsOpen(false);
+        setConnection(event.target.value as Connection);
+      }}>
+        <option value="stub">Local stub</option>
+        {__CALTRA_REAL_API_AVAILABLE__ && <option value="real">Real Caltra API</option>}
+      </select>
+    </label>
+    <p id="demo-connection-help" className="demo-settings-hint">{__CALTRA_REAL_API_AVAILABLE__ ? "Switching connection clears the current draft and opens that connection’s sessions."
+      : "Launch with CALTRA_API_KEY or --caltra-api-key to enable Real Caltra API."}</p>
   </div>;
+  return <DemoSettingsRoot open={settingsOpen} onOpenChange={setSettingsOpen}>
+    <div className="demo-app">
+      <DemoSettingsBar />
+      <ConnectedApp key={connection} connection={connection} connectionSettings={connectionSettings} />
+    </div>
+  </DemoSettingsRoot>;
 }
 
-function ConnectedApp({ connection }: { connection: Connection }) {
+function ConnectedApp({ connection, connectionSettings }: { connection: Connection; connectionSettings: ReactNode }) {
   const { success } = useSuccessToast();
   const sdkClient = useMemo(() => {
     const authorizationCodeProvider = new TestAppAuthorizationCodeProvider(undefined, connection === "stub" ? "/demo/stub" : "");
@@ -105,24 +111,20 @@ function ConnectedApp({ connection }: { connection: Connection }) {
     }
   };
 
-  if (error && !client) {
-    return (
-      <div className="boot-state failure">
-        <span>CONNECTION REFUSED</span>
-        <h1>Signal room unavailable.</h1>
-        <p>{error.message}</p>
-        <p>Check the demo server’s API key and workspace configuration.</p>
-      </div>
-    );
-  }
-
   if (!client) {
-    return (
-      <div className="boot-state">
-        <LoaderCircle className="spinner" />
-        <span>AUTHENTICATING CLIENT</span>
-      </div>
-    );
+    return <>
+      <DemoSettingsDialog>{connectionSettings}</DemoSettingsDialog>
+      {error ? <div className="boot-state failure">
+          <span>CONNECTION REFUSED</span>
+          <h1>Signal room unavailable.</h1>
+          <p>{error.message}</p>
+          <p>Check the demo server’s API key and workspace configuration.</p>
+        </div>
+        : <div className="boot-state">
+          <LoaderCircle className="spinner" />
+          <span>AUTHENTICATING CLIENT</span>
+        </div>}
+    </>;
   }
 
   return (
@@ -137,14 +139,15 @@ function ConnectedApp({ connection }: { connection: Connection }) {
         sessions={sessions}
       />
       {selected
-        ? <Chat client={client} key={selected.id} session={selected} localStub={connection === "stub"} />
-        : (
+        ? <Chat client={client} key={selected.id} session={selected} localStub={connection === "stub"} connectionSettings={connectionSettings} />
+        : <>
+            <DemoSettingsDialog>{connectionSettings}</DemoSettingsDialog>
             <main className="no-session">
               <span>NO ACTIVE CHANNEL</span>
               <h1>Choose a session or open a new one.</h1>
               {error && <p>{error.message}</p>}
             </main>
-          )}
+          </>}
     </div>
   );
 }

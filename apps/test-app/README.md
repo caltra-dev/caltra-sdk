@@ -14,7 +14,7 @@ npm run demo -- --local-stub         # explicitly ignore any inherited API key
 npm run demo -- --caltra-api-key=<key>
 ```
 
-`CALTRA_API_KEY` in the launch environment also enables and initially selects **Real Caltra API**. Signal Room’s **Connection** setting always offers **Local stub**, and automatically adds **Real Caltra API** when a key is supplied. Without a key (or with the explicit `--local-stub` isolation override), only Local stub is available. Switching connection remounts the client and session, clears drafts and the session deep link, and closes the previous event subscription. It does not cancel a server-side run. The selector stays usable during loading or authentication errors. Prefer environment injection for a saved credential; the Caltra repository's `npm run demo` launcher supplies its GitVaulty-managed demo key without copying it here. CLI keys are optional and may remain in shell history. The repository-pinned npm version rejects unknown flags before the script runs; the `--` separator is required.
+`CALTRA_API_KEY` in the launch environment also enables and initially selects **Real Caltra API**. Open the gear at the top left to change **Connection**. The selector always offers **Local stub** and adds **Real Caltra API** when a key is supplied. Without a key (or with the explicit `--local-stub` isolation override), only Local stub is available. Switching connection remounts the client and session, clears drafts and the session deep link, and closes the previous event subscription. Server-side runs continue independently. The selector stays usable during loading or authentication errors. Use environment injection for a saved credential. The Caltra repository's `npm run demo` launcher supplies its GitVaulty-managed demo key. CLI keys are optional and may remain in shell history. Use the `--` separator to pass CLI flags.
 
 The launcher builds the local workspace packages and opens Signal Room at `/`. It renders the packaged CaltraChat, a thin wrapper around native assistant-ui Thread. Both connection modes use the normal CaltraClient authorization exchange, REST schemas, and SSE parser.
 
@@ -94,8 +94,8 @@ position, not only scrollTop, because layout changes can trigger native anchorin
 
 ## Chat controls
 
-The demo shows Thinking display, Theme, Color mode, Language, and Stream thinking
-(enabled only in local-stub mode). Theme presets map
+The Settings dialog contains Thinking display, Theme, Color mode, and Language.
+Local stub also shows Stream thinking. Theme presets map
 to the standard Thread's CSS tokens; System mode follows the OS preference live.
 The Thread reset and tokens are scoped to its panel, including tooltip/dialog portals.
 
@@ -110,8 +110,7 @@ payloads. The Signal Room shell controls remain English, as in CaltraChat.
 **Stream thinking** sends `/think Thinking demo complete` through the shared runtime.
 It is enabled only with the HTTP stub. `/think` is not a production API command;
 the real demo model may answer it as ordinary text without returning reasoning.
-Real mode explains this restriction and disables the test button. Display settings
-control existing reasoning; they cannot enable reasoning in a model.
+Display settings control how existing reasoning appears in the transcript.
 The native Thread pending indicator uses the upstream pulsing dot,
 separate from a Reasoning disclosure. It disappears when an answer arrives.
 
