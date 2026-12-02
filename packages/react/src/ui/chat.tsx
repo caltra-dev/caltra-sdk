@@ -1,7 +1,8 @@
 "use client";
 
-import { SessionQuestionCard, questionLabels, type SessionQuestionCardProps } from "./session_question_card.js";
+import type { SessionQuestionCardProps } from "./session_question_card.js";
 import { SessionQuestionAnswers } from "./session_question_answers.js";
+import { SessionQuestionPanel } from "./session_question_panel.js";
 import { CaltraLiveContext, CaltraCallPanel, CaltraComposerControls } from "./live.js";
 import { AttachmentSession } from "./attachment_content.js";
 import { CaltraReasoning, type CaltraReasoningDisplay, type CaltraReasoningProps } from "./reasoning.js";
@@ -11,7 +12,7 @@ import {
   ComposerPrimitive, MessagePrimitive, ThreadPrimitive, makeAssistantDataUI, useAuiState, type ToolCallMessagePartProps,
 } from "@assistant-ui/react";
 import { createContext, useContext, useEffect, useMemo, useState, useSyncExternalStore, type ComponentType, type ComponentPropsWithoutRef, type CSSProperties } from "react";
-import { CaltraSessionRuntime, type CaltraMessageContext, type CaltraQuestionAnswersPart, type CaltraSessionQuestionBatch } from "@caltra/client";
+import { CaltraSessionRuntime, type CaltraMessageContext, type CaltraQuestionAnswersPart } from "@caltra/client";
 import { useAssistantUiRuntime, useCaltraReasoningMessages, type CaltraPhotoUploadOptions } from "@caltra/assistant-ui";
 import { type UseCaltraRuntimeOptions, type UseCaltraRuntimeResult } from "../use_caltra_runtime.js";
 import { caltraThemes, type CaltraColorMode, type CaltraTheme, type CaltraThemeName } from "../themes/index.js";
@@ -152,7 +153,6 @@ function ChatSession(props: CaltraChatProps) {
     <ThreadLocaleProvider value={props.locale ?? "en"}><ThreadTextOverrides.Provider value={textOverrides}>
     <ChatSlots.Provider value={slots}>
     <ToolContext.Provider value={toolSettings}>
-      <QuestionBatchRenderer />
       <QuestionAnswersRenderer />
     <ThreadPortalContainer.Provider value={container}><PopoverPortalContainer.Provider value={container}>
       <div ref={setContainer} className={`caltra-chat${dark ? " dark" : ""}${className ? ` ${className}` : ""}`} style={{ ...themeStyle(resolvedTheme), ...style }} data-theme={resolvedTheme.name} data-color-mode={colorMode} hidden={hidden} aria-label={labels.chat} lang={props.locale}>
@@ -186,13 +186,20 @@ function EarlierHistorySlot() { const { session, labels } = useContext(ToolConte
 function MessageSlot() { const { components, labels } = useContext(ChatSlots); const Component = components.Message!; return <Component labels={labels} />; }
 function ComposerSlot({ autoFocus }: { autoFocus?: boolean }) {
   const { components, ...props } = useContext(ChatSlots);
+  const { session, locale, Question } = useContext(ToolContext);
   const CustomComposer = components.Composer;
   return <>
     <CaltraCallPanel />
+    {session && <SessionQuestionPanel key={session.sessionId} session={session} locale={locale} Question={Question} />}
     {CustomComposer ? <CustomComposer {...props} /> : <Composer autoFocus={autoFocus} />}
   </>;
 }
-function AssistantSlot() { const { components, labels } = useContext(ChatSlots); return components.Message ? <MessageSlot /> : <CaltraMessage labels={labels} />; }
+function AssistantSlot() {
+  const { components, labels } = useContext(ChatSlots);
+  const questionOnly = useAuiState(state => state.message.metadata.custom.caltraQuestionOnly === true);
+  if (questionOnly) return null;
+  return components.Message ? <MessageSlot /> : <CaltraMessage labels={labels} />;
+}
 
 function UserSlot() {
   const { components } = useContext(ChatSlots);
@@ -219,49 +226,13 @@ export function CaltraComposer({ labels, submitMode, inputProps }: CaltraCompose
   return <ThreadTextOverrides.Provider value={nativeLabels(labels)}><Composer inputProps={inputProps} submitMode={submitMode} /></ThreadTextOverrides.Provider>;
 }
 
-const QuestionBatchRenderer = makeAssistantDataUI<{ messageId: string; toolCallId: string }>({
-  name: "caltra-session-questions",
-  render: function QuestionBatch({ data }) {
-    const { session, locale, Question = SessionQuestionCard } = useContext(ToolContext);
-    if (!session) return null;
-    return <QuestionBatchView key={data.toolCallId} session={session} locale={locale} Question={Question} {...data} />;
-  },
-});
-
-const QuestionAnswersRenderer = makeAssistantDataUI<CaltraQuestionAnswersPart>({
+const QuestionAnswersRenderer = makeAssistantDataUI<{ answers: CaltraQuestionAnswersPart["answers"] }>({
   name: "caltra-question-answers",
   render: function QuestionAnswers({ data }) {
     const { locale } = useContext(ToolContext);
     return <SessionQuestionAnswers answers={data.answers} locale={locale} />;
   },
 });
-
-function QuestionBatchView({ session, locale = "en", Question, messageId, toolCallId }: {
-  session: CaltraSessionRuntime; locale?: ThreadLocale; Question: ComponentType<SessionQuestionCardProps>;
-  messageId: string; toolCallId: string;
-}) {
-  const { connection, isRunning, messages } = useSyncExternalStore(session.subscribe, session.getSnapshot, session.getSnapshot);
-  const [batch, setBatch] = useState<CaltraSessionQuestionBatch>();
-  const [failed, setFailed] = useState(false);
-  const [retry, setRetry] = useState(0);
-  const [invalidated, setInvalidated] = useState(0);
-  const settled = Boolean(batch?.submitted_at);
-  useEffect(() => {
-    if (settled) return;
-    const controller = new AbortController();
-    void session.getQuestionBatch(messageId, toolCallId, controller.signal).then(value => {
-      if (!controller.signal.aborted) { setBatch(value); setFailed(false); }
-    }).catch(() => { if (!controller.signal.aborted) setFailed(true); });
-    return () => controller.abort();
-  }, [session, messageId, toolCallId, connection, isRunning, retry, invalidated, settled]);
-  const labels = questionLabels[locale];
-  if (!batch) return failed ? <p role="alert">{labels.loadFailed} <button type="button" onClick={() => setRetry(value => value + 1)}>{labels.retry}</button></p> : null;
-  if (batch.submission_message_id || messages.some(message => message.parts?.some(part => part.batch_id === batch.id))) return null;
-  return <Question batch={batch} locale={locale} onSubmit={async answers => {
-    try { setBatch(await session.submitQuestionBatch(batch.id, answers)); }
-    catch (error) { setInvalidated(value => value + 1); throw error; }
-  }} />;
-}
 
 function ToolRenderer(props: ToolCallMessagePartProps) {
   const { Tool } = useContext(ToolContext);

@@ -342,17 +342,17 @@ reasoning snapshot/stream endpoints are required. Existing clients keep their te
 ### Session questions
 
 When a hosted Caltra runtime has **Ask clarifying questions** enabled, `CaltraChat`
-automatically renders its questions at the point the agent asked. The full-width
-transcript card keeps local drafts while moving between questions. Submit saves
-the batch and continues the session once all questions are answered, skipped, or
-dismissed. A submitted batch appears as a full-width user message with a row per
-question, showing selected labels, free text, or a skipped or dismissed status.
-The same answer message renders after reload.
+automatically shows open questions in a panel above the composer. Questions
+from later turns join the same ordered list and keep existing drafts. Submit
+saves the open answers together and resumes the session once every question has
+an answer or is skipped or dismissed. The transcript shows a single user message
+with the submitted outcomes. That message renders again after reload.
 
-Use the exported `SessionQuestionCard` with a batch and an async `onSubmit`
+Use the exported `SessionQuestionCard` with open questions and an async `onSubmit`
 for custom layouts, or supply `components.Question` to customize the renderer
 inside `CaltraChat`. The SDK also exposes `getSessionQuestionBatch`,
-`submitSessionQuestionBatch`, and paginated `listSessionQuestionAnswers`
-on `CaltraClient`. Response permissions come from the server. Custom
+`submitSessionQuestionBatch`, `listOpenSessionQuestions`,
+`submitOpenSessionQuestions`, and paginated `listSessionQuestionAnswers` on
+`CaltraClient`. Response permissions come from the server. Custom
 transcripts can read the typed `question_answers` part and use
 `SessionQuestionAnswers` from `@caltra/react/ui` to render its outcomes.

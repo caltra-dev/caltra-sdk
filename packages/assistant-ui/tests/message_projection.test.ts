@@ -8,14 +8,20 @@ const step = (id: string, overrides: Partial<CaltraSessionMessage> = {}): Caltra
 });
 
 describe("tool step projection", () => {
-  it("projects a submitted question batch as a named data part on its user message", () => {
+  it("keeps asks out of the transcript and projects one answer card for a multi-batch submission", () => {
+    const ask = step("ask", { tool_calls: [{ id: "ask-tool", name: "ask_user_questions", status: "completed" }] });
+    const first = { question_id: "q1", prompt: "Which entrance?", disposition: "answered" as const, selected_labels: ["North entrance"], text: null };
+    const second = { question_id: "q2", prompt: "Any notes?", disposition: "skipped" as const, selected_labels: [], text: null };
     const answered: CaltraSessionMessage = step("submitted", { role: "user", tool_calls: undefined,
-      text: "Which entrance?\nNorth entrance", parts: [{ type: "question_answers", batch_id: "batch",
-        answers: [{ question_id: "q1", prompt: "Which entrance?", disposition: "answered", selected_labels: ["North entrance"], text: null }] }] });
+      text: "Which entrance?\nNorth entrance", parts: [
+        { type: "question_answers", batch_id: "one", answers: [first] },
+        { type: "question_answers", batch_id: "two", answers: [second] },
+      ] });
     const projection = new MessageProjection(undefined, true);
-    const { messages } = projection.repository([answered], false);
-    expect(messages[0]?.message).toMatchObject({ id: "submitted", role: "user",
-      content: [{ type: "data", name: "caltra-question-answers", data: answered.parts![0] }] });
+    const { messages } = projection.repository([ask, answered], false);
+    expect(messages[0]?.message).toMatchObject({ content: [], metadata: { custom: { caltraQuestionOnly: true } } });
+    expect(messages[1]?.message).toMatchObject({ id: "submitted", role: "user",
+      content: [{ type: "data", name: "caltra-question-answers", data: { answers: [first, second] } }] });
     expect(MessageProjection.project([answered])[0]?.content).toEqual([{ type: "text", text: answered.text }]);
   });
 

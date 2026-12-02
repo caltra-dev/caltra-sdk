@@ -90,6 +90,8 @@ export class MessageProjection {
     const reasoning = reasoningMessages.length ? {
       status: reasoningMessages.some(message => message.status === "streaming") ? "streaming" : "completed",
     } : undefined;
+    const isQuestionOnly = questionParts && group.some(message => message.tool_calls?.some(tool => tool.name === "ask_user_questions"))
+      && group.every(message => !message.text && !message.reasoning && !message.tool_calls?.some(tool => tool.name !== "ask_user_questions"));
     return {
       // Keep the ID stable while later tool steps stream into this group.
       id: first.id,
@@ -102,11 +104,9 @@ export class MessageProjection {
       })) } : {}),
       content: group.flatMap(message => [
         ...(questionParts && message.role === "user" && message.parts?.length
-          ? message.parts.map(part => ({ type: "data" as const, name: "caltra-question-answers", data: part }))
+          ? [{ type: "data" as const, name: "caltra-question-answers", data: { answers: message.parts.flatMap(part => part.answers) } }]
           : message.text ? [{ type: "text" as const, text: message.text }] : []),
-        ...(message.tool_calls ?? []).map(tool => questionParts && tool.name === "ask_user_questions" && tool.status === "completed" ? ({
-          type: "data" as const, name: "caltra-session-questions", data: { messageId: message.id, toolCallId: tool.id },
-        }) : ({
+        ...(message.tool_calls ?? []).filter(tool => !(questionParts && tool.name === "ask_user_questions")).map(tool => ({
           type: "tool-call" as const, toolCallId: tool.id, toolName: tool.name,
           args: (tool.arguments ?? {}) as ToolCallMessagePart["args"],
           argsText: tool.arguments === undefined ? "" : JSON.stringify(tool.arguments),
@@ -116,7 +116,9 @@ export class MessageProjection {
         })),
       ]),
       // Local pending IDs are replaced after publication; don't resolve originals before that acknowledgement.
-      metadata: { custom: { ...(first.role === "user" ? { caltraAttachmentsPending: first.id.startsWith("pending-") } : {}), caltraReasoning: reasoning, caltraReasoningMessages: reasoningMessages } },
+      metadata: { custom: { ...(first.role === "user" ? { caltraAttachmentsPending: first.id.startsWith("pending-") } : {}),
+        ...(isQuestionOnly && !isRunning && last.status === "completed" ? { caltraQuestionOnly: true } : {}),
+        caltraReasoning: reasoning, caltraReasoningMessages: reasoningMessages } },
       ...(first.role === "assistant" ? {
         // A completed model step is not the end of the response turn. Keep native
         // pending UI stable in tool/model gaps, while retaining terminal failures.

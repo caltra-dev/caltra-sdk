@@ -36,7 +36,7 @@ export interface CaltraSessionRuntimeOptions {
 
 /** Minimal transport contract; useful for deterministic fixtures and custom transports. */
 export type CaltraSessionTransport = Pick<CaltraClient,
-  "openSessionEvents" | "listSessionMessages" | "getSessionById" | "sendMessage" | "cancelSession" | "invalidateToken"> & Partial<Pick<CaltraClient, "downloadAttachment" | "getAttachmentSettings" | "stageAttachment" | "finalizeAttachment" | "removeAttachment" | "getLiveConnection" | "startLiveConnection" | "stopLiveConnection" | "getSessionToolDetails" | "getSessionReasoning" | "openSessionReasoningEvents" | "getSessionQuestionBatch" | "submitSessionQuestionBatch">>;
+  "openSessionEvents" | "listSessionMessages" | "getSessionById" | "sendMessage" | "cancelSession" | "invalidateToken"> & Partial<Pick<CaltraClient, "downloadAttachment" | "getAttachmentSettings" | "stageAttachment" | "finalizeAttachment" | "removeAttachment" | "getLiveConnection" | "startLiveConnection" | "stopLiveConnection" | "getSessionToolDetails" | "getSessionReasoning" | "openSessionReasoningEvents" | "getSessionQuestionBatch" | "submitSessionQuestionBatch" | "listOpenSessionQuestions" | "submitOpenSessionQuestions">>;
 
 /** Owns reconnectable session state while keeping React and assistant-ui as presentation layers. */
 export class CaltraSessionRuntime {
@@ -111,6 +111,16 @@ export class CaltraSessionRuntime {
     return settled;
   }
 
+  async listOpenQuestions(signal?: AbortSignal) {
+    return await this.client.listOpenSessionQuestions?.(this.sessionId, signal);
+  }
+
+  async submitOpenQuestions(batchIds: string[], answers: CaltraSessionQuestionAnswer[]) {
+    if (!this.client.submitOpenSessionQuestions) throw new Error("Session questions are unavailable.");
+    const submission = await this.client.submitOpenSessionQuestions(this.sessionId, batchIds, answers);
+    this.scheduleRefresh();
+    return submission;
+  }
   /** Creates an independent, inert reasoning resource. Its consumer owns start/stop. */
   reasoning(messageId: string): CaltraReasoningRuntime {
     return new CaltraReasoningRuntime(this.client, this.sessionId, messageId, (resource, active) => {

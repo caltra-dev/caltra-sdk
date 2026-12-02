@@ -30,6 +30,11 @@ export const SessionQuestionBatchSchema = z.object({
   questions: z.array(question).min(1).max(5),
 });
 
+export const OpenSessionQuestionsSchema = z.object({
+  can_answer: z.boolean(),
+  batches: z.array(z.object({ id: z.uuid(), questions: z.array(question).min(1).max(5) })),
+});
+
 export const QuestionAnswersPartSchema = z.object({
   type: z.literal("question_answers"),
   batch_id: z.uuid(),
@@ -53,6 +58,7 @@ export type CaltraSessionQuestion = z.infer<typeof question>;
 export type CaltraSessionQuestionBatch = z.infer<typeof SessionQuestionBatchSchema>;
 export type CaltraSessionQuestionHistory = z.infer<typeof SessionQuestionHistorySchema>;
 export type CaltraQuestionAnswersPart = z.infer<typeof QuestionAnswersPartSchema>;
+export type CaltraOpenSessionQuestions = z.infer<typeof OpenSessionQuestionsSchema>;
 export type CaltraSessionQuestionAnswer = { question_id: string } & (
   | { disposition: "skipped" }
   | { disposition: "answered"; answer: { option_ids: string[]; text?: string } }

@@ -1,4 +1,4 @@
-import { QuestionAnswersPartSchema, SessionQuestionBatchSchema, SessionQuestionHistorySchema, type CaltraSessionQuestionAnswer } from "./session_questions.js";
+import { OpenSessionQuestionsSchema, QuestionAnswersPartSchema, SessionQuestionBatchSchema, SessionQuestionHistorySchema, type CaltraSessionQuestionAnswer } from "./session_questions.js";
 import { LiveResponseSchema, type CaltraLiveOwner } from "./live.js";
 import type { CaltraModelChoice } from "./types.js";
 import { CaltraSessionRuntime, type CaltraSessionRuntimeOptions } from "./session_runtime.js";
@@ -174,6 +174,21 @@ export class CaltraClient {
     if (input.limit !== undefined) url.searchParams.set("limit", String(input.limit));
     if (input.cursor !== undefined) url.searchParams.set("cursor", input.cursor);
     return await this.request(url, SessionQuestionHistorySchema);
+  }
+
+  /** Loads open questions in asking order, independently of the transcript page. */
+  async listOpenSessionQuestions(sessionId: string, signal?: AbortSignal) {
+    return await this.request(`/sessions/${encodeURIComponent(sessionId)}/question-batches/open`,
+      OpenSessionQuestionsSchema, { signal });
+  }
+
+  /** Submits the exact set the user reviewed and queues one continuation. */
+  async submitOpenSessionQuestions(sessionId: string, batchIds: string[], answers: CaltraSessionQuestionAnswer[]) {
+    return await this.request(`/sessions/${encodeURIComponent(sessionId)}/question-batches/submit`,
+      z.object({ submission_message_id: z.uuid() }), {
+        method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ batch_ids: batchIds, answers }),
+      });
   }
 
   /** Loads one call's arguments/result without executing or retrying the tool. */

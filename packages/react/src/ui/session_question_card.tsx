@@ -1,23 +1,25 @@
 "use client";
 
-import type { CaltraSessionQuestion, CaltraSessionQuestionAnswer, CaltraSessionQuestionBatch } from "@caltra/client";
+import type { CaltraSessionQuestion, CaltraSessionQuestionAnswer } from "@caltra/client";
 import { ChevronLeft, ChevronRight } from "lucide-react";
 import { useId, useRef, useState, type FormEvent } from "react";
 import { Button } from "./upstream/components/ui/button.js";
 
 export const questionLabels = {
   en: { waiting: "Needs your input", answered: "Answers recorded", previous: "Previous question", nextQuestion: "Next question",
-    other: "Other", skipped: "Skipped", dismissed: "Dismissed", answeredInChat: "Answered in chat", skip: "Skip",
+    other: "Other", skipped: "Skipped", dismissed: "Dismissed", skip: "Skip",
     next: "Next", submit: "Submit", failed: "Could not submit answers. Try again.", loadFailed: "Could not load questions.",
     retry: "Try again", answer: "Your answer", progress: (step: number, total: number) => `${step} of ${total}` },
   it: { waiting: "Informazioni necessarie", answered: "Risposte registrate", previous: "Domanda precedente", nextQuestion: "Domanda successiva",
-    other: "Altro", skipped: "Saltata", dismissed: "Chiusa", answeredInChat: "Risposta in chat", skip: "Salta",
+    other: "Altro", skipped: "Saltata", dismissed: "Chiusa", skip: "Salta",
     next: "Avanti", submit: "Invia", failed: "Impossibile inviare le risposte. Riprova.", loadFailed: "Impossibile caricare le domande.",
     retry: "Riprova", answer: "La tua risposta", progress: (step: number, total: number) => `${step} di ${total}` },
 } as const;
 
 export interface SessionQuestionCardProps {
-  batch: CaltraSessionQuestionBatch;
+  questions: readonly CaltraSessionQuestion[];
+  canAnswer: boolean;
+  canSubmit?: boolean;
   locale?: "en" | "it";
   onSubmit?: (answers: CaltraSessionQuestionAnswer[]) => Promise<void>;
 }
@@ -34,44 +36,34 @@ function outcome(question: CaltraSessionQuestion, draft?: Draft): CaltraSessionQ
   return { question_id: question.id, disposition: "answered", answer: { option_ids: draft.selected, ...(text ? { text } : {}) } };
 }
 
-function RecordedAnswer({ question, labels }: { question: CaltraSessionQuestion; labels: typeof questionLabels.en | typeof questionLabels.it }) {
-  if (question.disposition === "skipped") return <p className="text-muted-foreground">{labels.skipped}</p>;
-  if (question.disposition === "dismissed") return <p className="text-muted-foreground">{labels.dismissed}{question.dismissal_reason && ` · ${question.dismissal_reason}`}</p>;
-  const selected = question.options.filter(option => question.answer_option_ids?.includes(option.id));
-  return <div className="space-y-1 wrap-anywhere">
-    {selected.length > 0 && <p>{selected.map(option => option.label).join(", ")}</p>}
-    {question.answer_text && <p className="whitespace-pre-wrap">{question.answer_text}</p>}
-    {question.answer_source_message_id && <p className="text-xs text-muted-foreground">{labels.answeredInChat}</p>}
-  </div>;
-}
-
-/** A full-width, controlled session question batch without a runtime dependency. */
-export function SessionQuestionCard({ batch, locale = "en", onSubmit }: SessionQuestionCardProps) {
+/** Steps through the open question list while retaining drafts by question ID. */
+export function SessionQuestionCard({ questions, canAnswer, canSubmit = true, locale = "en", onSubmit }: SessionQuestionCardProps) {
   const labels = questionLabels[locale];
   const titleId = useId();
   const title = useRef<HTMLHeadingElement>(null);
-  const [index, setIndex] = useState(0);
+  const [activeId, setActiveId] = useState(questions[0]?.id);
   const [drafts, setDrafts] = useState<Record<string, Draft>>({});
   const [busy, setBusy] = useState(false);
   const submitting = useRef(false);
   const [error, setError] = useState(false);
-  const question = batch.questions[index]!;
-  const draft = drafts[question.id] ?? empty;
-  const pending = batch.questions.filter(item => !item.disposition);
-  const answers = pending.map(item => outcome(item, drafts[item.id]));
+  const index = Math.max(0, questions.findIndex(question => question.id === activeId));
+  const question = questions[index];
+  if (!question) return null;
+  const questionId = question.id;
+  const draft = drafts[questionId] ?? empty;
+  const answers = questions.map(item => outcome(item, drafts[item.id]));
   const complete = answers.every(item => item !== undefined);
-  const current = question.disposition || outcome(question, drafts[question.id]);
-  const editable = Boolean(batch.can_answer && onSubmit) && !busy;
-  const editableStep = editable && !question.disposition;
-  const last = index === batch.questions.length - 1;
+  const current = outcome(question, drafts[question.id]);
+  const editable = Boolean(canAnswer && onSubmit) && !busy;
+  const last = index === questions.length - 1;
 
   function move(index: number) {
-    setIndex(index);
+    setActiveId(questions[index]?.id);
     title.current?.focus();
   }
 
   function setDraft(changes: Partial<Draft>) {
-    setDrafts(state => ({ ...state, [question.id]: { ...draft, skipped: false, ...changes } }));
+    setDrafts(state => ({ ...state, [questionId]: { ...draft, skipped: false, ...changes } }));
     setError(false);
   }
 
@@ -82,7 +74,7 @@ export function SessionQuestionCard({ batch, locale = "en", onSubmit }: SessionQ
       if (current) move(index + 1);
       return;
     }
-    if (!complete) return;
+    if (!complete || !canSubmit) return;
     submitting.current = true;
     setBusy(true);
     setError(false);
@@ -91,30 +83,23 @@ export function SessionQuestionCard({ batch, locale = "en", onSubmit }: SessionQ
     finally { submitting.current = false; setBusy(false); }
   }
 
-  if (batch.submitted_at) return <section aria-label={labels.answered} className="my-3 w-full min-w-0 rounded-xl border border-border bg-background px-4 py-3 text-sm">
-    <h3 className="font-medium">{labels.answered}</h3>
-    <dl className="mt-2 space-y-3">{batch.questions.map(item => <div key={item.id}>
-      <dt className="font-medium wrap-anywhere">{item.prompt}</dt><dd><RecordedAnswer question={item} labels={labels} /></dd>
-    </div>)}</dl>
-  </section>;
-
   const single = question.answer_type === "single_choice";
   const count = draft.selected.length + Number(draft.other);
-  return <section aria-label={labels.waiting} className="my-3 w-full min-w-0 text-sm" data-slot="caltra-session-questions">
+  return <section aria-label={labels.waiting} className="w-full min-w-0 text-sm">
     <form onSubmit={event => void submit(event)} className="w-full min-w-0 overflow-hidden rounded-xl border border-border bg-background" aria-busy={busy}>
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-muted/50 px-4 py-2">
-        <h3 id={titleId} ref={title} tabIndex={-1} className="min-w-0 flex-1 font-medium wrap-anywhere">{question.prompt}</h3>
-        {batch.questions.length > 1 && <div className="flex shrink-0 items-center gap-1 text-muted-foreground">
+        <h3 id={titleId} ref={title} tabIndex={-1} className="max-h-24 min-w-0 flex-1 overflow-y-auto font-medium wrap-anywhere">{question.prompt}</h3>
+        {questions.length > 1 && <div className="flex shrink-0 items-center gap-1 text-muted-foreground">
           <Button type="button" variant="ghost" size="icon" className="size-11" aria-label={labels.previous}
             disabled={index === 0 || busy} onClick={() => move(index - 1)}><ChevronLeft /></Button>
-          <span aria-live="polite">{labels.progress(index + 1, batch.questions.length)}</span>
+          <span aria-live="polite">{labels.progress(index + 1, questions.length)}</span>
           <Button type="button" variant="ghost" size="icon" className="size-11" aria-label={labels.nextQuestion}
             disabled={last || busy} onClick={() => move(index + 1)}><ChevronRight /></Button>
         </div>}
       </div>
-      {question.description && <p className="px-4 pt-3 text-muted-foreground wrap-anywhere">{question.description}</p>}
-      {question.disposition ? <div className="px-4 py-3"><RecordedAnswer question={question} labels={labels} /></div>
-        : <fieldset aria-labelledby={titleId} disabled={!editableStep} className="min-w-0 divide-y divide-border">
+      <div className="max-h-[min(30dvh,16rem)] overflow-y-auto" key={question.id}>
+        {question.description && <p className="px-4 pt-3 text-muted-foreground wrap-anywhere">{question.description}</p>}
+        <fieldset aria-labelledby={titleId} disabled={!editable} className="min-w-0 divide-y divide-border">
           {question.options.map(option => <label key={option.id} className="flex min-h-11 items-start gap-3 px-4 py-3">
             <input className="mt-1 size-4 shrink-0 accent-primary" type={single ? "radio" : "checkbox"} name={titleId}
               value={option.id} checked={!draft.skipped && draft.selected.includes(option.id)}
@@ -135,14 +120,15 @@ export function SessionQuestionCard({ batch, locale = "en", onSubmit }: SessionQ
               value={draft.text} onChange={event => setDraft({ text: event.target.value })} maxLength={4000} />
           </div>}
           {draft.skipped && <p className="px-4 py-2 text-muted-foreground">{labels.skipped}</p>}
-        </fieldset>}
-      {batch.can_answer && onSubmit && <div className="flex flex-wrap items-center justify-end gap-2 border-t border-border p-3">
+        </fieldset>
+      </div>
+      {canAnswer && onSubmit && <div className="flex flex-wrap items-center justify-end gap-2 border-t border-border p-3">
         {error && <p role="alert" className="mr-auto text-destructive">{labels.failed}</p>}
-        {editableStep && <Button className="min-h-11" type="button" variant="secondary" onClick={() => {
+        {editable && <Button className="min-h-11" type="button" variant="secondary" onClick={() => {
           setDraft({ ...empty, skipped: true });
           if (!last) move(index + 1);
         }}>{labels.skip}</Button>}
-        <Button className="min-h-11" type="submit" disabled={!editable || (last ? !complete : !current)}>
+        <Button className="min-h-11" type="submit" disabled={!editable || (last ? !complete || !canSubmit : !current)}>
           {last ? labels.submit : labels.next}
         </Button>
       </div>}
