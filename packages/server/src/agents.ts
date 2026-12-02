@@ -10,7 +10,7 @@ export interface CaltraAgentLookup {
   syncName?: string;
   instructions?: string;
   /** Synchronizes capabilities when provided; omit to preserve UI settings, or pass [] to disable all. */
-  capabilities?: Array<"web_search" | "background_execution" | "display_artifacts" | "interactive_approval" | "receive_external_events">;
+  capabilities?: Array<"session_questions" | "web_search" | "background_execution" | "display_artifacts" | "interactive_approval" | "receive_external_events">;
   /** Patch saved loading/enablement; omission preserves settings and null is not accepted. */
   capabilityLoading?: CaltraCapabilitySettingsChange[];
   externalId?: string;
