@@ -25,15 +25,23 @@ export class CaltraLive {
   constructor(private readonly client:Transport,private readonly sessionId:string,private readonly ownerChanged:()=>void) {}
   readonly subscribe=(listener:()=>void)=>{this.listeners.add(listener);return()=>this.listeners.delete(listener);};
   readonly getSnapshot=()=>this.snapshot;
-  async refresh():Promise<void> {
+  async refresh():Promise<void> { await this.refreshConnection(); }
+
+  private async refreshConnection():Promise<boolean> {
     try {
-      const result=await this.client.getLiveConnection(this.sessionId);
-      const open=result.connection&&['starting','active','ending'].includes(result.connection.status);
-      this.update({enabled:result.enabled??false,elsewhere:Boolean(open&&result.connection!.id!==this.owner?.connectionId)});
-      if(this.owner&&result.connection?.id===this.owner.connectionId&&!open&&this.snapshot.status!=='idle') {
-        this.generation++;this.cleanup();this.owner=undefined;this.ownerChanged();this.update({status:'idle',error:result.connection.end_code==='user_stopped'?null:'The live connection ended. You can start a new call.'});
+      const { connection, enabled } = await this.client.getLiveConnection(this.sessionId);
+      const open = connection && ['starting','active','ending'].includes(connection.status);
+      this.update({enabled:enabled??false,elsewhere:Boolean(open&&connection.id!==this.owner?.connectionId)});
+      if(!this.owner || connection?.id!==this.owner.connectionId) return false;
+      const { status, end_code: endCode } = connection;
+      const expectedClose = status !== 'failed' && (endCode === 'user_stopped' || endCode === 'silence_timeout' || endCode === 'call_time_limit');
+      if(!open&&this.snapshot.status!=='idle') {
+        this.generation++;this.cleanup();this.owner=undefined;this.ownerChanged();
+        this.update({status:'idle',error:expectedClose?null:'The live connection ended. You can start a new call.'});
       }
+      return expectedClose;
     } catch {/* Older APIs have no Live surface; ordinary chat stays usable. */}
+    return false;
   }
   start():Promise<void> {
     if(this.pending)return this.pending;
@@ -53,7 +61,16 @@ export class CaltraLive {
         this.audio!.srcObject = playback;
         if (this.audioContext) this.playbackMeter = this.createAnalyser(this.audioContext, playback);
         void this.play();};
-      const lost=()=>{if(generation!==this.generation)return;this.update({error:'The voice connection was lost. You can start a new call.'});void this.stop();};
+      let reconcilingLoss = false;
+      const lost=async()=>{
+        if(generation!==this.generation||reconcilingLoss)return;
+        reconcilingLoss = true;
+        // The peer can close before the server's final SSE event reaches this tab.
+        const expectedClose = this.snapshot.status === 'active' && await this.refreshConnection();
+        if(generation!==this.generation)return;
+        if(!expectedClose)this.update({error:'The voice connection was lost. You can start a new call.'});
+        void this.stop();
+      };
       peer.onconnectionstatechange=()=>{
         if(generation!==this.generation)return;
         clearTimeout(this.disconnected);
