@@ -1,5 +1,5 @@
 import {afterEach,beforeEach,expect,it,vi} from 'vitest';
-import {CaltraLive,type CaltraLiveOwner} from '../src/live.js';
+import {CaltraLive,type CaltraLiveOwner,type CaltraLiveResponse} from '../src/live.js';
 const sessionId='40000000-0000-4000-8000-000000000001';
 class Peer {
  static current:Peer; constructor(){Peer.current=this;}
@@ -13,7 +13,7 @@ class Peer {
 class AudioStub {autoplay=false;srcObject=null;play=vi.fn(async()=>{});pause=vi.fn();}
 const track={enabled:true,stop:vi.fn()};const stream={getTracks:()=>[track],getAudioTracks:()=>[track]};
 const connection=(owner:CaltraLiveOwner)=>({id:owner.connectionId,session_id:sessionId,status:'active' as const,state_revision:1,created_at:'now',connected_at:'now',ended_at:null,end_code:null});
-const transport=()=>({getLiveConnection:vi.fn(async()=>({enabled:true,connection:null})),startLiveConnection:vi.fn(async(_session:string,owner:CaltraLiveOwner)=>({connection:connection(owner),sdp_answer:'answer'})),stopLiveConnection:vi.fn(async()=>({connection:null}))});
+const transport=()=>({getLiveConnection:vi.fn<()=>Promise<CaltraLiveResponse>>(async()=>({enabled:true,connection:null})),startLiveConnection:vi.fn(async(_session:string,owner:CaltraLiveOwner)=>({connection:connection(owner),sdp_answer:'answer'})),stopLiveConnection:vi.fn(async()=>({connection:null}))});
 beforeEach(()=>{vi.stubGlobal('RTCPeerConnection',Peer);vi.stubGlobal('Audio',AudioStub);vi.stubGlobal('navigator',{mediaDevices:{getUserMedia:vi.fn(async()=>stream)}});track.enabled=true;track.stop.mockClear();});
 afterEach(()=>{vi.unstubAllGlobals();vi.useRealTimers();});
 it('creates one owner, waits for provider readiness, mutes, and releases every media resource',async()=>{
@@ -83,6 +83,29 @@ it('allows brief disconnection but ends a persistent one',async()=>{
  expect(client.stopLiveConnection).not.toHaveBeenCalled();expect(live.getSnapshot().status).toBe('active');
  Peer.current.connectionState='disconnected';Peer.current.onconnectionstatechange?.();await vi.advanceTimersByTimeAsync(10001);
  expect(client.stopLiveConnection).toHaveBeenCalledOnce();expect(live.getSnapshot().status).toBe('idle');
+});
+
+it('keeps playing the goodbye and closes quietly when the media event arrives before the terminal server state',async()=>{
+ const client=transport(),live=new CaltraLive(client,sessionId,()=>{});
+ await live.start();Peer.current.event('session.started');
+ client.getLiveConnection.mockResolvedValue({enabled:true,
+  connection:{...connection(live.owner!),status:'ending',end_code:'silence_timeout'}});
+ await live.refresh();
+ expect(live.getSnapshot()).toMatchObject({status:'active',error:null});
+ expect(track.stop).not.toHaveBeenCalled();
+ Peer.current.channel.onclose?.();
+ await vi.waitFor(()=>expect(live.getSnapshot()).toMatchObject({status:'idle',error:null}));
+ expect(track.stop).toHaveBeenCalledOnce();
+});
+
+it.each(['silence_timeout','provider_error'])('shows an alert only for an unexpected terminal server state: %s',async endCode=>{
+ const client=transport(),live=new CaltraLive(client,sessionId,()=>{});
+ await live.start();Peer.current.event('session.started');
+ client.getLiveConnection.mockResolvedValue({enabled:true,connection:{...connection(live.owner!),
+  status:endCode==='silence_timeout'?'ended':'failed',end_code:endCode,ended_at:'now'}});
+ await live.refresh();
+ expect(live.getSnapshot()).toMatchObject({status:'idle',error:endCode==='silence_timeout'?null:expect.stringContaining('ended')});
+ expect(track.stop).toHaveBeenCalledOnce();
 });
 
 it('meters the louder voice and keeps measuring replies with a muted microphone', async () => {
