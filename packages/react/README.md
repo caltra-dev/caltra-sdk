@@ -338,3 +338,22 @@ when it stops. `components.Reasoning` customizes the packaged disclosure.
 
 Deploy the matching API before upgrading the SDK: metadata query negotiation and the new
 reasoning snapshot/stream endpoints are required. Existing clients keep their text-only payloads.
+
+### Session questions
+
+When a hosted Caltra runtime has **Ask clarifying questions** enabled, `CaltraChat`
+automatically shows open questions in a panel above the composer. Questions
+from later turns join the same ordered list and keep existing drafts. Submit
+saves the open answers together and resumes the session once every question has
+an answer or is skipped or dismissed. The transcript shows a single user message
+with the submitted answer values and any skipped or dismissed outcomes. That
+message renders again after reload.
+
+Use the exported `SessionQuestionCard` with open questions and an async `onSubmit`
+for custom layouts, or supply `components.Question` to customize the renderer
+inside `CaltraChat`. The SDK also exposes `getSessionQuestionBatch`,
+`submitSessionQuestionBatch`, `listOpenSessionQuestions`,
+`submitOpenSessionQuestions`, and paginated `listSessionQuestionAnswers` on
+`CaltraClient`. Response permissions come from the server. Custom
+transcripts can read the typed `question_answers` part and use
+`SessionQuestionAnswers` from `@caltra/react/ui` to render its outcomes.

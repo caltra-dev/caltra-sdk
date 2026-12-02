@@ -1,3 +1,4 @@
+import { demoQuestionMessageId, demoQuestionSessionId } from "../src/demo/questions.js";
 import { z } from "zod";
 import { Readable } from "node:stream";
 import type { IncomingMessage, ServerResponse } from "node:http";
@@ -6,7 +7,7 @@ import { DemoClient, demoSessionId } from "../src/demo/client.js";
 
 /** In-process HTTP API simulator. The browser still uses the unmodified Caltra SDK transport. */
 export class LocalStub {
-  private readonly sessions = new Map([[demoSessionId, new DemoClient()]]);
+  private readonly sessions = new Map([[demoQuestionSessionId, new DemoClient(demoQuestionSessionId)], [demoSessionId, new DemoClient()]]);
   toVitePlugin(mountPath = "/"): Plugin {
     return { name: "caltra-local-stub", configureServer: server => {
       server.httpServer?.once("close", () => { for (const client of this.sessions.values()) client.disposeTimers(); });
@@ -54,6 +55,31 @@ export class LocalStub {
       return json(await client.sendMessage(id, { text: input.text, ...(input.model_selection ? { modelSelection: { platformModelId: input.model_selection.platform_model_id, reasoningLevel: input.model_selection.reasoning_level } } : {}) }), 202);
     }
     if (suffix === "/cancel" && request.method === "POST") return json(await client.cancelSession());
+    if (suffix === "/question-batches/open" && request.method === "GET") {
+      const batch = client.questions?.batch;
+      return json(batch && !batch.submitted_at ? { can_answer: true, batches: [{ id: batch.id, questions: batch.questions }] }
+        : { can_answer: false, batches: [] });
+    }
+    if (client.questions && suffix === "/question-batches/submit" && request.method === "POST") {
+      const batch = client.questions.submit(body.answers);
+      if (!batch.submission_message_id) {
+        batch.submission_message_id = crypto.randomUUID();
+        client.messages.push({ id: batch.submission_message_id, role: "user", status: "completed",
+          text: "", created_at: batch.submitted_at!, parts: [{ type: "question_answers", batch_id: batch.id,
+            answers: batch.questions.flatMap(question => question.disposition ? [{ question_id: question.id,
+              prompt: question.prompt, disposition: question.disposition, text: question.answer_text,
+              selected_labels: question.options.filter(option => question.answer_option_ids?.includes(option.id)).map(option => option.label),
+            }] : []),
+          }] });
+      }
+      return json({ submission_message_id: batch.submission_message_id });
+    }
+    if (client.questions && suffix === `/messages/${demoQuestionMessageId}/question-batch/${client.questions.batch.tool_call_id}` && request.method === "GET") {
+      return json(client.questions.batch);
+    }
+    if (client.questions && suffix === `/question-batches/${client.questions.batch.id}/submit` && request.method === "POST") {
+      return json(client.questions.submit(body.answers));
+    }
     const tool = /^\/messages\/([^/]+)\/tools\/([^/]+)$/.exec(suffix!);
     if (tool && request.method === "GET") return json(await client.getSessionToolDetails(id, tool[1]!, tool[2]!));
     const reasoning = /^\/messages\/([^/]+)\/reasoning(\/events)?$/.exec(suffix!);

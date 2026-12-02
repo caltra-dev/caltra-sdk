@@ -1,15 +1,18 @@
 "use client";
 
+import type { SessionQuestionCardProps } from "./session_question_card.js";
+import { SessionQuestionAnswers } from "./session_question_answers.js";
+import { SessionQuestionPanel } from "./session_question_panel.js";
 import { CaltraLiveContext, CaltraCallPanel, CaltraComposerControls } from "./live.js";
 import { AttachmentSession } from "./attachment_content.js";
 import { CaltraReasoning, type CaltraReasoningDisplay, type CaltraReasoningProps } from "./reasoning.js";
 
 import {
   AssistantRuntimeProvider,
-  ComposerPrimitive, ThreadPrimitive, useAuiState, type ToolCallMessagePartProps,
+  ComposerPrimitive, MessagePrimitive, ThreadPrimitive, makeAssistantDataUI, useAuiState, type ToolCallMessagePartProps,
 } from "@assistant-ui/react";
 import { createContext, useContext, useEffect, useMemo, useState, useSyncExternalStore, type ComponentType, type ComponentPropsWithoutRef, type CSSProperties } from "react";
-import { CaltraSessionRuntime, type CaltraMessageContext } from "@caltra/client";
+import { CaltraSessionRuntime, type CaltraMessageContext, type CaltraQuestionAnswersPart } from "@caltra/client";
 import { useAssistantUiRuntime, useCaltraReasoningMessages, type CaltraPhotoUploadOptions } from "@caltra/assistant-ui";
 import { type UseCaltraRuntimeOptions, type UseCaltraRuntimeResult } from "../use_caltra_runtime.js";
 import { caltraThemes, type CaltraColorMode, type CaltraTheme, type CaltraThemeName } from "../themes/index.js";
@@ -25,7 +28,7 @@ import { ThreadLocaleProvider, ThreadTextOverrides, type ThreadLocale, type Thre
 import { ThreadPortalContainer } from "./upstream/lib/portal-container.js";
 import { PopoverPortalContainer } from "./upstream/components/ui/popover.js";
 
-const ToolContext = createContext<{ labels: CaltraChatLabels; session?: CaltraSessionRuntime; Tool?: ComponentType<ToolCallMessagePartProps>; reasoningDisplay?: CaltraReasoningDisplay; Reasoning?: ComponentType<CaltraReasoningProps> }>({ labels: defaultCaltraChatLabels });
+const ToolContext = createContext<{ locale?: ThreadLocale; Question?: ComponentType<SessionQuestionCardProps>; labels: CaltraChatLabels; session?: CaltraSessionRuntime; Tool?: ComponentType<ToolCallMessagePartProps>; reasoningDisplay?: CaltraReasoningDisplay; Reasoning?: ComponentType<CaltraReasoningProps> }>({ labels: defaultCaltraChatLabels });
 
 export interface CaltraChatSlotProps { labels: CaltraChatLabels; }
 export type CaltraComposerInputProps = Omit<ComponentPropsWithoutRef<typeof ComposerPrimitive.Input>, "children" | "asChild" | "submitOnEnter">;
@@ -51,6 +54,7 @@ export interface CaltraChatComponents {
   Composer?: ComponentType<CaltraComposerProps>;
   Connection?: ComponentType<CaltraConnectionProps>;
   Tool?: ComponentType<ToolCallMessagePartProps>;
+  Question?: ComponentType<SessionQuestionCardProps>;
   Reasoning?: ComponentType<CaltraReasoningProps>;
 }
 
@@ -110,7 +114,7 @@ function ChatSession(props: CaltraChatProps) {
     return () => { void session.stop(); };
   }, [session, props.runtime]);
   const snapshot = useSyncExternalStore(session.subscribe, session.getSnapshot, session.getSnapshot);
-  const runtime = useAssistantUiRuntime(session, { getContext: props.getContext, initializing: props.initializing, photoUpload: props.photoUpload });
+  const runtime = useAssistantUiRuntime(session, { getContext: props.getContext, initializing: props.initializing, questionParts: true, photoUpload: props.photoUpload });
   const labels = useMemo(() => ({ ...defaultCaltraChatLabels, ...(props.locale === "it" ? italian : {}), ...props.labels }), [props.labels, props.locale]);
   const resolvedTheme = typeof theme === "string" ? caltraThemes[theme] : theme;
   const [container, setContainer] = useState<HTMLDivElement | null>(null);
@@ -127,7 +131,7 @@ function ChatSession(props: CaltraChatProps) {
   // let native selectors update the affected parts without rerendering every slot.
   const nativeComponents = useMemo<ThreadComponents>(() => ({
     AssistantMessage: AssistantSlot,
-    UserMessage: components.Message ? MessageSlot : undefined,
+    UserMessage: UserSlot,
     Welcome: components.Welcome || props.labels?.welcomeDescription ? WelcomeSlot : undefined,
     Loading: components.Loading ? LoadingSlot : undefined,
     LoadEarlier: EarlierHistorySlot,
@@ -137,9 +141,9 @@ function ChatSession(props: CaltraChatProps) {
   }), [components, props.labels?.welcomeDescription]);
   const textOverrides = useMemo(() => nativeLabels(props.labels), [props.labels]);
   const slots = useMemo(() => ({ labels, components, submitMode, inputProps: slotProps.composerInput }), [labels, components, submitMode, slotProps.composerInput]);
-  const toolSettings = useMemo(() => ({ labels, session, Tool: components.Tool,
+  const toolSettings = useMemo(() => ({ labels, session, Tool: components.Tool, Question: components.Question, locale: props.locale,
     reasoningDisplay: hidden ? "hidden" as const : (props.reasoningDisplay ?? "hidden"), Reasoning: components.Reasoning }),
-  [labels, session, components.Tool, components.Reasoning, hidden, props.reasoningDisplay]);
+  [labels, session, components.Tool, components.Question, components.Reasoning, hidden, props.reasoningDisplay, props.locale]);
   const thread = useMemo(() => <Thread components={nativeComponents} autoFocus={props.autoFocus} rootStyle={threadStyle}
     viewportProps={slotProps.viewport} composerInputProps={slotProps.composerInput} submitMode={submitMode} />,
   [nativeComponents, props.autoFocus, slotProps.viewport, slotProps.composerInput, submitMode]);
@@ -149,6 +153,7 @@ function ChatSession(props: CaltraChatProps) {
     <ThreadLocaleProvider value={props.locale ?? "en"}><ThreadTextOverrides.Provider value={textOverrides}>
     <ChatSlots.Provider value={slots}>
     <ToolContext.Provider value={toolSettings}>
+      <QuestionAnswersRenderer />
     <ThreadPortalContainer.Provider value={container}><PopoverPortalContainer.Provider value={container}>
       <div ref={setContainer} className={`caltra-chat${dark ? " dark" : ""}${className ? ` ${className}` : ""}`} style={{ ...themeStyle(resolvedTheme), ...style }} data-theme={resolvedTheme.name} data-color-mode={colorMode} hidden={hidden} aria-label={labels.chat} lang={props.locale}>
         <Connection labels={labels} connection={snapshot.connection} error={snapshot.error} historyLoaded={snapshot.historyLoaded} retry={() => session.reconnect()} />
@@ -181,13 +186,29 @@ function EarlierHistorySlot() { const { session, labels } = useContext(ToolConte
 function MessageSlot() { const { components, labels } = useContext(ChatSlots); const Component = components.Message!; return <Component labels={labels} />; }
 function ComposerSlot({ autoFocus }: { autoFocus?: boolean }) {
   const { components, ...props } = useContext(ChatSlots);
+  const { session, locale, Question } = useContext(ToolContext);
   const CustomComposer = components.Composer;
   return <>
     <CaltraCallPanel />
+    {session && <SessionQuestionPanel key={session.sessionId} session={session} locale={locale} Question={Question} />}
     {CustomComposer ? <CustomComposer {...props} /> : <Composer autoFocus={autoFocus} />}
   </>;
 }
-function AssistantSlot() { const { components, labels } = useContext(ChatSlots); return components.Message ? <MessageSlot /> : <CaltraMessage labels={labels} />; }
+function AssistantSlot() {
+  const { components, labels } = useContext(ChatSlots);
+  const questionOnly = useAuiState(state => state.message.metadata.custom.caltraQuestionOnly === true);
+  if (questionOnly) return null;
+  return components.Message ? <MessageSlot /> : <CaltraMessage labels={labels} />;
+}
+
+function UserSlot() {
+  const { components } = useContext(ChatSlots);
+  const hasAnswers = useAuiState(state => state.message.parts.some(part => part.type === "data" && part.name === "caltra-question-answers"));
+  if (hasAnswers) return <MessagePrimitive.Root data-role="user" className="w-full min-w-0 px-2">
+    <MessagePrimitive.Parts />
+  </MessagePrimitive.Root>;
+  return components.Message ? <MessageSlot /> : <UserMessage />;
+}
 
 export function CaltraWelcome({ labels }: CaltraChatSlotProps) {
   return <ThreadTextOverrides.Provider value={nativeLabels(labels)}><ThreadWelcome />{labels.welcomeDescription && <p>{labels.welcomeDescription}</p>}</ThreadTextOverrides.Provider>;
@@ -204,6 +225,14 @@ export function CaltraMessage(_props: CaltraChatSlotProps) {
 export function CaltraComposer({ labels, submitMode, inputProps }: CaltraComposerProps) {
   return <ThreadTextOverrides.Provider value={nativeLabels(labels)}><Composer inputProps={inputProps} submitMode={submitMode} /></ThreadTextOverrides.Provider>;
 }
+
+const QuestionAnswersRenderer = makeAssistantDataUI<{ answers: CaltraQuestionAnswersPart["answers"] }>({
+  name: "caltra-question-answers",
+  render: function QuestionAnswers({ data }) {
+    const { locale } = useContext(ToolContext);
+    return <SessionQuestionAnswers answers={data.answers} locale={locale} />;
+  },
+});
 
 function ToolRenderer(props: ToolCallMessagePartProps) {
   const { Tool } = useContext(ToolContext);

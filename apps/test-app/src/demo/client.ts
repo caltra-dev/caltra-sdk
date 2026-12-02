@@ -1,3 +1,4 @@
+import { demoQuestionMessageId, demoQuestionSessionId, DemoQuestions } from "./questions.js";
 import { CaltraClient, CaltraSessionEventConnection, type CaltraSession, type CaltraSessionMessage, type CaltraSessionEvent, type CaltraPageInput, type CaltraReasoningSnapshot, type CaltraModelSelection, type CaltraModelChoice } from "@caltra/client";
 
 export const demoSessionId = "70000000-0000-4000-8000-000000000001";
@@ -40,12 +41,22 @@ export class DemoClient extends CaltraClient {
     return structuredClone(snapshot);
   }
 
+  readonly questions?: DemoQuestions;
+
   constructor(private readonly sessionId = demoSessionId) {
     super({ authorizationCodeProvider: async () => "unused-demo-code", fetch: async () => { throw new Error("The demo never uses the network."); } });
+    if (sessionId === demoQuestionSessionId) {
+      this.questions = new DemoQuestions();
+      this.messages = [
+        { id: "70000000-0000-4000-8000-000000000015", created_at: createdAt, role: "user", status: "completed", text: "Help me finish this installation record." },
+        { id: demoQuestionMessageId, created_at: createdAt, role: "assistant", status: "completed", text: "I found the installation report. I need a few details to continue.",
+          tool_calls: [{ id: this.questions.batch.tool_call_id, name: "ask_user_questions", status: "completed" }] },
+      ];
+    }
   }
   override async getSessionById(id: string): Promise<CaltraSession> {
-    return { id, is_running: this.running, auto_name: false, title: this.sessionId === demoSessionId ? "Sample history" : null, title_source: "manual", title_updated_at: null,
-      agentIdentity: null, agent: { id: this.sessionId, name: "Demo" }, created_at: createdAt,
+    return { id, is_running: this.running, auto_name: false, title: this.sessionId === demoSessionId ? "Sample history" : this.questions ? "Session questions" : null, title_source: "manual", title_updated_at: null,
+      agentIdentity: null, agent: { id: this.sessionId, name: this.questions ? "Session questions" : "Demo" }, created_at: createdAt,
       updated_at: createdAt, external_id: null, status: "active" };
   }
   override async listSessionMessages(_sessionId: string, input: CaltraPageInput = {}) {

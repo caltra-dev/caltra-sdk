@@ -11,7 +11,7 @@ export class MessageProjection {
   private groups = new Map<string, { source: readonly CaltraSessionMessage[]; running: boolean; message: ThreadMessageLike }>();
   private readonly converted = new WeakMap<ThreadMessageLike, ThreadMessage>();
 
-  constructor(private readonly getMessageKey: (id: string) => string = id => id) {}
+  constructor(private readonly getMessageKey: (id: string) => string = id => id, private readonly questionParts = false) {}
 
   static project(messages: readonly CaltraSessionMessage[], isRunning = false): ThreadMessageLike[] {
     return new MessageProjection().project(messages, isRunning);
@@ -59,7 +59,7 @@ export class MessageProjection {
       const cached = this.groups.get(id);
       const message = cached?.running === running && cached.source.length === group.length
         && group.every((source, position) => source === cached.source[position])
-        ? cached.message : { ...MessageProjection.message(group, running), id };
+        ? cached.message : { ...MessageProjection.message(group, running, this.questionParts), id };
       retained.set(id, { source: group, running, message });
       return message;
     });
@@ -82,7 +82,7 @@ export class MessageProjection {
     return result;
   }
 
-  private static message(group: readonly CaltraSessionMessage[], isRunning: boolean): ThreadMessageLike {
+  private static message(group: readonly CaltraSessionMessage[], isRunning: boolean, questionParts: boolean): ThreadMessageLike {
     const first = group[0]!;
     const last = group.at(-1)!;
     const reasoningMessages = group.flatMap(message => message.reasoning
@@ -90,6 +90,8 @@ export class MessageProjection {
     const reasoning = reasoningMessages.length ? {
       status: reasoningMessages.some(message => message.status === "streaming") ? "streaming" : "completed",
     } : undefined;
+    const isQuestionOnly = questionParts && group.some(message => message.tool_calls?.some(tool => tool.name === "ask_user_questions"))
+      && group.every(message => !message.text && !message.reasoning && !message.tool_calls?.some(tool => tool.name !== "ask_user_questions"));
     return {
       // Keep the ID stable while later tool steps stream into this group.
       id: first.id,
@@ -101,8 +103,10 @@ export class MessageProjection {
         status: { type: "complete" as const }, content: [],
       })) } : {}),
       content: group.flatMap(message => [
-        ...(message.text ? [{ type: "text" as const, text: message.text }] : []),
-        ...(message.tool_calls ?? []).map(tool => ({
+        ...(questionParts && message.role === "user" && message.parts?.length
+          ? [{ type: "data" as const, name: "caltra-question-answers", data: { answers: message.parts.flatMap(part => part.answers) } }]
+          : message.text ? [{ type: "text" as const, text: message.text }] : []),
+        ...(message.tool_calls ?? []).filter(tool => !(questionParts && tool.name === "ask_user_questions")).map(tool => ({
           type: "tool-call" as const, toolCallId: tool.id, toolName: tool.name,
           args: (tool.arguments ?? {}) as ToolCallMessagePart["args"],
           argsText: tool.arguments === undefined ? "" : JSON.stringify(tool.arguments),
@@ -112,7 +116,9 @@ export class MessageProjection {
         })),
       ]),
       // Local pending IDs are replaced after publication; don't resolve originals before that acknowledgement.
-      metadata: { custom: { ...(first.role === "user" ? { caltraAttachmentsPending: first.id.startsWith("pending-") } : {}), caltraReasoning: reasoning, caltraReasoningMessages: reasoningMessages } },
+      metadata: { custom: { ...(first.role === "user" ? { caltraAttachmentsPending: first.id.startsWith("pending-") } : {}),
+        ...(isQuestionOnly && !isRunning && last.status === "completed" ? { caltraQuestionOnly: true } : {}),
+        caltraReasoning: reasoning, caltraReasoningMessages: reasoningMessages } },
       ...(first.role === "assistant" ? {
         // A completed model step is not the end of the response turn. Keep native
         // pending UI stable in tool/model gaps, while retaining terminal failures.
