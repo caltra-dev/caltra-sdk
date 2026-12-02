@@ -54,3 +54,5 @@ export type {
   CaltraWebCredential,
   CaltraWebCredentialCreateInput,
 } from "./types.js";
+
+export type { CaltraSessionQuestion, CaltraSessionQuestionBatch, CaltraSessionQuestionAnswer, CaltraSessionQuestionHistory } from "./session_questions.js";

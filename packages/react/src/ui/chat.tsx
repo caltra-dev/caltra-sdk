@@ -1,15 +1,16 @@
 "use client";
 
+import { SessionQuestionCard, questionLabels, type SessionQuestionCardProps } from "./session_question_card.js";
 import { CaltraLiveContext, CaltraCallPanel, CaltraComposerControls } from "./live.js";
 import { AttachmentSession } from "./attachment_content.js";
 import { CaltraReasoning, type CaltraReasoningDisplay, type CaltraReasoningProps } from "./reasoning.js";
 
 import {
   AssistantRuntimeProvider,
-  ComposerPrimitive, ThreadPrimitive, useAuiState, type ToolCallMessagePartProps,
+  ComposerPrimitive, ThreadPrimitive, makeAssistantDataUI, useAuiState, type ToolCallMessagePartProps,
 } from "@assistant-ui/react";
 import { createContext, useContext, useEffect, useMemo, useState, useSyncExternalStore, type ComponentType, type ComponentPropsWithoutRef, type CSSProperties } from "react";
-import { CaltraSessionRuntime, type CaltraMessageContext } from "@caltra/client";
+import { CaltraSessionRuntime, type CaltraMessageContext, type CaltraSessionQuestionBatch } from "@caltra/client";
 import { useAssistantUiRuntime, useCaltraReasoningMessages, type CaltraPhotoUploadOptions } from "@caltra/assistant-ui";
 import { type UseCaltraRuntimeOptions, type UseCaltraRuntimeResult } from "../use_caltra_runtime.js";
 import { caltraThemes, type CaltraColorMode, type CaltraTheme, type CaltraThemeName } from "../themes/index.js";
@@ -25,7 +26,7 @@ import { ThreadLocaleProvider, ThreadTextOverrides, type ThreadLocale, type Thre
 import { ThreadPortalContainer } from "./upstream/lib/portal-container.js";
 import { PopoverPortalContainer } from "./upstream/components/ui/popover.js";
 
-const ToolContext = createContext<{ labels: CaltraChatLabels; session?: CaltraSessionRuntime; Tool?: ComponentType<ToolCallMessagePartProps>; reasoningDisplay?: CaltraReasoningDisplay; Reasoning?: ComponentType<CaltraReasoningProps> }>({ labels: defaultCaltraChatLabels });
+const ToolContext = createContext<{ locale?: ThreadLocale; Question?: ComponentType<SessionQuestionCardProps>; labels: CaltraChatLabels; session?: CaltraSessionRuntime; Tool?: ComponentType<ToolCallMessagePartProps>; reasoningDisplay?: CaltraReasoningDisplay; Reasoning?: ComponentType<CaltraReasoningProps> }>({ labels: defaultCaltraChatLabels });
 
 export interface CaltraChatSlotProps { labels: CaltraChatLabels; }
 export type CaltraComposerInputProps = Omit<ComponentPropsWithoutRef<typeof ComposerPrimitive.Input>, "children" | "asChild" | "submitOnEnter">;
@@ -51,6 +52,7 @@ export interface CaltraChatComponents {
   Composer?: ComponentType<CaltraComposerProps>;
   Connection?: ComponentType<CaltraConnectionProps>;
   Tool?: ComponentType<ToolCallMessagePartProps>;
+  Question?: ComponentType<SessionQuestionCardProps>;
   Reasoning?: ComponentType<CaltraReasoningProps>;
 }
 
@@ -110,7 +112,7 @@ function ChatSession(props: CaltraChatProps) {
     return () => { void session.stop(); };
   }, [session, props.runtime]);
   const snapshot = useSyncExternalStore(session.subscribe, session.getSnapshot, session.getSnapshot);
-  const runtime = useAssistantUiRuntime(session, { getContext: props.getContext, initializing: props.initializing, photoUpload: props.photoUpload });
+  const runtime = useAssistantUiRuntime(session, { getContext: props.getContext, initializing: props.initializing, questionParts: true, photoUpload: props.photoUpload });
   const labels = useMemo(() => ({ ...defaultCaltraChatLabels, ...(props.locale === "it" ? italian : {}), ...props.labels }), [props.labels, props.locale]);
   const resolvedTheme = typeof theme === "string" ? caltraThemes[theme] : theme;
   const [container, setContainer] = useState<HTMLDivElement | null>(null);
@@ -137,9 +139,9 @@ function ChatSession(props: CaltraChatProps) {
   }), [components, props.labels?.welcomeDescription]);
   const textOverrides = useMemo(() => nativeLabels(props.labels), [props.labels]);
   const slots = useMemo(() => ({ labels, components, submitMode, inputProps: slotProps.composerInput }), [labels, components, submitMode, slotProps.composerInput]);
-  const toolSettings = useMemo(() => ({ labels, session, Tool: components.Tool,
+  const toolSettings = useMemo(() => ({ labels, session, Tool: components.Tool, Question: components.Question, locale: props.locale,
     reasoningDisplay: hidden ? "hidden" as const : (props.reasoningDisplay ?? "hidden"), Reasoning: components.Reasoning }),
-  [labels, session, components.Tool, components.Reasoning, hidden, props.reasoningDisplay]);
+  [labels, session, components.Tool, components.Question, components.Reasoning, hidden, props.reasoningDisplay, props.locale]);
   const thread = useMemo(() => <Thread components={nativeComponents} autoFocus={props.autoFocus} rootStyle={threadStyle}
     viewportProps={slotProps.viewport} composerInputProps={slotProps.composerInput} submitMode={submitMode} />,
   [nativeComponents, props.autoFocus, slotProps.viewport, slotProps.composerInput, submitMode]);
@@ -149,6 +151,7 @@ function ChatSession(props: CaltraChatProps) {
     <ThreadLocaleProvider value={props.locale ?? "en"}><ThreadTextOverrides.Provider value={textOverrides}>
     <ChatSlots.Provider value={slots}>
     <ToolContext.Provider value={toolSettings}>
+      <QuestionBatchRenderer />
     <ThreadPortalContainer.Provider value={container}><PopoverPortalContainer.Provider value={container}>
       <div ref={setContainer} className={`caltra-chat${dark ? " dark" : ""}${className ? ` ${className}` : ""}`} style={{ ...themeStyle(resolvedTheme), ...style }} data-theme={resolvedTheme.name} data-color-mode={colorMode} hidden={hidden} aria-label={labels.chat} lang={props.locale}>
         <Connection labels={labels} connection={snapshot.connection} error={snapshot.error} historyLoaded={snapshot.historyLoaded} retry={() => session.reconnect()} />
@@ -203,6 +206,41 @@ export function CaltraMessage(_props: CaltraChatSlotProps) {
 }
 export function CaltraComposer({ labels, submitMode, inputProps }: CaltraComposerProps) {
   return <ThreadTextOverrides.Provider value={nativeLabels(labels)}><Composer inputProps={inputProps} submitMode={submitMode} /></ThreadTextOverrides.Provider>;
+}
+
+const QuestionBatchRenderer = makeAssistantDataUI<{ messageId: string; toolCallId: string }>({
+  name: "caltra-session-questions",
+  render: function QuestionBatch({ data }) {
+    const { session, locale, Question = SessionQuestionCard } = useContext(ToolContext);
+    if (!session) return null;
+    return <QuestionBatchView key={data.toolCallId} session={session} locale={locale} Question={Question} {...data} />;
+  },
+});
+
+function QuestionBatchView({ session, locale = "en", Question, messageId, toolCallId }: {
+  session: CaltraSessionRuntime; locale?: ThreadLocale; Question: ComponentType<SessionQuestionCardProps>;
+  messageId: string; toolCallId: string;
+}) {
+  const { connection, isRunning } = useSyncExternalStore(session.subscribe, session.getSnapshot, session.getSnapshot);
+  const [batch, setBatch] = useState<CaltraSessionQuestionBatch>();
+  const [failed, setFailed] = useState(false);
+  const [retry, setRetry] = useState(0);
+  const [invalidated, setInvalidated] = useState(0);
+  const settled = Boolean(batch?.submitted_at);
+  useEffect(() => {
+    if (settled) return;
+    const controller = new AbortController();
+    void session.getQuestionBatch(messageId, toolCallId, controller.signal).then(value => {
+      if (!controller.signal.aborted) { setBatch(value); setFailed(false); }
+    }).catch(() => { if (!controller.signal.aborted) setFailed(true); });
+    return () => controller.abort();
+  }, [session, messageId, toolCallId, connection, isRunning, retry, invalidated, settled]);
+  const labels = questionLabels[locale];
+  if (!batch) return failed ? <p role="alert">{labels.loadFailed} <button type="button" onClick={() => setRetry(value => value + 1)}>{labels.retry}</button></p> : null;
+  return <Question batch={batch} locale={locale} onSubmit={async answers => {
+    try { setBatch(await session.submitQuestionBatch(batch.id, answers)); }
+    catch (error) { setInvalidated(value => value + 1); throw error; }
+  }} />;
 }
 
 function ToolRenderer(props: ToolCallMessagePartProps) {

@@ -11,7 +11,7 @@ export class MessageProjection {
   private groups = new Map<string, { source: readonly CaltraSessionMessage[]; running: boolean; message: ThreadMessageLike }>();
   private readonly converted = new WeakMap<ThreadMessageLike, ThreadMessage>();
 
-  constructor(private readonly getMessageKey: (id: string) => string = id => id) {}
+  constructor(private readonly getMessageKey: (id: string) => string = id => id, private readonly questionParts = false) {}
 
   static project(messages: readonly CaltraSessionMessage[], isRunning = false): ThreadMessageLike[] {
     return new MessageProjection().project(messages, isRunning);
@@ -59,7 +59,7 @@ export class MessageProjection {
       const cached = this.groups.get(id);
       const message = cached?.running === running && cached.source.length === group.length
         && group.every((source, position) => source === cached.source[position])
-        ? cached.message : { ...MessageProjection.message(group, running), id };
+        ? cached.message : { ...MessageProjection.message(group, running, this.questionParts), id };
       retained.set(id, { source: group, running, message });
       return message;
     });
@@ -82,7 +82,7 @@ export class MessageProjection {
     return result;
   }
 
-  private static message(group: readonly CaltraSessionMessage[], isRunning: boolean): ThreadMessageLike {
+  private static message(group: readonly CaltraSessionMessage[], isRunning: boolean, questionParts: boolean): ThreadMessageLike {
     const first = group[0]!;
     const last = group.at(-1)!;
     const reasoningMessages = group.flatMap(message => message.reasoning
@@ -102,7 +102,9 @@ export class MessageProjection {
       })) } : {}),
       content: group.flatMap(message => [
         ...(message.text ? [{ type: "text" as const, text: message.text }] : []),
-        ...(message.tool_calls ?? []).map(tool => ({
+        ...(message.tool_calls ?? []).map(tool => questionParts && tool.name === "ask_user_questions" && tool.status === "completed" ? ({
+          type: "data" as const, name: "caltra-session-questions", data: { messageId: message.id, toolCallId: tool.id },
+        }) : ({
           type: "tool-call" as const, toolCallId: tool.id, toolName: tool.name,
           args: (tool.arguments ?? {}) as ToolCallMessagePart["args"],
           argsText: tool.arguments === undefined ? "" : JSON.stringify(tool.arguments),

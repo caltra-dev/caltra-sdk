@@ -338,3 +338,17 @@ when it stops. `components.Reasoning` customizes the packaged disclosure.
 
 Deploy the matching API before upgrading the SDK: metadata query negotiation and the new
 reasoning snapshot/stream endpoints are required. Existing clients keep their text-only payloads.
+
+### Session questions
+
+When a hosted Caltra runtime has **Ask clarifying questions** enabled, `CaltraChat`
+automatically renders its questions at the point the agent asked. The full-width
+transcript card keeps local drafts while moving between questions. Submit saves
+the batch and continues the session once all questions are answered, skipped, or
+dismissed. Completed batches show the recorded outcomes in the same transcript row.
+
+Use the exported `SessionQuestionCard` with a batch and an async `onSubmit`
+for custom layouts, or supply `components.Question` to customize the renderer
+inside `CaltraChat`. The SDK also exposes `getSessionQuestionBatch`,
+`submitSessionQuestionBatch`, and paginated `listSessionQuestionAnswers`
+on `CaltraClient`. Response permissions come from the server.

@@ -1,3 +1,4 @@
+import { SessionQuestionBatchSchema, SessionQuestionHistorySchema, type CaltraSessionQuestionAnswer } from "./session_questions.js";
 import { LiveResponseSchema, type CaltraLiveOwner } from "./live.js";
 import type { CaltraModelChoice } from "./types.js";
 import { CaltraSessionRuntime, type CaltraSessionRuntimeOptions } from "./session_runtime.js";
@@ -149,6 +150,27 @@ export class CaltraClient {
       input,
       PageSchema(MessageSchema),
     );
+  }
+
+  /** Loads the durable batch attached to an assistant tool call. */
+  async getSessionQuestionBatch(sessionId: string, messageId: string, toolCallId: string, signal?: AbortSignal) {
+    return await this.request(
+      `/sessions/${encodeURIComponent(sessionId)}/messages/${encodeURIComponent(messageId)}/question-batch/${encodeURIComponent(toolCallId)}`,
+      SessionQuestionBatchSchema, { signal },
+    );
+  }
+
+  /** Submits all remaining outcomes atomically and resumes the conversation. */
+  async submitSessionQuestionBatch(sessionId: string, batchId: string, answers: CaltraSessionQuestionAnswer[]) {
+    return await this.request(`/sessions/${encodeURIComponent(sessionId)}/question-batches/${encodeURIComponent(batchId)}/submit`,
+      SessionQuestionBatchSchema, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ answers }) });
+  }
+
+  async listSessionQuestionAnswers(sessionId: string, input: CaltraPageInput = {}) {
+    const url = this.url(`/sessions/${encodeURIComponent(sessionId)}/question-answers`);
+    if (input.limit !== undefined) url.searchParams.set("limit", String(input.limit));
+    if (input.cursor !== undefined) url.searchParams.set("cursor", input.cursor);
+    return await this.request(url, SessionQuestionHistorySchema);
   }
 
   /** Loads one call's arguments/result without executing or retrying the tool. */

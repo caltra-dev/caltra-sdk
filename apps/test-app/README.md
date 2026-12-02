@@ -175,3 +175,8 @@ On the real API connection, enable **Attachments** on the hosted agent and confi
 Sent JPEG, PNG, GIF and WebP images open in assistant-ui's native preview dialog. Other files display their name and the native Download action. Caltra checks session and attachment access before resolving temporary S3 URLs, and checks again on each download click. Image object URLs live only while their message is mounted and are released when leaving the chat. Failed access shows Retry beside the affected file. Viewing previously sent files does not require the agent's upload capability to remain enabled.
 
 The agent can read supported small files directly and search indexed documents when the API has a Bedrock knowledge base configured. Upload completion and search indexing are separate: the first message can be sent after upload, while search may still report that the document is processing. A stub connection does not verify real S3 or Bedrock behavior.
+
+Choose **Local stub → Session questions** to exercise the full-width question
+card with a single choice, a multiple choice, and free text. Drafts stay in the
+card until final submission. The stub preserves the receipt across a browser
+reload and resets it when the demo server restarts.

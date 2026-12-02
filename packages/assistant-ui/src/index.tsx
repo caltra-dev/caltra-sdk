@@ -16,13 +16,15 @@ import { defaultPhotoLongEdge, type CaltraPhotoUploadOptions } from "./photo_upl
 export interface AssistantUiRuntimeOptions {
   /** Hold the initial conversation skeleton while caller-owned controls initialize. */
   initializing?: boolean;
+  /** Project Caltra question tools as dedicated transcript data parts. */
+  questionParts?: boolean;
   /** Evaluated synchronously for each send, never for transcript rendering. */
   getContext?: () => CaltraMessageContext | undefined;
   /** Normalize JPEG and HEIC photos before staging their upload. */
   photoUpload?: CaltraPhotoUploadOptions;
 }
 
-export function useAssistantUiRuntime(store: CaltraSessionRuntime, { getContext, initializing = false, photoUpload }: AssistantUiRuntimeOptions = {}): AssistantRuntime {
+export function useAssistantUiRuntime(store: CaltraSessionRuntime, { getContext, initializing = false, questionParts = false, photoUpload }: AssistantUiRuntimeOptions = {}): AssistantRuntime {
   const runtimeRef = useRef<AssistantRuntime | null>(null);
   const snapshot = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
   const maxPhotoLongEdge = photoUpload && (photoUpload.maxLongEdge ?? defaultPhotoLongEdge);
@@ -41,7 +43,7 @@ export function useAssistantUiRuntime(store: CaltraSessionRuntime, { getContext,
     await store.send(text, { context: getContext?.(), modelSelection, attachments });
   }, [store, getContext]);
 
-  const projection = useMemo(() => new MessageProjection(store.getMessageKey), [store]);
+  const projection = useMemo(() => new MessageProjection(store.getMessageKey, questionParts), [store, questionParts]);
   const messageRepository = useMemo(() => projection.repository(snapshot.messages, snapshot.isRunning),
     [projection, snapshot.messages, snapshot.isRunning]);
   const runtime = useExternalStoreRuntime<ThreadMessage>({

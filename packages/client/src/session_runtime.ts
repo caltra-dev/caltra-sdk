@@ -1,3 +1,4 @@
+import type { CaltraSessionQuestionAnswer } from "./session_questions.js";
 import { CaltraLive } from "./live.js";
 import type { CaltraAttachment, CaltraMessageContext, CaltraModelSelection } from "./types.js";
 import { CaltraReasoningRuntime } from "./reasoning_runtime.js";
@@ -35,7 +36,7 @@ export interface CaltraSessionRuntimeOptions {
 
 /** Minimal transport contract; useful for deterministic fixtures and custom transports. */
 export type CaltraSessionTransport = Pick<CaltraClient,
-  "openSessionEvents" | "listSessionMessages" | "getSessionById" | "sendMessage" | "cancelSession" | "invalidateToken"> & Partial<Pick<CaltraClient, "downloadAttachment" | "getAttachmentSettings" | "stageAttachment" | "finalizeAttachment" | "removeAttachment" | "getLiveConnection" | "startLiveConnection" | "stopLiveConnection" | "getSessionToolDetails" | "getSessionReasoning" | "openSessionReasoningEvents">>;
+  "openSessionEvents" | "listSessionMessages" | "getSessionById" | "sendMessage" | "cancelSession" | "invalidateToken"> & Partial<Pick<CaltraClient, "downloadAttachment" | "getAttachmentSettings" | "stageAttachment" | "finalizeAttachment" | "removeAttachment" | "getLiveConnection" | "startLiveConnection" | "stopLiveConnection" | "getSessionToolDetails" | "getSessionReasoning" | "openSessionReasoningEvents" | "getSessionQuestionBatch" | "submitSessionQuestionBatch">>;
 
 /** Owns reconnectable session state while keeping React and assistant-ui as presentation layers. */
 export class CaltraSessionRuntime {
@@ -97,6 +98,18 @@ export class CaltraSessionRuntime {
    * resource operations must still use the canonical message ID in the snapshot.
    */
   readonly getMessageKey = (messageId: string): string => this.messageKeys.get(messageId) ?? messageId;
+
+  async getQuestionBatch(messageId: string, toolCallId: string, signal?: AbortSignal) {
+    if (!this.client.getSessionQuestionBatch) throw new Error("Session questions are unavailable.");
+    return this.client.getSessionQuestionBatch(this.sessionId, messageId, toolCallId, signal);
+  }
+
+  async submitQuestionBatch(batchId: string, answers: CaltraSessionQuestionAnswer[]) {
+    if (!this.client.submitSessionQuestionBatch) throw new Error("Session questions are unavailable.");
+    const settled = await this.client.submitSessionQuestionBatch(this.sessionId, batchId, answers);
+    this.scheduleRefresh();
+    return settled;
+  }
 
   /** Creates an independent, inert reasoning resource. Its consumer owns start/stop. */
   reasoning(messageId: string): CaltraReasoningRuntime {

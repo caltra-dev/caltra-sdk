@@ -12,3 +12,5 @@ export type { CaltraReasoningDisplay, CaltraReasoningProps } from "./reasoning.j
 
 export { BrowserLiveView } from "./browser_live_view.js";
 export type { BrowserLiveViewProps, BrowserLiveViewLabels } from "./browser_live_view.js";
+
+export { SessionQuestionCard, type SessionQuestionCardProps } from "./session_question_card.js";
