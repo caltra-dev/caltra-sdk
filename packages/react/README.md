@@ -346,7 +346,8 @@ automatically shows open questions in a panel above the composer. Questions
 from later turns join the same ordered list and keep existing drafts. Submit
 saves the open answers together and resumes the session once every question has
 an answer or is skipped or dismissed. The transcript shows a single user message
-with the submitted outcomes. That message renders again after reload.
+with the submitted answer values and any skipped or dismissed outcomes. That
+message renders again after reload.
 
 Use the exported `SessionQuestionCard` with open questions and an async `onSubmit`
 for custom layouts, or supply `components.Question` to customize the renderer
