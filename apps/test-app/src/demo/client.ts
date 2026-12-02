@@ -56,7 +56,7 @@ export class DemoClient extends CaltraClient {
   }
   override async getSessionById(id: string): Promise<CaltraSession> {
     return { id, is_running: this.running, auto_name: false, title: this.sessionId === demoSessionId ? "Sample history" : this.questions ? "Session questions" : null, title_source: "manual", title_updated_at: null,
-      agentIdentity: null, agent: { id: this.sessionId, name: "Demo" }, created_at: createdAt,
+      agentIdentity: null, agent: { id: this.sessionId, name: this.questions ? "Session questions" : "Demo" }, created_at: createdAt,
       updated_at: createdAt, external_id: null, status: "active" };
   }
   override async listSessionMessages(_sessionId: string, input: CaltraPageInput = {}) {
