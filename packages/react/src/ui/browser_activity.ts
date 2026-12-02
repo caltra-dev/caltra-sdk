@@ -11,6 +11,8 @@ export const BROWSER_ACTIVITY_SIGNAL_MS = 60_000;
  * last discrete signal, so a person who walked away does not keep it alive forever.
  */
 export const BROWSER_ACTIVITY_STEADY_MS = 10 * 60_000;
+/** Interval timers can fire a little early, so a report counts as due slightly before the interval. */
+const REPORT_SLACK_MS = 2_000;
 
 /**
  * Reports human activity on a live browser view. The live view is a cross-origin iframe, so input
@@ -30,7 +32,7 @@ export function useBrowserActivity(client: CaltraClient, browserProfileId: strin
     const engaged = (now: number) => visible() && (now - lastSignal < BROWSER_ACTIVITY_SIGNAL_MS
       || ((focused() || pointerInside) && now - lastSignal < BROWSER_ACTIVITY_STEADY_MS));
     const report = (now = Date.now()) => {
-      if (!engaged(now) || now - lastSent < BROWSER_ACTIVITY_INTERVAL_MS) return;
+      if (!engaged(now) || now - lastSent < BROWSER_ACTIVITY_INTERVAL_MS - REPORT_SLACK_MS) return;
       lastSent = now;
       // Best effort: a missed report only brings the idle timeout closer.
       void client.browserProfiles.recordActivity(browserProfileId).catch(() => undefined);

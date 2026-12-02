@@ -248,3 +248,15 @@ it("does not report activity when no browser is running", async () => {
   await act(async () => { vi.advanceTimersByTime(120_000); });
   expect(browserProfiles.recordActivity).not.toHaveBeenCalled();
 });
+
+it("still reports on a timer tick that fires slightly early", async () => {
+  const { client, browserProfiles } = fakeClient();
+  vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+  render(<BrowserLiveView client={client} browserProfileId={id} />);
+  await settle();
+  expect(browserProfiles.recordActivity).toHaveBeenCalledTimes(1);
+  // Move the clock back a moment so the 30-second tick lands just before a full interval.
+  vi.setSystemTime(Date.now() - 50);
+  await act(async () => { vi.advanceTimersByTime(30_000); });
+  expect(browserProfiles.recordActivity).toHaveBeenCalledTimes(2);
+});
