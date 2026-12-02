@@ -21,7 +21,7 @@ function setup(options: { profiles?: CaltraBrowserProfile[]; browser?: boolean |
       return created;
     }),
     liveView: vi.fn(async () => ({ url: "https://live.example/view?token=t", mode: "read_only" as const, sessionId: "s" })),
-    takeControl: vi.fn(), heartbeat: vi.fn(), releaseControl: vi.fn(async () => {}),
+    takeControl: vi.fn(), heartbeat: vi.fn(), releaseControl: vi.fn(async () => {}), recordActivity: vi.fn(async () => {}),
   };
   const calls: { method: string; body?: unknown }[] = [];
   const fetchImplementation = vi.fn(async (_path: string | URL | Request, init?: RequestInit) => {
@@ -81,7 +81,7 @@ it("loads profiles and the switch state once on mount with the default fetch", a
   const list = vi.fn(async () => [profile("p-1", "Supplier portal")]);
   const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async () => Response.json({ browser: false }));
   try {
-    const client = { browserProfiles: { list, liveView: vi.fn(async () => ({ url: "https://live.example/v", mode: "read_only" as const, sessionId: "s" })), releaseControl: vi.fn(async () => {}) } };
+    const client = { browserProfiles: { list, liveView: vi.fn(async () => ({ url: "https://live.example/v", mode: "read_only" as const, sessionId: "s" })), releaseControl: vi.fn(async () => {}), recordActivity: vi.fn(async () => {}) } };
     render(<StrictMode><SuccessToastProvider><BrowserPanel client={client as unknown as CaltraClient} /></SuccessToastProvider></StrictMode>);
     expect(await screen.findByText("Supplier portal")).toBeTruthy();
     await new Promise((resolve) => setTimeout(resolve, 100));

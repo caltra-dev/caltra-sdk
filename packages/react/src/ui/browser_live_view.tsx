@@ -1,6 +1,7 @@
 "use client";
 import { CaltraApiError, type CaltraClient } from "@caltra/client";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useBrowserActivity } from "./browser_activity.js";
 import { Button } from "./upstream/components/ui/button.js";
 
 /** How often the interactive lease is renewed; comfortably inside the server's lease window. */
@@ -54,7 +55,8 @@ type View =
  * interactive URL and renews the lease every 20 seconds, and "Hand back" releases it and reloads
  * the read-only URL. Reloading matters on hand-back: the provider keeps an already-open interactive
  * connection alive after its token is revoked, so only navigating the iframe closes it. Control is
- * also released (best effort, keepalive) on unmount and on pagehide.
+ * also released (best effort, keepalive) on unmount and on pagehide. While the browser is shown and
+ * the person is engaged, it reports activity so Caltra's idle timeout does not end the browser.
  */
 export function BrowserLiveView(props: BrowserLiveViewProps) {
   // Each (client, profile) pair gets its own instance, so a change releases the old lease against
@@ -72,6 +74,8 @@ function BrowserLiveViewInstance({ client, browserProfileId, className, labels: 
   // Mirrors "we hold the lease" for the unmount/pagehide handlers, which must not see stale state.
   const holdsControl = useRef(false);
   const mounted = useRef(true);
+  const iframe = useRef<HTMLIFrameElement>(null);
+  useBrowserActivity(client, browserProfileId, iframe, view.kind === "read_only" || view.kind === "interactive");
 
   const loadReadOnly = useCallback(async () => {
     try {
@@ -169,7 +173,7 @@ function BrowserLiveViewInstance({ client, browserProfileId, className, labels: 
           ? <Button size="sm" disabled={busy} onClick={() => { void takeOver(); }}>{labels.takeOver}</Button>
           : <Button size="sm" variant="secondary" disabled={busy} onClick={() => { void handBack(); }}>{labels.handBack}</Button>}
       </div>
-      <iframe title={labels.title} src={view.url} sandbox="allow-same-origin allow-scripts"
+      <iframe ref={iframe} title={labels.title} src={view.url} sandbox="allow-same-origin allow-scripts"
         className="min-h-0 w-full flex-1 border-0" />
     </>}
   </div>;

@@ -87,6 +87,17 @@ export class CaltraBrowserProfilesClient {
     return { expiresAt: renewed.expires_at };
   }
 
+  /**
+   * Reports that a person is using the profile's live browser, so Caltra's idle timeout (five
+   * minutes without human or agent activity) does not end it. Any viewer may call it; reports more
+   * often than every 15 seconds change nothing. Rejects with no_active_session once the browser ended.
+   */
+  async recordActivity(id: string): Promise<void> {
+    await this.client.requestNoContent(`/browser-profiles/${encodeURIComponent(id)}/activity`, {
+      method: "POST", headers: JSON_HEADERS, body: "{}",
+    });
+  }
+
   /** keepalive lets the request finish while the page is closing (pagehide). */
   async releaseControl(id: string, options: { keepalive?: boolean } = {}): Promise<void> {
     await this.client.requestNoContent(`/browser-profiles/${encodeURIComponent(id)}/control`, {
