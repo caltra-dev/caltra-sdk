@@ -25,8 +25,21 @@ export const SessionQuestionBatchSchema = z.object({
   id: z.uuid(),
   tool_call_id: z.string(),
   submitted_at: z.string().nullable(),
+  submission_message_id: z.uuid().nullable().optional(),
   can_answer: z.boolean(),
   questions: z.array(question).min(1).max(5),
+});
+
+export const QuestionAnswersPartSchema = z.object({
+  type: z.literal("question_answers"),
+  batch_id: z.uuid(),
+  answers: z.array(z.object({
+    question_id: z.uuid(),
+    prompt: z.string(),
+    disposition: z.enum(["answered", "skipped", "dismissed"]),
+    selected_labels: z.array(z.string()),
+    text: z.string().nullable(),
+  })).min(1).max(5),
 });
 
 export const SessionQuestionHistorySchema = z.object({
@@ -39,6 +52,7 @@ export const SessionQuestionHistorySchema = z.object({
 export type CaltraSessionQuestion = z.infer<typeof question>;
 export type CaltraSessionQuestionBatch = z.infer<typeof SessionQuestionBatchSchema>;
 export type CaltraSessionQuestionHistory = z.infer<typeof SessionQuestionHistorySchema>;
+export type CaltraQuestionAnswersPart = z.infer<typeof QuestionAnswersPartSchema>;
 export type CaltraSessionQuestionAnswer = { question_id: string } & (
   | { disposition: "skipped" }
   | { disposition: "answered"; answer: { option_ids: string[]; text?: string } }

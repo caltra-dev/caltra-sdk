@@ -101,7 +101,9 @@ export class MessageProjection {
         status: { type: "complete" as const }, content: [],
       })) } : {}),
       content: group.flatMap(message => [
-        ...(message.text ? [{ type: "text" as const, text: message.text }] : []),
+        ...(questionParts && message.role === "user" && message.parts?.length
+          ? message.parts.map(part => ({ type: "data" as const, name: "caltra-question-answers", data: part }))
+          : message.text ? [{ type: "text" as const, text: message.text }] : []),
         ...(message.tool_calls ?? []).map(tool => questionParts && tool.name === "ask_user_questions" && tool.status === "completed" ? ({
           type: "data" as const, name: "caltra-session-questions", data: { messageId: message.id, toolCallId: tool.id },
         }) : ({

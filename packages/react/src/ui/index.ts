@@ -14,3 +14,4 @@ export { BrowserLiveView } from "./browser_live_view.js";
 export type { BrowserLiveViewProps, BrowserLiveViewLabels } from "./browser_live_view.js";
 
 export { SessionQuestionCard, type SessionQuestionCardProps } from "./session_question_card.js";
+export { SessionQuestionAnswers, type SessionQuestionAnswersProps } from "./session_question_answers.js";

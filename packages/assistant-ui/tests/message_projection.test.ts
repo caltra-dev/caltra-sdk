@@ -8,6 +8,17 @@ const step = (id: string, overrides: Partial<CaltraSessionMessage> = {}): Caltra
 });
 
 describe("tool step projection", () => {
+  it("projects a submitted question batch as a named data part on its user message", () => {
+    const answered: CaltraSessionMessage = step("submitted", { role: "user", tool_calls: undefined,
+      text: "Which entrance?\nNorth entrance", parts: [{ type: "question_answers", batch_id: "batch",
+        answers: [{ question_id: "q1", prompt: "Which entrance?", disposition: "answered", selected_labels: ["North entrance"], text: null }] }] });
+    const projection = new MessageProjection(undefined, true);
+    const { messages } = projection.repository([answered], false);
+    expect(messages[0]?.message).toMatchObject({ id: "submitted", role: "user",
+      content: [{ type: "data", name: "caltra-question-answers", data: answered.parts![0] }] });
+    expect(MessageProjection.project([answered])[0]?.content).toEqual([{ type: "text", text: answered.text }]);
+  });
+
   it("keeps attachment publication pending until the optimistic message receives its server ID", () => {
     const projection = new MessageProjection(() => "stable-user-key");
     const pending = step("pending-request", { role: "user", tool_calls: undefined });

@@ -16,7 +16,7 @@ import { defaultPhotoLongEdge, type CaltraPhotoUploadOptions } from "./photo_upl
 export interface AssistantUiRuntimeOptions {
   /** Hold the initial conversation skeleton while caller-owned controls initialize. */
   initializing?: boolean;
-  /** Project Caltra question tools as dedicated transcript data parts. */
+  /** Project Caltra question tools and submitted answers as dedicated transcript data parts. */
   questionParts?: boolean;
   /** Evaluated synchronously for each send, never for transcript rendering. */
   getContext?: () => CaltraMessageContext | undefined;

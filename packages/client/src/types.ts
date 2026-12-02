@@ -1,4 +1,5 @@
 import type { CaltraAuthProvider } from "./auth_provider_interface.js";
+import type { CaltraQuestionAnswersPart } from "./session_questions.js";
 /** JSON-only application data captured with a user message; never projected into UI history. */
 export type CaltraJsonValue = string | number | boolean | null | readonly CaltraJsonValue[] | { readonly [key: string]: CaltraJsonValue };
 export type CaltraMessageContext = { readonly [key: string]: CaltraJsonValue };
@@ -76,6 +77,7 @@ export interface CaltraSessionMessage {
   role: "user" | "assistant";
   status: "streaming" | "completed" | "failed" | "cancelled";
   text: string;
+  parts?: CaltraQuestionAnswersPart[];
   tool_calls?: CaltraToolCall[];
   /** Availability only; text is fetched through a separate reasoning resource. */
   reasoning?: { status: "streaming" | "completed" };

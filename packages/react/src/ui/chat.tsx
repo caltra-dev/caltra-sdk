@@ -1,16 +1,17 @@
 "use client";
 
 import { SessionQuestionCard, questionLabels, type SessionQuestionCardProps } from "./session_question_card.js";
+import { SessionQuestionAnswers } from "./session_question_answers.js";
 import { CaltraLiveContext, CaltraCallPanel, CaltraComposerControls } from "./live.js";
 import { AttachmentSession } from "./attachment_content.js";
 import { CaltraReasoning, type CaltraReasoningDisplay, type CaltraReasoningProps } from "./reasoning.js";
 
 import {
   AssistantRuntimeProvider,
-  ComposerPrimitive, ThreadPrimitive, makeAssistantDataUI, useAuiState, type ToolCallMessagePartProps,
+  ComposerPrimitive, MessagePrimitive, ThreadPrimitive, makeAssistantDataUI, useAuiState, type ToolCallMessagePartProps,
 } from "@assistant-ui/react";
 import { createContext, useContext, useEffect, useMemo, useState, useSyncExternalStore, type ComponentType, type ComponentPropsWithoutRef, type CSSProperties } from "react";
-import { CaltraSessionRuntime, type CaltraMessageContext, type CaltraSessionQuestionBatch } from "@caltra/client";
+import { CaltraSessionRuntime, type CaltraMessageContext, type CaltraQuestionAnswersPart, type CaltraSessionQuestionBatch } from "@caltra/client";
 import { useAssistantUiRuntime, useCaltraReasoningMessages, type CaltraPhotoUploadOptions } from "@caltra/assistant-ui";
 import { type UseCaltraRuntimeOptions, type UseCaltraRuntimeResult } from "../use_caltra_runtime.js";
 import { caltraThemes, type CaltraColorMode, type CaltraTheme, type CaltraThemeName } from "../themes/index.js";
@@ -129,7 +130,7 @@ function ChatSession(props: CaltraChatProps) {
   // let native selectors update the affected parts without rerendering every slot.
   const nativeComponents = useMemo<ThreadComponents>(() => ({
     AssistantMessage: AssistantSlot,
-    UserMessage: components.Message ? MessageSlot : undefined,
+    UserMessage: UserSlot,
     Welcome: components.Welcome || props.labels?.welcomeDescription ? WelcomeSlot : undefined,
     Loading: components.Loading ? LoadingSlot : undefined,
     LoadEarlier: EarlierHistorySlot,
@@ -152,6 +153,7 @@ function ChatSession(props: CaltraChatProps) {
     <ChatSlots.Provider value={slots}>
     <ToolContext.Provider value={toolSettings}>
       <QuestionBatchRenderer />
+      <QuestionAnswersRenderer />
     <ThreadPortalContainer.Provider value={container}><PopoverPortalContainer.Provider value={container}>
       <div ref={setContainer} className={`caltra-chat${dark ? " dark" : ""}${className ? ` ${className}` : ""}`} style={{ ...themeStyle(resolvedTheme), ...style }} data-theme={resolvedTheme.name} data-color-mode={colorMode} hidden={hidden} aria-label={labels.chat} lang={props.locale}>
         <Connection labels={labels} connection={snapshot.connection} error={snapshot.error} historyLoaded={snapshot.historyLoaded} retry={() => session.reconnect()} />
@@ -192,6 +194,15 @@ function ComposerSlot({ autoFocus }: { autoFocus?: boolean }) {
 }
 function AssistantSlot() { const { components, labels } = useContext(ChatSlots); return components.Message ? <MessageSlot /> : <CaltraMessage labels={labels} />; }
 
+function UserSlot() {
+  const { components } = useContext(ChatSlots);
+  const hasAnswers = useAuiState(state => state.message.parts.some(part => part.type === "data" && part.name === "caltra-question-answers"));
+  if (hasAnswers) return <MessagePrimitive.Root data-role="user" className="w-full min-w-0 px-2">
+    <MessagePrimitive.Parts />
+  </MessagePrimitive.Root>;
+  return components.Message ? <MessageSlot /> : <UserMessage />;
+}
+
 export function CaltraWelcome({ labels }: CaltraChatSlotProps) {
   return <ThreadTextOverrides.Provider value={nativeLabels(labels)}><ThreadWelcome />{labels.welcomeDescription && <p>{labels.welcomeDescription}</p>}</ThreadTextOverrides.Provider>;
 }
@@ -217,11 +228,19 @@ const QuestionBatchRenderer = makeAssistantDataUI<{ messageId: string; toolCallI
   },
 });
 
+const QuestionAnswersRenderer = makeAssistantDataUI<CaltraQuestionAnswersPart>({
+  name: "caltra-question-answers",
+  render: function QuestionAnswers({ data }) {
+    const { locale } = useContext(ToolContext);
+    return <SessionQuestionAnswers answers={data.answers} locale={locale} />;
+  },
+});
+
 function QuestionBatchView({ session, locale = "en", Question, messageId, toolCallId }: {
   session: CaltraSessionRuntime; locale?: ThreadLocale; Question: ComponentType<SessionQuestionCardProps>;
   messageId: string; toolCallId: string;
 }) {
-  const { connection, isRunning } = useSyncExternalStore(session.subscribe, session.getSnapshot, session.getSnapshot);
+  const { connection, isRunning, messages } = useSyncExternalStore(session.subscribe, session.getSnapshot, session.getSnapshot);
   const [batch, setBatch] = useState<CaltraSessionQuestionBatch>();
   const [failed, setFailed] = useState(false);
   const [retry, setRetry] = useState(0);
@@ -237,6 +256,7 @@ function QuestionBatchView({ session, locale = "en", Question, messageId, toolCa
   }, [session, messageId, toolCallId, connection, isRunning, retry, invalidated, settled]);
   const labels = questionLabels[locale];
   if (!batch) return failed ? <p role="alert">{labels.loadFailed} <button type="button" onClick={() => setRetry(value => value + 1)}>{labels.retry}</button></p> : null;
+  if (batch.submission_message_id || messages.some(message => message.parts?.some(part => part.batch_id === batch.id))) return null;
   return <Question batch={batch} locale={locale} onSubmit={async answers => {
     try { setBatch(await session.submitQuestionBatch(batch.id, answers)); }
     catch (error) { setInvalidated(value => value + 1); throw error; }

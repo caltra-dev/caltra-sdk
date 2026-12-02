@@ -101,7 +101,6 @@ export function SessionQuestionCard({ batch, locale = "en", onSubmit }: SessionQ
   const single = question.answer_type === "single_choice";
   const count = draft.selected.length + Number(draft.other);
   return <section aria-label={labels.waiting} className="my-3 w-full min-w-0 text-sm" data-slot="caltra-session-questions">
-    <p className="mb-2 font-medium text-foreground">{labels.waiting}</p>
     <form onSubmit={event => void submit(event)} className="w-full min-w-0 overflow-hidden rounded-xl border border-border bg-background" aria-busy={busy}>
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-muted/50 px-4 py-2">
         <h3 id={titleId} ref={title} tabIndex={-1} className="min-w-0 flex-1 font-medium wrap-anywhere">{question.prompt}</h3>

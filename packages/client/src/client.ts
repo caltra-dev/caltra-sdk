@@ -1,4 +1,4 @@
-import { SessionQuestionBatchSchema, SessionQuestionHistorySchema, type CaltraSessionQuestionAnswer } from "./session_questions.js";
+import { QuestionAnswersPartSchema, SessionQuestionBatchSchema, SessionQuestionHistorySchema, type CaltraSessionQuestionAnswer } from "./session_questions.js";
 import { LiveResponseSchema, type CaltraLiveOwner } from "./live.js";
 import type { CaltraModelChoice } from "./types.js";
 import { CaltraSessionRuntime, type CaltraSessionRuntimeOptions } from "./session_runtime.js";
@@ -22,6 +22,7 @@ import type {
   CaltraSessionMessage,
 } from "./types.js";
 
+const messagePartsAccept = "application/json, application/vnd.caltra.message-parts+json";
 const PageSchema = <T extends z.ZodType>(item: T) => z.object({
   data: z.array(item),
   next_cursor: z.string().nullable(),
@@ -52,6 +53,7 @@ const MessageSchema = z.object({
   role: z.enum(["user", "assistant"]),
   status: z.enum(["streaming", "completed", "failed", "cancelled"]),
   text: z.string(),
+  parts: z.array(QuestionAnswersPartSchema).optional(),
   tool_calls: z.array(ToolSchema).optional(),
   reasoning: z.object({ status: z.enum(["streaming", "completed"]) }).strict().optional(),
 }).strict();
@@ -149,6 +151,7 @@ export class CaltraClient {
       `/sessions/${encodeURIComponent(sessionId)}/messages?include_tools=summary&include_reasoning_metadata=true&include_attachments=true`,
       input,
       PageSchema(MessageSchema),
+      { headers: { accept: messagePartsAccept } },
     );
   }
 
@@ -156,14 +159,14 @@ export class CaltraClient {
   async getSessionQuestionBatch(sessionId: string, messageId: string, toolCallId: string, signal?: AbortSignal) {
     return await this.request(
       `/sessions/${encodeURIComponent(sessionId)}/messages/${encodeURIComponent(messageId)}/question-batch/${encodeURIComponent(toolCallId)}`,
-      SessionQuestionBatchSchema, { signal },
+      SessionQuestionBatchSchema, { signal, headers: { accept: messagePartsAccept } },
     );
   }
 
   /** Submits all remaining outcomes atomically and resumes the conversation. */
   async submitSessionQuestionBatch(sessionId: string, batchId: string, answers: CaltraSessionQuestionAnswer[]) {
     return await this.request(`/sessions/${encodeURIComponent(sessionId)}/question-batches/${encodeURIComponent(batchId)}/submit`,
-      SessionQuestionBatchSchema, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ answers }) });
+      SessionQuestionBatchSchema, { method: "POST", headers: { "content-type": "application/json", accept: messagePartsAccept }, body: JSON.stringify({ answers }) });
   }
 
   async listSessionQuestionAnswers(sessionId: string, input: CaltraPageInput = {}) {
@@ -298,11 +301,12 @@ export class CaltraClient {
     path: string,
     input: CaltraPageInput,
     schema: z.ZodType<CaltraPage<T>>,
+    init?: RequestInit,
   ): Promise<CaltraPage<T>> {
     const url = this.url(path);
     if (input.limit !== undefined) url.searchParams.set("limit", String(input.limit));
     if (input.cursor !== undefined) url.searchParams.set("cursor", input.cursor);
-    return await this.request(url, schema);
+    return await this.request(url, schema, init);
   }
 
   private async request<T>(
