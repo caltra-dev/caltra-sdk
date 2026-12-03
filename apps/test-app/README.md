@@ -40,7 +40,8 @@ the exact browser Origin (including for GET requests without an Origin header). 
 fetch adapter uses that header only for its same-origin `.sprites.app` gateway. Production API
 requests retain the standard Authorization header. Keep the Sprite private. The managed Sprite
 Vite process also allows the relay hostname because private preview HTTP
-requests can arrive with `Host: relay.sprites.dev`.
+requests can arrive with `Host: relay.sprites.dev`. The proxy accepts that
+relay host with the exact configured HTTPS preview origin.
 
 For the combined Caltra/SDK branch preview, run this demo beside the isolated Caltra API with
 its seeded local `dogfood_assistant.server_api_key`, workspace
