@@ -19,6 +19,7 @@ import type {
   CaltraPageInput,
   CaltraSession,
   CaltraSessionLookup,
+  CaltraSessionHistoryInput,
   CaltraSessionMessage,
 } from "./types.js";
 
@@ -148,7 +149,7 @@ export class CaltraClient {
 
   async listSessionMessages(
     sessionId: string,
-    input: CaltraPageInput & { tools?: "count" | "summary" } = {},
+    input: CaltraSessionHistoryInput = {},
   ): Promise<CaltraPage<CaltraSessionMessage>> {
     const list = (tools: "count" | "summary") => this.getPage(
       `/sessions/${encodeURIComponent(sessionId)}/messages?include_tools=${tools}&include_reasoning_metadata=true&include_attachments=true`,

@@ -38,6 +38,10 @@ export interface CaltraPageInput {
   limit?: number;
 }
 
+export interface CaltraSessionHistoryInput extends CaltraPageInput {
+  tools?: "count" | "summary";
+}
+
 export interface CaltraPage<T> {
   data: T[];
   next_cursor: string | null;

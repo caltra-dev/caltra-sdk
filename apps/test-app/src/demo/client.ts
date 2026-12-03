@@ -1,5 +1,5 @@
 import { demoQuestionMessageId, demoQuestionSessionId, DemoQuestions } from "./questions.js";
-import { CaltraClient, CaltraSessionEventConnection, type CaltraSession, type CaltraSessionMessage, type CaltraSessionEvent, type CaltraPageInput, type CaltraReasoningSnapshot, type CaltraModelSelection, type CaltraModelChoice } from "@caltra/client";
+import { CaltraClient, CaltraSessionEventConnection, type CaltraSession, type CaltraSessionMessage, type CaltraSessionEvent, type CaltraSessionHistoryInput, type CaltraReasoningSnapshot, type CaltraModelSelection, type CaltraModelChoice } from "@caltra/client";
 
 export const demoSessionId = "70000000-0000-4000-8000-000000000001";
 export const demoReasoningModelId = "90000000-0000-4000-8000-000000000002";
@@ -59,7 +59,7 @@ export class DemoClient extends CaltraClient {
       agentIdentity: null, agent: { id: this.sessionId, name: this.questions ? "Session questions" : "Demo" }, created_at: createdAt,
       updated_at: createdAt, external_id: null, status: "active" };
   }
-  override async listSessionMessages(_sessionId: string, input: CaltraPageInput = {}) {
+  override async listSessionMessages(_sessionId: string, input: CaltraSessionHistoryInput = {}) {
     if (input.cursor) {
       await new Promise(resolve => setTimeout(resolve, 500));
       if (this.failEarlier) {

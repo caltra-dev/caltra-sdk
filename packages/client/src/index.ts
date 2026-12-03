@@ -20,6 +20,7 @@ export type {
   CaltraPageInput,
   CaltraSession,
   CaltraSessionEvent,
+  CaltraSessionHistoryInput,
   CaltraSessionMessage,
   CaltraToolCall,
   CaltraToolStartedEvent,
