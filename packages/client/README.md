@@ -35,9 +35,12 @@ authorization with the stable external user ID and exact browser origin, and ret
 caches only the resulting short-lived client token in memory, and requests a new authorization at
 the server-provided refresh time. Never embed a Caltra server API key in a browser bundle.
 
-The organization-level Clerk connection configures the upstream identity boundary separately. Until
-direct Clerk exchange becomes available for SDK sessions, browser clients still use this
-provider-neutral client-authorization contract.
+For an existing Clerk session, use `new ClerkAuthProvider({ providerId, workspace: { id },
+getSessionId, getToken })` as the client's `auth`. Caltra must already know the workspace and
+the tenant user's Clerk link. Bind one client to the provider and workspace. Return Clerk's stable
+session ID from `getSessionId`, or null during sign-out. The SDK keeps the Caltra token in memory
+through Clerk JWT rotation, shares concurrent exchanges, and refreshes on use at Caltra's
+`refresh_after`. Recreate the client when the workspace changes.
 
 The package is ESM-only. See the [Caltra SDK repository](https://github.com/caltra-dev/caltra-sdk) for development and integration-app instructions.
 

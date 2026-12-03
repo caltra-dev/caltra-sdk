@@ -3,12 +3,18 @@ import type { CaltraAuthProvider } from "./auth_provider_interface.js";
 export type ClerkAuthOptions = {
   providerId: string;
   getToken: () => Promise<string | null>;
+  /** Return Clerk's session ID, or null until the session is loaded and signed in. */
+  getSessionId?: () => string | null;
   workspace: { id: string } | { createIfMissing: { key: string; name: string } };
 };
 
 /** Uses a host application's existing Clerk session to open or create its user's workspace. */
 export class ClerkAuthProvider implements CaltraAuthProvider {
-  constructor(private readonly options: ClerkAuthOptions) {}
+  readonly getSessionKey?: () => string | null;
+
+  constructor(private readonly options: ClerkAuthOptions) {
+    if (options.getSessionId) this.getSessionKey = options.getSessionId;
+  }
 
   async getSessionToken(): Promise<string> {
     const token = await this.options.getToken();
