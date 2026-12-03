@@ -184,5 +184,6 @@ reload and resets it when the demo server restarts.
 
 Enable **Dictation** for the demo’s hosted runtime in Caltra. In **Real Caltra
 API** mode, the SDK checks the saved setting for the selected session and shows
-a microphone for supported browsers. Stop puts the transcript in the editable
-draft. Send submits the message separately.
+a microphone for supported browsers. While recording, the waveform reacts to the
+microphone. Stop puts the transcript in the editable draft. Pressing Enter or
+clicking Send while recording transcribes and submits it.

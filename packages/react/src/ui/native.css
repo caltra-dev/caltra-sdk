@@ -92,3 +92,8 @@
     }
   }
 }
+
+/* The recording bar owns Send until the clip is transcribed or discarded. */
+.aui-composer-root:has([data-caltra-dictation-active]) .aui-composer-send {
+  display: none;
+}

@@ -1,12 +1,14 @@
 "use client";
 import { useAui } from "@assistant-ui/react";
-import { LoaderCircleIcon, MicIcon, SquareIcon, XIcon } from "lucide-react";
-import { Component, createContext, useContext, useEffect, useState } from "react";
+import { ArrowUpIcon, LoaderCircleIcon, MicIcon, SquareIcon, XIcon } from "lucide-react";
+import { Component, createContext, createRef, useContext, useEffect, useState } from "react";
 import type { CaltraClient } from "@caltra/client";
 import { Button } from "./upstream/components/ui/button.js";
+import { DictationWaveform } from "./dictation_waveform.js";
 
 type DictationAccess = { client: CaltraClient; sessionId: string };
-type Props = DictationAccess & { insert(text: string): void };
+
+type Props = DictationAccess & { insert(text: string, send: boolean): boolean };
 type State = {
   phase: "idle" | "permission" | "recording" | "transcribing";
   seconds: number;
@@ -22,6 +24,10 @@ export class CaltraDictation extends Component<Props, State> {
   private timer: number | undefined;
   private cutoff: number | undefined;
   private deadline = 0;
+  private sendWhenReady = false;
+  private readonly container = createRef<HTMLDivElement>();
+  private readonly activeBar = createRef<HTMLDivElement>();
+  private scope: Element | null = null;
   state: State = { phase: "idle", seconds: 0, error: null };
 
   static Control() {
@@ -52,43 +58,82 @@ export class CaltraDictation extends Component<Props, State> {
       };
     }, [client, sessionId]);
     if (!access || enabledForSession !== sessionId || typeof MediaRecorder === "undefined" || !navigator.mediaDevices?.getUserMedia) return null;
-    return <CaltraDictation {...access} insert={(text) => {
+    return <CaltraDictation {...access} insert={(text, send) => {
       const composer = api.composer();
       const draft = composer.getState().text;
       composer.setText(draft && !/\s$/u.test(draft) ? `${draft} ${text}` : draft + text);
+      if (!send) return true;
+      if (!composer.getState().canSend) return false;
+      composer.send();
+      return true;
     }} />;
   }
 
-  componentWillUnmount(): void { this.release(); }
+  componentDidMount(): void {
+    this.scope = this.container.current?.closest(".aui-composer-root, [data-caltra-dictation-scope]") ?? null;
+    this.scope?.addEventListener("keydown", this.handleEnter, true);
+  }
+
+  componentDidUpdate(_previousProps: Props, previousState: State): void {
+    // When the mic is replaced by the recording controls, keep the keyboard in the composer.
+    if (previousState.phase !== "recording" && this.state.phase === "recording" && document.activeElement === document.body) {
+      this.activeBar.current?.focus();
+    }
+  }
+
+  componentWillUnmount(): void {
+    this.scope?.removeEventListener("keydown", this.handleEnter, true);
+    this.release();
+  }
 
   render() {
     const { phase, seconds, error } = this.state;
-    const recording = phase === "recording";
-    const pending = phase === "permission" || phase === "transcribing";
-    const label = recording ? "Stop dictation" : phase === "transcribing" ? "Transcribing" : "Dictate";
-    return <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-      <Button aria-label={label} title={label} type="button" size="icon" variant="ghost"
-        className={`size-8 shrink-0 rounded-full ${recording ? "text-destructive" : "text-muted-foreground"}`}
-        disabled={pending} onClick={recording ? this.stop : this.start}>
-        {recording ? <SquareIcon className="size-3 fill-current" /> : pending
-          ? <LoaderCircleIcon className="size-4 animate-spin motion-reduce:animate-none" /> : <MicIcon className="size-4" />}
-      </Button>
-      {recording && <span className="text-xs tabular-nums" aria-label="Recording time">
-        {Math.floor(seconds / 60)}:{String(seconds % 60).padStart(2, "0")} / 10:00
-      </span>}
-      <span role="status" className={phase === "transcribing" ? "text-xs text-muted-foreground" : "sr-only"}>
-        {recording ? "Recording" : phase === "transcribing" ? "Transcribing…" : phase === "permission" ? "Waiting for microphone permission" : ""}
-      </span>
-      {phase !== "idle" && <Button aria-label="Cancel dictation" title="Cancel dictation" type="button" size="icon"
-        variant="ghost" className="size-8 shrink-0 rounded-full text-muted-foreground" onClick={this.cancel}><XIcon className="size-4" /></Button>}
-      {error && <span role="alert" className="basis-full text-xs text-destructive">{error}</span>}
+    const stream = phase === "recording" ? this.recording?.stream : undefined;
+    const active = phase !== "idle";
+    return <div ref={this.container} data-caltra-dictation-active={active ? phase : undefined}
+      className={active ? "flex w-full min-w-0 flex-1" : "flex min-w-0 flex-wrap items-center gap-1.5"}>
+      {active ? <div ref={this.activeBar} role="group" aria-label="Dictation recording" tabIndex={-1}
+        className="flex min-h-10 w-full min-w-0 items-center gap-1 rounded-lg border border-foreground/15 bg-muted/70 px-1.5 outline-none focus-visible:ring-2 focus-visible:ring-ring">
+        <Button aria-label="Cancel dictation" title="Cancel dictation" type="button" size="icon" variant="ghost"
+          className="size-8 shrink-0 rounded-md text-muted-foreground" onClick={this.cancel}><XIcon className="size-4" /></Button>
+        {stream ? <>
+          <DictationWaveform stream={stream} />
+          <span className="shrink-0 px-1 text-[11px] tabular-nums text-muted-foreground" aria-label="Recording time" title="10-minute recording limit">
+            {Math.floor(seconds / 60)}:{String(seconds % 60).padStart(2, "0")}
+          </span>
+          <span role="status" className="sr-only">Recording</span>
+          <Button aria-label="Stop dictation" title="Stop and keep as draft" type="button" size="icon" variant="ghost"
+            className="size-8 shrink-0 rounded-md text-destructive" onClick={this.stop}><SquareIcon className="size-3 fill-current" /></Button>
+          <Button aria-label="Send dictation" title="Transcribe and send" type="button" size="icon"
+            className="size-8 shrink-0 rounded-md" onClick={this.send}><ArrowUpIcon className="size-4" /></Button>
+        </> : <span role="status" className="flex min-w-0 flex-1 items-center gap-2 text-xs text-muted-foreground">
+          <LoaderCircleIcon className="size-4 shrink-0 animate-spin motion-reduce:animate-none" />
+          {phase === "transcribing" ? "Transcribing…" : "Waiting for microphone…"}
+        </span>}
+      </div> : <>
+        <Button aria-label="Dictate" title="Dictate" type="button" size="icon" variant="ghost"
+          className="size-8 shrink-0 rounded-md text-muted-foreground" onClick={this.start}><MicIcon className="size-4" /></Button>
+        {error && <span role="alert" className="basis-full text-xs text-destructive">{error}</span>}
+      </>}
     </div>;
   }
+
+  private handleEnter = (event: Event): void => {
+    if (!(event instanceof KeyboardEvent) || this.state.phase === "idle" || event.key !== "Enter"
+      || event.isComposing || event.keyCode === 229 || event.shiftKey || event.ctrlKey || event.altKey || event.metaKey) return;
+    const target = event.target;
+    if (!(target instanceof Element) || (target !== this.activeBar.current && !target.matches(".aui-composer-input"))) return;
+    // The native composer must not submit the old draft while transcription is still pending.
+    event.preventDefault();
+    event.stopPropagation();
+    if (!event.repeat && this.state.phase === "recording") this.send();
+  };
 
   private start = async (): Promise<void> => {
     if (this.cancellation) return;
     const cancellation = new AbortController();
     this.cancellation = cancellation;
+    this.sendWhenReady = false;
     this.setState({ phase: "permission", seconds: 0, error: null });
     let stream: MediaStream | undefined;
     try {
@@ -109,7 +154,7 @@ export class CaltraDictation extends Component<Props, State> {
       recorder.onstop = () => {
         if (cancellation.signal.aborted) return;
         const type = (recorder.mimeType || mimeType).split(";")[0];
-        void this.transcribe(new Blob(chunks, { type }), cancellation.signal);
+        void this.transcribe(new Blob(chunks, { type }), cancellation.signal, this.sendWhenReady);
       };
       recorder.onerror = () => { if (!cancellation.signal.aborted) this.fail("Recording failed. Try again."); };
       recorder.start(1000);
@@ -130,14 +175,19 @@ export class CaltraDictation extends Component<Props, State> {
     else this.setState({ seconds: Math.floor((CaltraDictation.recordingLimitMs - remaining) / 1000) });
   };
 
-  private stop = (): void => {
+  private stop = (): void => this.finish(false);
+
+  private send = (): void => this.finish(true);
+
+  private finish(send: boolean): void {
     const recorder = this.recording;
     if (!recorder || recorder.state === "inactive") return;
+    this.sendWhenReady = send;
     this.setState({ phase: "transcribing" });
     this.releaseRecording();
-  };
+  }
 
-  private async transcribe(audio: Blob, signal: AbortSignal): Promise<void> {
+  private async transcribe(audio: Blob, signal: AbortSignal, send: boolean): Promise<void> {
     try {
       // A device can stop the stream by itself, such as when its microphone is disconnected.
       this.releaseRecording();
@@ -146,8 +196,12 @@ export class CaltraDictation extends Component<Props, State> {
       const { text } = await this.props.client.transcribeDictation(this.props.sessionId, audio, signal);
       if (signal.aborted) return;
       if (!text.trim()) throw new Error("No speech was transcribed. Try again.");
-      this.props.insert(text);
-      this.cancel();
+      const submitted = this.props.insert(text, send);
+      if ((!send || !submitted) && (document.activeElement === document.body || this.activeBar.current?.contains(document.activeElement))) {
+        this.scope?.querySelector<HTMLElement>(".aui-composer-input")?.focus();
+      }
+      this.release();
+      this.setState({ phase: "idle", error: submitted ? null : "Your transcript is in the draft. Send it when the composer is ready." });
     } catch (error) {
       if (!signal.aborted) this.fail(error instanceof Error ? error.message : "Could not transcribe. Try again.");
     }
