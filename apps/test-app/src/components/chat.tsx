@@ -19,7 +19,7 @@ const nativeComponents = { ComposerControls: () => <><ModelControls /><CaltraDic
 export function Chat({ client, session, localStub, connectionSettings }: {
   client: CaltraClient; session: CaltraSession; localStub: boolean; connectionSettings: ReactNode;
 }) {
-  const runtime = useMemo(() => client.createSessionRuntime({ sessionId: session.id }), [client, session.id]);
+  const runtime = useMemo(() => client.createSessionRuntime({ sessionId: session.id, toolHistory: localStub ? "count" : "summary" }), [client, session.id, localStub]);
   useEffect(() => {
     void runtime.start().catch(() => undefined);
     return () => { void runtime.stop(); };
