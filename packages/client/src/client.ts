@@ -285,6 +285,17 @@ export class CaltraClient {
     this.tokenProvider.invalidate();
   }
 
+  /** Reads the current runtime's dictation setting for an authorized session. */
+  async getDictationSettings(sessionId: string, signal?: AbortSignal): Promise<{ enabled: boolean }> {
+    return this.request(`/sessions/${encodeURIComponent(sessionId)}/dictation`, z.object({ enabled: z.boolean() }).strict(), { signal });
+  }
+
+  /** Transcribes a recorded clip into draft text without submitting a session message. */
+  async transcribeDictation(sessionId: string, audio: Blob, signal?: AbortSignal): Promise<{ text: string }> {
+    return this.request(`/sessions/${encodeURIComponent(sessionId)}/dictation`, z.object({ text: z.string() }).strict(),
+      { method: "POST", headers: { "content-type": audio.type }, body: audio, signal });
+  }
+
   async getAttachmentSettings(sessionId: string): Promise<{ enabled: boolean }> {
     return this.request(`/sessions/${encodeURIComponent(sessionId)}/attachments`, z.object({ enabled: z.boolean() }).strict());
   }
