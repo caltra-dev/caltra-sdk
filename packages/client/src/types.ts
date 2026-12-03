@@ -79,6 +79,8 @@ export interface CaltraSessionMessage {
   text: string;
   parts?: CaltraQuestionAnswersPart[];
   tool_calls?: CaltraToolCall[];
+  tool_call_count?: number;
+  has_question_tool?: boolean;
   /** Availability only; text is fetched through a separate reasoning resource. */
   reasoning?: { status: "streaming" | "completed" };
 }

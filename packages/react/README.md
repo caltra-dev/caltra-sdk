@@ -253,6 +253,14 @@ summary pages. A tool's displayed status does not depend on downloading its resu
 Deploy the API supporting summary pages and the scoped detail endpoint before publishing
 this SDK change. Legacy `include_tools=true` still returns full details.
 
+Set `toolHistory="count"` on `CaltraChat` with client and React 0.20.2 to
+fetch only tool counts alongside the transcript. Expanding a group loads its
+tool names and statuses. Expanding an individual tool loads its arguments and
+result. Custom tool renderers retain summary history. When passing your own
+session runtime, configure this option on the runtime. Activate Caltra API
+0.2.143 or later first. The client falls back to summary history against
+older APIs.
+
 Client 0.8.3 originally opted in to structured tool history and tool-start events. Deploy the matching
 Caltra API support before publishing this client version; older clients keep their existing
 text-only wire format. The API exposes public tool arguments/results, never raw model metadata

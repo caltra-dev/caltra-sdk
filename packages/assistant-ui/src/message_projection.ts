@@ -1,6 +1,10 @@
 import { ExportedMessageRepository, type ThreadMessage, type ThreadMessageLike, type ToolCallMessagePart } from "@assistant-ui/react";
 import type { CaltraSessionMessage } from "@caltra/client";
 
+type TranscriptPart = Exclude<NonNullable<ThreadMessageLike["content"]>, string>[number];
+
+export type CountedToolMessage = { messageId: string; count: number; status: CaltraSessionMessage["status"] };
+
 /** Projects execution steps into UI messages without changing the canonical transcript.
  * A user-delimited response stays one message from its first empty step through
  * thinking, tools and answer text. The native top anchor therefore never loses
@@ -90,8 +94,9 @@ export class MessageProjection {
     const reasoning = reasoningMessages.length ? {
       status: reasoningMessages.some(message => message.status === "streaming") ? "streaming" : "completed",
     } : undefined;
-    const isQuestionOnly = questionParts && group.some(message => message.tool_calls?.some(tool => tool.name === "ask_user_questions"))
-      && group.every(message => !message.text && !message.reasoning && !message.tool_calls?.some(tool => tool.name !== "ask_user_questions"));
+    const isQuestionOnly = questionParts && group.some(message => message.has_question_tool || message.tool_calls?.some(tool => tool.name === "ask_user_questions"))
+      && group.every(message => !message.text && !message.reasoning && !message.tool_call_count
+        && !message.tool_calls?.some(tool => tool.name !== "ask_user_questions"));
     return {
       // Keep the ID stable while later tool steps stream into this group.
       id: first.id,
@@ -102,19 +107,7 @@ export class MessageProjection {
         type: attachment.media_type.startsWith("image/") ? "image" as const : "file" as const,
         status: { type: "complete" as const }, content: [],
       })) } : {}),
-      content: group.flatMap(message => [
-        ...(questionParts && message.role === "user" && message.parts?.length
-          ? [{ type: "data" as const, name: "caltra-question-answers", data: { answers: message.parts.flatMap(part => part.answers) } }]
-          : message.text ? [{ type: "text" as const, text: message.text }] : []),
-        ...(message.tool_calls ?? []).filter(tool => !(questionParts && tool.name === "ask_user_questions")).map(tool => ({
-          type: "tool-call" as const, toolCallId: tool.id, toolName: tool.name,
-          args: (tool.arguments ?? {}) as ToolCallMessagePart["args"],
-          argsText: tool.arguments === undefined ? "" : JSON.stringify(tool.arguments),
-          ...(tool.status === "running" ? {} : { result: tool.result ?? null }),
-          isError: tool.status === "failed" || tool.status === "cancelled",
-          artifact: { caltraToolStatus: tool.status, caltraToolDetailsLoaded: tool.arguments !== undefined, caltraMessageId: message.id },
-        })),
-      ]),
+      content: MessageProjection.content(group, questionParts),
       // Local pending IDs are replaced after publication; don't resolve originals before that acknowledgement.
       metadata: { custom: { ...(first.role === "user" ? { caltraAttachmentsPending: first.id.startsWith("pending-") } : {}),
         ...(isQuestionOnly && !isRunning && last.status === "completed" ? { caltraQuestionOnly: true } : {}),
@@ -129,5 +122,38 @@ export class MessageProjection {
             : { type: "complete" as const, reason: "stop" as const },
       } : {}),
     };
+  }
+
+  private static content(group: readonly CaltraSessionMessage[], questionParts: boolean): TranscriptPart[] {
+    const parts: TranscriptPart[] = [];
+    let countGroup: CountedToolMessage[] | undefined;
+    for (const message of group) {
+      if (questionParts && message.role === "user" && message.parts?.length) {
+        countGroup = undefined;
+        parts.push({ type: "data", name: "caltra-question-answers", data: { answers: message.parts.flatMap(part => part.answers) } });
+      } else if (message.text) {
+        countGroup = undefined;
+        parts.push({ type: "text", text: message.text });
+      }
+      const tools = (message.tool_calls ?? []).filter(tool => !(questionParts && tool.name === "ask_user_questions"));
+      if (message.tool_call_count) {
+        if (!countGroup) {
+          countGroup = [];
+          parts.push({ type: "data", name: "caltra-tool-count", data: { messages: countGroup } });
+        }
+        countGroup.push({ messageId: message.id, count: Math.max(message.tool_call_count, tools.length), status: message.status });
+      } else if (tools.length) {
+        countGroup = undefined;
+        parts.push(...tools.map(tool => ({
+          type: "tool-call" as const, toolCallId: tool.id, toolName: tool.name,
+          args: (tool.arguments ?? {}) as ToolCallMessagePart["args"],
+          argsText: tool.arguments === undefined ? "" : JSON.stringify(tool.arguments),
+          ...(tool.status === "running" ? {} : { result: tool.result ?? null }),
+          isError: tool.status === "failed" || tool.status === "cancelled",
+          artifact: { caltraToolStatus: tool.status, caltraToolDetailsLoaded: tool.arguments !== undefined, caltraMessageId: message.id },
+        })));
+      }
+    }
+    return parts;
   }
 }

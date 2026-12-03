@@ -68,3 +68,4 @@ export function useAssistantUiRuntime(store: CaltraSessionRuntime, { getContext,
 
 export { useCaltraReasoning, useCaltraReasoningMessages } from "./use_reasoning.js";
 export type { CaltraPhotoUploadOptions } from "./photo_upload.js";
+export type { CountedToolMessage } from "./message_projection.js";
