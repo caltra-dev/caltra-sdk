@@ -8,8 +8,8 @@ import type { CaltraChatLabels } from "./labels.js";
 import { DetailsLoading } from "./details_loading.js";
 
 /** Adds read-on-expand behavior using upstream parts without changing assistant-ui's implementation. */
-export function LazyTool(props: ToolCallMessagePartProps & {
-  session: CaltraSessionRuntime; messageId: string; lifecycle: string; labels: CaltraChatLabels;
+export function LazyTool(props: Pick<ToolCallMessagePartProps, "toolName" | "toolCallId" | "status"> & {
+  session: CaltraSessionRuntime; messageId: string; lifecycle?: CaltraToolCall["status"]; labels: CaltraChatLabels;
 }) {
   const [open, setOpen] = useState(false);
   const [attempt, setAttempt] = useState(0);
@@ -18,7 +18,7 @@ export function LazyTool(props: ToolCallMessagePartProps & {
     if (!open) return;
     let active = true;
     setState({});
-    void props.session.getToolDetails(props.messageId, props.toolCallId).then(
+    void props.session.getToolDetails(props.messageId, props.toolCallId, props.lifecycle).then(
       details => { if (active) setState({ details }); },
       () => { if (active) setState({ error: true }); },
     );

@@ -32,11 +32,12 @@ export interface CaltraSessionSnapshot {
 
 export interface CaltraSessionRuntimeOptions {
   retryDelay?: (attempt: number) => Promise<void>;
+  toolHistory?: "count" | "summary";
 }
 
 /** Minimal transport contract; useful for deterministic fixtures and custom transports. */
 export type CaltraSessionTransport = Pick<CaltraClient,
-  "openSessionEvents" | "listSessionMessages" | "getSessionById" | "sendMessage" | "cancelSession" | "invalidateToken"> & Partial<Pick<CaltraClient, "downloadAttachment" | "getAttachmentSettings" | "stageAttachment" | "finalizeAttachment" | "removeAttachment" | "getLiveConnection" | "startLiveConnection" | "stopLiveConnection" | "getSessionToolDetails" | "getSessionReasoning" | "openSessionReasoningEvents" | "getSessionQuestionBatch" | "submitSessionQuestionBatch" | "listOpenSessionQuestions" | "submitOpenSessionQuestions">>;
+  "openSessionEvents" | "listSessionMessages" | "getSessionById" | "sendMessage" | "cancelSession" | "invalidateToken"> & Partial<Pick<CaltraClient, "downloadAttachment" | "getAttachmentSettings" | "stageAttachment" | "finalizeAttachment" | "removeAttachment" | "getLiveConnection" | "startLiveConnection" | "stopLiveConnection" | "listSessionToolSummaries" | "getSessionToolDetails" | "getSessionReasoning" | "openSessionReasoningEvents" | "getSessionQuestionBatch" | "submitSessionQuestionBatch" | "listOpenSessionQuestions" | "submitOpenSessionQuestions">>;
 
 /** Owns reconnectable session state while keeping React and assistant-ui as presentation layers. */
 export class CaltraSessionRuntime {
@@ -165,7 +166,7 @@ export class CaltraSessionRuntime {
     const generation = this.generation;
     const request = ++this.historyRequest;
     const reasoningAtRequest = new Map(this.snapshot.messages.map(message => [message.id, message.reasoning]));
-    const page = await this.client.listSessionMessages(this.sessionId, { limit: this.pageSize });
+    const page = await this.listHistory();
     if (generation !== this.generation || request < this.appliedHistoryRequest) return;
     this.appliedHistoryRequest = request;
     const existingIds = new Set(this.snapshot.messages.map(message => message.id));
@@ -192,7 +193,7 @@ export class CaltraSessionRuntime {
     this.update({ loadingOlder: true, olderError: null });
     const pending = (async () => {
       try {
-        const page = await this.client.listSessionMessages(this.sessionId, { limit: this.pageSize, cursor });
+        const page = await this.listHistory(cursor);
         if (generation !== this.generation) return;
         this.hasLoadedOlder = true;
         if (this.olderCursor === cursor) {
@@ -214,6 +215,14 @@ export class CaltraSessionRuntime {
     return await pending;
   }
 
+  private listHistory(cursor?: string) {
+    return this.client.listSessionMessages(this.sessionId, {
+      limit: this.pageSize,
+      ...(cursor ? { cursor } : {}),
+      ...(this.options.toolHistory === "count" && this.client.listSessionToolSummaries ? { tools: "count" as const } : {}),
+    });
+  }
+
   private mergeHistory(history: readonly CaltraSessionMessage[], older: boolean, complete = false, anchor: string | null = null,
     reasoningAtRequest?: ReadonlyMap<string, CaltraSessionMessage["reasoning"]>): CaltraSessionMessage[] {
     const existing = new Map(this.snapshot.messages.map(message => [message.id, message]));
@@ -230,7 +239,9 @@ export class CaltraSessionRuntime {
       // metadata event arrived while this history request was in flight.
       const reasoning = reasoningAtRequest && live.reasoning === reasoningAtRequest.get(message.id)
         ? message.reasoning ?? live.reasoning : live.reasoning;
-      return { ...message, ...live, created_at: message.created_at, ...(reasoning ? { reasoning } : {}) };
+      return { ...message, ...live, created_at: message.created_at,
+        ...(message.tool_call_count === undefined ? {} : { tool_call_count: message.tool_call_count }),
+        ...(reasoning ? { reasoning } : {}) };
     });
     const ids = new Set(history.map(message => message.id));
     const retained = this.snapshot.messages.filter(message => !ids.has(message.id)
@@ -253,12 +264,25 @@ export class CaltraSessionRuntime {
     return [...before, ...merged, ...retained.filter(message => !beforeIds.has(message.id))];
   }
 
+  /** Reads summaries for an expanded group, including groups spanning multiple loaded pages. */
+  async listToolSummaries(messageIds: readonly string[], signal?: AbortSignal) {
+    if (!this.client.listSessionToolSummaries) throw new Error("This transport does not support tool summaries.");
+    const ids = [...new Set(messageIds)];
+    const summaries: { message_id: string; tool_calls: CaltraToolCall[] }[] = [];
+    for (let offset = 0; offset < ids.length; offset += this.pageSize) {
+      const page = await this.client.listSessionToolSummaries(this.sessionId, ids.slice(offset, offset + this.pageSize), signal);
+      summaries.push(...page.data);
+    }
+    return summaries;
+  }
+
   /** Deduplicates expansions and caches per lifecycle state; a finished tool gets fresh details. */
-  async getToolDetails(messageId: string, toolId: string): Promise<CaltraToolCall> {
+  async getToolDetails(messageId: string, toolId: string, summaryStatus?: CaltraToolCall["status"]): Promise<CaltraToolCall> {
     const tool = this.snapshot.messages.find(message => message.id === messageId)?.tool_calls?.find(call => call.id === toolId);
-    if (!tool) throw new Error("The tool call is not available.");
-    if (tool.arguments !== undefined) return tool;
-    const key = JSON.stringify([messageId, toolId, tool.status]);
+    const lifecycle = summaryStatus ?? tool?.status;
+    if (!lifecycle) throw new Error("The tool call is not available.");
+    if (tool?.status === lifecycle && tool.arguments !== undefined) return tool;
+    const key = JSON.stringify([messageId, toolId, lifecycle]);
     const cached = this.toolDetails.get(key);
     if (cached) return cached;
     if (!this.client.getSessionToolDetails) throw new Error("This transport does not support tool details.");

@@ -19,6 +19,7 @@ import type {
   CaltraPageInput,
   CaltraSession,
   CaltraSessionLookup,
+  CaltraSessionHistoryInput,
   CaltraSessionMessage,
 } from "./types.js";
 
@@ -55,6 +56,8 @@ const MessageSchema = z.object({
   text: z.string(),
   parts: z.array(QuestionAnswersPartSchema).optional(),
   tool_calls: z.array(ToolSchema).optional(),
+  tool_call_count: z.number().int().nonnegative().optional(),
+  has_question_tool: z.boolean().optional(),
   reasoning: z.object({ status: z.enum(["streaming", "completed"]) }).strict().optional(),
 }).strict();
 
@@ -72,6 +75,7 @@ export class CaltraClient {
   private readonly apiUrl: string;
   private readonly fetchImplementation: typeof fetch;
   private readonly tokenProvider: CaltraClientTokenProvider;
+  private countHistoryUnsupported = false;
 
   constructor(options: CaltraClientOptions) {
     this.apiUrl = (options.apiUrl ?? "https://api.caltra.dev").replace(/\/+$/, "");
@@ -145,14 +149,29 @@ export class CaltraClient {
 
   async listSessionMessages(
     sessionId: string,
-    input: CaltraPageInput = {},
+    input: CaltraSessionHistoryInput = {},
   ): Promise<CaltraPage<CaltraSessionMessage>> {
-    return await this.getPage(
-      `/sessions/${encodeURIComponent(sessionId)}/messages?include_tools=summary&include_reasoning_metadata=true&include_attachments=true`,
-      input,
-      PageSchema(MessageSchema),
-      { headers: { accept: messagePartsAccept } },
-    );
+    const list = (tools: "count" | "summary") => this.getPage(
+      `/sessions/${encodeURIComponent(sessionId)}/messages?include_tools=${tools}&include_reasoning_metadata=true&include_attachments=true`,
+      input, PageSchema(MessageSchema), { headers: { accept: messagePartsAccept } });
+    if (input.tools !== "count" || this.countHistoryUnsupported) return await list("summary");
+    try { return await list("count"); }
+    catch (error) {
+      // A web release can outlive an API rollback. Older servers reject the new enum value.
+      if (!(error instanceof CaltraApiError && error.status === 400 && error.code === "invalid_request")) throw error;
+      this.countHistoryUnsupported = true;
+      return await list("summary");
+    }
+  }
+
+  async listSessionToolSummaries(sessionId: string, messageIds: readonly string[], signal?: AbortSignal) {
+    const schema = z.object({ data: z.array(z.object({
+      message_id: z.uuid(), tool_calls: z.array(ToolSchema),
+    }).strict()) }).strict();
+    return await this.request(`/sessions/${encodeURIComponent(sessionId)}/tools/list`, schema, {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ message_ids: messageIds }), signal,
+    });
   }
 
   /** Loads the durable batch attached to an assistant tool call. */

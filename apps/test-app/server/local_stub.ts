@@ -47,7 +47,10 @@ export class LocalStub {
     if (suffix === "/model-choices" && request.method === "GET") return json(await client.getSessionModelChoices(id));
     if (!suffix && request.method === "GET") return json(await client.getSessionById(id));
     if (suffix === "/messages" && request.method === "GET") {
-      const page = await client.listSessionMessages(id, { ...(url.searchParams.has("cursor") ? { cursor: url.searchParams.get("cursor")! } : {}) });
+      const page = await client.listSessionMessages(id, {
+        ...(url.searchParams.has("cursor") ? { cursor: url.searchParams.get("cursor")! } : {}),
+        ...(url.searchParams.get("include_tools") === "count" ? { tools: "count" as const } : {}),
+      });
       return json(page);
     }
     if (suffix === "/messages" && request.method === "POST") {
@@ -80,6 +83,10 @@ export class LocalStub {
     if (client.questions && suffix === `/question-batches/${client.questions.batch.id}/submit` && request.method === "POST") {
       return json(client.questions.submit(body.answers));
     }
+    if (suffix === "/tools/list" && request.method === "POST") {
+      const { message_ids } = z.object({ message_ids: z.array(z.uuid()).min(1).max(20) }).strict().parse(body);
+      return json(await client.listSessionToolSummaries(id, message_ids));
+    }
     const tool = /^\/messages\/([^/]+)\/tools\/([^/]+)$/.exec(suffix!);
     if (tool && request.method === "GET") return json(await client.getSessionToolDetails(id, tool[1]!, tool[2]!));
     const reasoning = /^\/messages\/([^/]+)\/reasoning(\/events)?$/.exec(suffix!);
@@ -87,7 +94,10 @@ export class LocalStub {
     if ((suffix === "/events" || reasoning?.[2]) && request.method === "GET") {
       const controller = new AbortController();
       const stream = client.eventResponse({ signal: controller.signal, reasoning: Boolean(reasoning) });
-      response.setHeader("content-type", "text/event-stream"); response.flushHeaders();
+      response.setHeader("content-type", "text/event-stream");
+      response.setHeader("x-accel-buffering", "no");
+      response.flushHeaders();
+      response.write(": connected\n\n");
       response.on("close", () => controller.abort());
       Readable.fromWeb(stream.body as import("node:stream/web").ReadableStream<Uint8Array>).pipe(response);
       return;

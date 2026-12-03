@@ -1,5 +1,5 @@
 import { demoQuestionMessageId, demoQuestionSessionId, DemoQuestions } from "./questions.js";
-import { CaltraClient, CaltraSessionEventConnection, type CaltraSession, type CaltraSessionMessage, type CaltraSessionEvent, type CaltraPageInput, type CaltraReasoningSnapshot, type CaltraModelSelection, type CaltraModelChoice } from "@caltra/client";
+import { CaltraClient, CaltraSessionEventConnection, type CaltraSession, type CaltraSessionMessage, type CaltraSessionEvent, type CaltraSessionHistoryInput, type CaltraReasoningSnapshot, type CaltraModelSelection, type CaltraModelChoice } from "@caltra/client";
 
 export const demoSessionId = "70000000-0000-4000-8000-000000000001";
 export const demoReasoningModelId = "90000000-0000-4000-8000-000000000002";
@@ -59,7 +59,7 @@ export class DemoClient extends CaltraClient {
       agentIdentity: null, agent: { id: this.sessionId, name: this.questions ? "Session questions" : "Demo" }, created_at: createdAt,
       updated_at: createdAt, external_id: null, status: "active" };
   }
-  override async listSessionMessages(_sessionId: string, input: CaltraPageInput = {}) {
+  override async listSessionMessages(_sessionId: string, input: CaltraSessionHistoryInput = {}) {
     if (input.cursor) {
       await new Promise(resolve => setTimeout(resolve, 500));
       if (this.failEarlier) {
@@ -69,9 +69,20 @@ export class DemoClient extends CaltraClient {
     }
     const end = input.cursor ? Number(input.cursor) : this.messages.length;
     const start = Math.max(0, end - Math.min(input.limit ?? 20, 20));
-    const data = structuredClone(this.messages.slice(start, end)).map(message => ({ ...message,
-      ...(message.tool_calls ? { tool_calls: message.tool_calls.map(({ id, name, status }) => ({ id, name, status })) } : {}) }));
+    const data = structuredClone(this.messages.slice(start, end)).map(({ tool_calls, ...message }) => {
+      if (!tool_calls) return message;
+      if (input.tools === "count") {
+        const count = tool_calls.filter(tool => tool.name !== "ask_user_questions").length;
+        return { ...message, tool_call_count: count, ...(count < tool_calls.length ? { has_question_tool: true } : {}) };
+      }
+      return { ...message, tool_calls: tool_calls.map(({ id, name, status }) => ({ id, name, status })) };
+    });
     return { data, next_cursor: start ? String(start) : null };
+  }
+  override async listSessionToolSummaries(_sessionId: string, messageIds: readonly string[]) {
+    const ids = new Set(messageIds);
+    return { data: this.messages.filter(message => ids.has(message.id) && message.tool_calls?.length)
+      .map(message => ({ message_id: message.id, tool_calls: message.tool_calls!.map(({ id, name, status }) => ({ id, name, status })) })) };
   }
   failNextHistoryLoad() { this.failEarlier = true; }
   override async getSessionToolDetails(_sessionId: string, messageId: string, toolCallId: string) {

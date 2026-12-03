@@ -6,6 +6,33 @@ import { CaltraChat } from "../src/ui/chat.js";
 beforeAll(() => { vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} }); Element.prototype.scrollTo = vi.fn(); });
 afterEach(cleanup);
 
+it("loads a count first, then summaries on group expansion and details on individual expansion", async () => {
+  const tool = { id: "call", name: "demo.echo", status: "completed" as const };
+  const client = {
+    openSessionEvents: async () => ({ async *[Symbol.asyncIterator]() { await new Promise(() => undefined); }, close: async () => undefined }),
+    listSessionMessages: vi.fn(async () => ({ data: [{ id: "step", role: "assistant", status: "completed",
+      text: "Answer", tool_call_count: 1, created_at: "2026-10-24T00:00:00Z" }], next_cursor: null })),
+    getSessionById: async () => ({ id: "counted", is_running: false }),
+    listSessionToolSummaries: vi.fn(async () => ({ data: [{ message_id: "step", tool_calls: [tool] }] })),
+    getSessionToolDetails: vi.fn(async () => ({ ...tool, arguments: {}, result: "Deferred result" })),
+  };
+  const runtime = new CaltraSessionRuntime(client as never, "counted", { toolHistory: "count" });
+  await runtime.start();
+  const view = render(<CaltraChat runtime={runtime} />);
+  expect(screen.getByText("Answer")).toBeTruthy();
+  expect(client.listSessionMessages).toHaveBeenCalledWith("counted", { limit: 20, tools: "count" });
+  expect(client.listSessionToolSummaries).not.toHaveBeenCalled();
+  expect(screen.queryByText(/demo.echo/)).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "1 tool call" }));
+  const call = await screen.findByRole("button", { name: "Used tool: demo.echo" });
+  expect(client.listSessionToolSummaries).toHaveBeenCalledWith("counted", ["step"], expect.any(AbortSignal));
+  expect(client.getSessionToolDetails).not.toHaveBeenCalled();
+  fireEvent.click(call);
+  expect(await screen.findByText(/Deferred result/)).toBeTruthy();
+  expect(client.getSessionToolDetails).toHaveBeenCalledExactlyOnceWith("counted", "step", "call");
+  view.unmount(); await runtime.stop();
+});
+
 it("keeps terminal status collapsed, fetches only on expansion, caches and retries reads", async () => {
   const tool = { id: "call", name: "demo.echo", status: "completed" as const };
   const message = { id: "message", created_at: new Date().toISOString(), role: "assistant", status: "completed", text: "", tool_calls: [tool] };

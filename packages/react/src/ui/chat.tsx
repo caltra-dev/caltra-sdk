@@ -13,7 +13,7 @@ import {
 } from "@assistant-ui/react";
 import { createContext, useContext, useEffect, useMemo, useState, useSyncExternalStore, type ComponentType, type ComponentPropsWithoutRef, type CSSProperties } from "react";
 import { CaltraSessionRuntime, type CaltraMessageContext, type CaltraQuestionAnswersPart } from "@caltra/client";
-import { useAssistantUiRuntime, useCaltraReasoningMessages, type CaltraPhotoUploadOptions } from "@caltra/assistant-ui";
+import { useAssistantUiRuntime, useCaltraReasoningMessages, type CaltraPhotoUploadOptions, type CountedToolMessage } from "@caltra/assistant-ui";
 import { type UseCaltraRuntimeOptions, type UseCaltraRuntimeResult } from "../use_caltra_runtime.js";
 import { caltraThemes, type CaltraColorMode, type CaltraTheme, type CaltraThemeName } from "../themes/index.js";
 import { themeStyle, type CaltraChatStyle } from "./theme_style.js";
@@ -21,6 +21,7 @@ import { defaultCaltraChatLabels, type CaltraChatLabels } from "./labels.js";
 import { italian } from "./italian-labels.js";
 
 import { LazyTool } from "./lazy_tool.js";
+import { CountedTools } from "./counted_tools.js";
 import { EarlierHistory } from "./earlier_history.js";
 import { ToolFallback } from "./upstream/components/assistant-ui/elements/tool-fallback.aui.js";
 import { Thread, AssistantMessage, UserMessage, ThreadWelcome, ThreadHistorySkeleton, Composer, type ThreadComponents } from "./upstream/components/assistant-ui/elements/thread.aui.js";
@@ -74,6 +75,8 @@ export interface CaltraChatPresentationProps {
   photoUpload?: CaltraPhotoUploadOptions;
   /** Fetching is disclosure-owned. Hidden opens no reasoning stream. */
   reasoningDisplay?: CaltraReasoningDisplay;
+  /** Load only tool counts in history and resolve summaries when a group is opened. */
+  toolHistory?: "count" | "summary";
   /** Upstream assistant-ui options, applied over Caltra's presentation defaults. */
   slotProps?: { viewport?: CaltraViewportProps; composerInput?: CaltraComposerInputProps };
   labels?: Partial<CaltraChatLabels>;
@@ -107,7 +110,9 @@ const emptyComponents: CaltraChatComponents = {};
 
 function ChatSession(props: CaltraChatProps) {
   const { components = emptyComponents, className, style, hidden, theme = "assistant-ui", colorMode = "system", submitMode = "enter", slotProps = {} } = props;
-  const session = useMemo(() => props.runtime ?? new CaltraSessionRuntime(props.client!, props.sessionId!), [props.runtime, props.client, props.sessionId]);
+  const toolHistory = props.components?.Tool ? "summary" : props.toolHistory;
+  const session = useMemo(() => props.runtime ?? new CaltraSessionRuntime(props.client!, props.sessionId!, { toolHistory }),
+    [props.runtime, props.client, props.sessionId, toolHistory]);
   useEffect(() => {
     if (props.runtime) return;
     void session.start().catch(() => undefined);
@@ -154,6 +159,7 @@ function ChatSession(props: CaltraChatProps) {
     <ChatSlots.Provider value={slots}>
     <ToolContext.Provider value={toolSettings}>
       <QuestionAnswersRenderer />
+      <CountedToolsRenderer />
     <ThreadPortalContainer.Provider value={container}><PopoverPortalContainer.Provider value={container}>
       <div ref={setContainer} className={`caltra-chat${dark ? " dark" : ""}${className ? ` ${className}` : ""}`} style={{ ...themeStyle(resolvedTheme), ...style }} data-theme={resolvedTheme.name} data-color-mode={colorMode} hidden={hidden} aria-label={labels.chat} lang={props.locale}>
         <Connection labels={labels} connection={snapshot.connection} error={snapshot.error} historyLoaded={snapshot.historyLoaded} retry={() => session.reconnect()} />
@@ -234,6 +240,14 @@ const QuestionAnswersRenderer = makeAssistantDataUI<{ answers: CaltraQuestionAns
   },
 });
 
+const CountedToolsRenderer = makeAssistantDataUI<{ messages: CountedToolMessage[]; revision: string }>({
+  name: "caltra-tool-count",
+  render: function ToolCount({ data }) {
+    const { session, labels } = useContext(ToolContext);
+    return session ? <CountedTools messages={data.messages} revision={data.revision} session={session} labels={labels} /> : null;
+  },
+});
+
 function ToolRenderer(props: ToolCallMessagePartProps) {
   const { Tool } = useContext(ToolContext);
   return Tool ? <Tool {...props} /> : <CaltraTool {...props} />;
@@ -256,8 +270,10 @@ export function CaltraTool(props: ToolCallMessagePartProps) {
         : props.status;
   if (session && artifact && typeof artifact === "object" && "caltraToolDetailsLoaded" in artifact
     && artifact.caltraToolDetailsLoaded === false && "caltraMessageId" in artifact && typeof artifact.caltraMessageId === "string") {
+    const toolStatus = lifecycle === "running" || lifecycle === "completed" || lifecycle === "failed" || lifecycle === "cancelled"
+      ? lifecycle : undefined;
     return <LazyTool {...props} status={status} session={session} messageId={artifact.caltraMessageId}
-      lifecycle={String(lifecycle)} labels={labels} />;
+      lifecycle={toolStatus} labels={labels} />;
   }
   return <ToolFallback {...props} status={status} />;
 }
