@@ -66,6 +66,10 @@ The seed is idempotent, grants demo tools to the development workspace audience,
 
 ## Local API stub scenarios
 
+To preview a clip that yields no transcript, start **Dictate** and choose **Stop
+dictation** or **Send dictation**. The stub returns an empty transcript for every
+clip. The composer closes the recording controls and keeps any draft text.
+
 Send `/tools` in Local stub mode to stream three consecutive tool-only steps and
 a final answer. CaltraChat should show one native **3 tool calls** group;
 expand it to see all three calls. Reload the session to check history grouping.
