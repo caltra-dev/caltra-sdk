@@ -38,7 +38,9 @@ within the authorized session list.
 Private Sprite gateways must restore `X-Preview-Authorization` to `Authorization` and forward
 the exact browser Origin (including for GET requests without an Origin header). The demo's
 fetch adapter uses that header only for its same-origin `.sprites.app` gateway. Production API
-requests retain the standard Authorization header. Keep the Sprite private.
+requests retain the standard Authorization header. Keep the Sprite private. The managed Sprite
+Vite process also allows the relay hostname because private preview HTTP
+requests can arrive with `Host: relay.sprites.dev`.
 
 For the combined Caltra/SDK branch preview, run this demo beside the isolated Caltra API with
 its seeded local `dogfood_assistant.server_api_key`, workspace
