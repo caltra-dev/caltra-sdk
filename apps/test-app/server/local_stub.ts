@@ -24,10 +24,11 @@ export class LocalStub {
   private async respond(request: IncomingMessage, response: ServerResponse) {
     const url = new URL(request.url ?? "/", "http://stub.local");
     const path = url.pathname;
+    const match = /^\/client\/v1\/sessions\/([^/]+)(.*)$/.exec(path);
     response.setHeader("cache-control", "no-store");
     const json = (body: unknown, status = 200) => { response.statusCode = status; response.setHeader("content-type", "application/json"); response.end(JSON.stringify(body)); };
     if (path === "/api/client-authorization" && request.method === "POST") return json({ authorization_code: "local-stub-code", expires_at: new Date(Date.now() + 60_000).toISOString() }, 201);
-    const body = request.method === "POST" ? await this.body(request) : {};
+    const body = request.method === "POST" && match?.[2] !== "/dictation" ? await this.body(request) : {};
     if (path === "/caltra/v1/auth/authenticate" && request.method === "POST") {
       if (body.authorization_code !== "local-stub-code") return json({ error: "Invalid stub code" }, 401);
       return json({ client_token: "local-stub-token", refresh_after: new Date(Date.now() + 1800_000).toISOString(), expires_at: new Date(Date.now() + 3600_000).toISOString() });
@@ -39,10 +40,15 @@ export class LocalStub {
       const id = crypto.randomUUID(); const client = new DemoClient(id); client.messages = []; this.sessions.set(id, client);
       return json(await client.getSessionById(id), 201);
     }
-    const match = /^\/client\/v1\/sessions\/([^/]+)(.*)$/.exec(path);
     const client = match && this.sessions.get(match[1]!);
     if (!match || !client) return json({ error: "Unknown stub route or session" }, 404);
     const id = match[1]!; const suffix = match[2];
+    if (suffix === "/dictation" && request.method === "GET") return json({ enabled: true });
+    if (suffix === "/dictation" && request.method === "POST") {
+      // The local demo consumes audio without storing it or requesting a transcription.
+      request.resume();
+      return json({ text: "" });
+    }
     if (suffix === "/attachments" && request.method === "GET") return json({ enabled: false });
     if (suffix === "/model-choices" && request.method === "GET") return json(await client.getSessionModelChoices(id));
     if (!suffix && request.method === "GET") return json(await client.getSessionById(id));

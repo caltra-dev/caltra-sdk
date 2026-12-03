@@ -93,6 +93,14 @@
   }
 }
 
+/* Keep Dictate next to Live, or next to Send when Live is unavailable. */
+.aui-composer-action-wrapper [data-caltra-dictation] {
+  margin-inline-start: auto;
+}
+.aui-composer-action-wrapper [data-caltra-dictation] ~ [data-caltra-live-trigger] {
+  margin-inline-start: 0;
+}
+
 /* The recording bar owns Send until the clip is transcribed or discarded. */
 .aui-composer-action-wrapper:has([data-caltra-dictation-active]) > div > :not([data-caltra-dictation-active], :has([data-caltra-dictation-active])),
 .aui-composer-root:has([data-caltra-dictation-active]) .aui-composer-send {

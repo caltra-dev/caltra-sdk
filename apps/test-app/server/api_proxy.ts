@@ -3,14 +3,16 @@ import type { IncomingMessage } from "node:http";
 
 /** Loopback/private-preview BFF: validates the browser origin before forwarding client API traffic. */
 export class TestAppApiProxy {
-  constructor(private readonly apiUrl: string) {}
+  constructor(private readonly apiUrl: string, private readonly previewHost?: string) {}
 
-  static browserOrigin(request: IncomingMessage): string {
+  static browserOrigin(request: IncomingMessage, previewHost?: string): string {
     const source = request.headers.origin ?? request.headers.referer;
     if (!source) throw new Error("Browser origin is required.");
-    const origin = new URL(source).origin;
-    if (new URL(origin).host !== request.headers.host) throw new Error("Cross-origin demo access is not allowed.");
-    return origin;
+    const url = new URL(source);
+    // The private Sprite relay can replace Host. Trust only the configured public HTTPS origin.
+    const relayed = request.headers.host === "relay.sprites.dev" && url.protocol === "https:" && url.host === previewHost;
+    if (url.host !== request.headers.host && !relayed) throw new Error("Cross-origin demo access is not allowed.");
+    return url.origin;
   }
 
   static upstreamOrigin(origin: string): string {
@@ -24,16 +26,17 @@ export class TestAppApiProxy {
   toVitePlugin(): Plugin {
     const proxy: ProxyOptions = { target: this.apiUrl, changeOrigin: true,
       bypass: (request, response) => {
-        try { TestAppApiProxy.browserOrigin(request); }
+        try { TestAppApiProxy.browserOrigin(request, this.previewHost); }
         catch { response!.statusCode = 403; response!.end("Demo requests must come from this browser origin."); return false; }
       },
       configure: proxy => proxy.on("proxyReq", (upstream, request) => {
-        upstream.setHeader("origin", TestAppApiProxy.upstreamOrigin(TestAppApiProxy.browserOrigin(request)));
+        const origin = TestAppApiProxy.browserOrigin(request, this.previewHost);
+        upstream.setHeader("origin", TestAppApiProxy.upstreamOrigin(origin));
         // The private Sprite edge reserves Authorization for its own authentication.
         const authorization = request.headers["x-preview-authorization"];
         if (request.url?.startsWith("/caltra/v1/auth/authenticate")) upstream.removeHeader("authorization");
         else if (authorization) upstream.setHeader("authorization", authorization);
-        else if (request.headers.host?.endsWith(".sprites.app")) upstream.removeHeader("authorization");
+        else if (new URL(origin).hostname.endsWith(".sprites.app")) upstream.removeHeader("authorization");
         upstream.removeHeader("x-preview-authorization");
         upstream.removeHeader("cookie");
         upstream.removeHeader("referer");

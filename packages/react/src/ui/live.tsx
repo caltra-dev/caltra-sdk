@@ -19,7 +19,7 @@ function LiveButton({live}:{live:CaltraLive}) {
   if(!state.enabled)return null;
   const connecting=state.status==='connecting';
   const ending=state.status==='ending';
-  return <TooltipIconButton type="button" className="ms-auto me-1.5 shrink-0" tooltip={state.elsewhere?'Live is active in another tab':ending?'Ending Live call':connecting?'Cancel Live connection':'Start Live'} aria-label={ending?'Ending Live call':connecting?'Cancel Live connection':'Start Live'} aria-busy={connecting||ending}
+  return <TooltipIconButton type="button" data-caltra-live-trigger="" className="ms-auto me-1.5 shrink-0" tooltip={state.elsewhere?'Live is active in another tab':ending?'Ending Live call':connecting?'Cancel Live connection':'Start Live'} aria-label={ending?'Ending Live call':connecting?'Cancel Live connection':'Start Live'} aria-busy={connecting||ending}
     disabled={state.elsewhere||state.status==='active'||state.status==='ending'} onClick={()=>{void (connecting?live.stop():live.start());}} variant="ghost" size="icon">
     {connecting||ending?<LoaderCircleIcon className="size-4 animate-spin motion-reduce:animate-none"/>:<AudioLinesIcon className="size-4"/>}
   </TooltipIconButton>;

@@ -65,7 +65,7 @@ export function Chat({ client, session, localStub, connectionSettings }: {
     </DemoSettingsDialog>
     <main className="chat-shell">
       <h1 className="demo-screen-reader-title">{session.agent.name}</h1>
-      <CaltraDictation.Access.Provider value={localStub ? null : { client, sessionId: session.id }}>
+      <CaltraDictation.Access.Provider value={{ client, sessionId: session.id, locale: language }}>
       <CaltraChat runtime={runtime} initializing={initializing} autoFocus={false} reasoningDisplay={reasoningDisplay} locale={language}
         components={nativeComponents} labels={language === "it" ? italian : undefined}
         theme={theme === "brand" ? brandTheme : theme} colorMode={colorMode} />

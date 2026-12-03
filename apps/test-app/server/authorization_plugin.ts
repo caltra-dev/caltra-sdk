@@ -5,7 +5,7 @@ import type { TestAppAuthorizationProxy } from "./authorization_proxy.js";
 
 /** Adds the local authenticated client-authorization endpoint to Vite's development server. */
 export class TestAppAuthorizationPlugin {
-  constructor(private readonly proxy: TestAppAuthorizationProxy) {}
+  constructor(private readonly proxy: TestAppAuthorizationProxy, private readonly previewHost?: string) {}
 
   toVitePlugin(): Plugin {
     return {
@@ -24,7 +24,7 @@ export class TestAppAuthorizationPlugin {
 
   private async respond(request: IncomingMessage, response: ServerResponse): Promise<void> {
     try {
-      const origin = TestAppApiProxy.browserOrigin(request);
+      const origin = TestAppApiProxy.browserOrigin(request, this.previewHost);
       if (!origin) {
         response.statusCode = 400;
         response.end(JSON.stringify({ error: "Browser Origin header is required." }));

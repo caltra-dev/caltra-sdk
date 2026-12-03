@@ -14,7 +14,6 @@ const english = {
   send: "Send dictation", sendTranscript: "Transcribe and send", transcribing: "Transcribing…",
   waiting: "Waiting for microphone…", unsupported: "This browser does not support a dictation recording format.",
   failed: "Recording failed. Try again.", denied: "Could not access the microphone. Check your browser permissions.",
-  noAudio: "No audio was recorded. Try again.", noSpeech: "No speech was transcribed. Try again.",
   draftPending: "Your transcript is in the draft. Send it when the composer is ready.", unavailable: "Could not transcribe. Try again.",
 };
 const italian: typeof english = {
@@ -24,7 +23,6 @@ const italian: typeof english = {
   transcribing: "Trascrizione in corso…", waiting: "In attesa del microfono…",
   unsupported: "Il browser non supporta un formato di registrazione per la dettatura.",
   failed: "Registrazione non riuscita. Riprova.", denied: "Impossibile accedere al microfono. Controlla le autorizzazioni del browser.",
-  noAudio: "Nessun audio registrato. Riprova.", noSpeech: "Nessun testo trascritto. Riprova.",
   draftPending: "La trascrizione è in bozza. Inviala quando il campo del messaggio è pronto.",
   unavailable: "Trascrizione non riuscita. Riprova.",
 };
@@ -113,7 +111,7 @@ export class CaltraDictation extends Component<Props, State> {
     const { phase, seconds, error } = this.state;
     const stream = phase === "recording" ? this.recording?.stream : undefined;
     const active = phase !== "idle";
-    return <div ref={this.container} data-caltra-dictation-active={active ? phase : undefined}
+    return <div ref={this.container} data-caltra-dictation="" data-caltra-dictation-active={active ? phase : undefined}
       className={active ? "flex w-full min-w-0 flex-1" : "flex min-w-0 flex-wrap items-center gap-1.5"}>
       {active ? <div ref={this.activeBar} role="group" aria-label={this.labels.group} tabIndex={-1}
         className="flex min-h-10 w-full min-w-0 items-center gap-1 rounded-lg border border-foreground/15 bg-muted/70 px-1.5 outline-none focus-visible:ring-2 focus-visible:ring-ring">
@@ -215,16 +213,17 @@ export class CaltraDictation extends Component<Props, State> {
       // A device can stop the stream by itself, such as when its microphone is disconnected.
       this.releaseRecording();
       this.setState({ phase: "transcribing" });
-      if (!audio.size) { this.fail(this.labels.noAudio); return; }
-      const { text } = await this.props.client.transcribeDictation(this.props.sessionId, audio, signal);
+      const { text } = audio.size
+        ? await this.props.client.transcribeDictation(this.props.sessionId, audio, signal)
+        : { text: "" };
       if (signal.aborted) return;
-      if (!text.trim()) { this.fail(this.labels.noSpeech); return; }
-      const submitted = this.props.insert(text, send);
+      const hasTranscript = Boolean(text.trim());
+      const submitted = hasTranscript && this.props.insert(text, send);
       if ((!send || !submitted) && (document.activeElement === document.body || this.activeBar.current?.contains(document.activeElement))) {
         this.scope?.querySelector<HTMLElement>(".aui-composer-input")?.focus();
       }
       this.release();
-      this.setState({ phase: "idle", error: submitted ? null : this.labels.draftPending });
+      this.setState({ phase: "idle", error: hasTranscript && !submitted ? this.labels.draftPending : null });
     } catch (error) {
       if (!signal.aborted) this.fail(this.props.locale !== "it" && error instanceof Error ? error.message : this.labels.unavailable);
     }

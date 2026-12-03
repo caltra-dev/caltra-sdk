@@ -40,7 +40,8 @@ the exact browser Origin (including for GET requests without an Origin header). 
 fetch adapter uses that header only for its same-origin `.sprites.app` gateway. Production API
 requests retain the standard Authorization header. Keep the Sprite private. The managed Sprite
 Vite process also allows the relay hostname because private preview HTTP
-requests can arrive with `Host: relay.sprites.dev`.
+requests can arrive with `Host: relay.sprites.dev`. The proxy accepts that
+relay host with the exact configured HTTPS preview origin.
 
 For the combined Caltra/SDK branch preview, run this demo beside the isolated Caltra API with
 its seeded local `dogfood_assistant.server_api_key`, workspace
@@ -65,6 +66,10 @@ The seed is idempotent, grants demo tools to the development workspace audience,
 `records.update` ungranted. Do not hard-code action IDs: manifest publication versions them.
 
 ## Local API stub scenarios
+
+To preview a clip that yields no transcript, start **Dictate** and choose **Stop
+dictation** or **Send dictation**. The stub returns an empty transcript for every
+clip. The composer closes the recording controls and keeps any draft text.
 
 Send `/tools` in Local stub mode to stream three consecutive tool-only steps and
 a final answer. CaltraChat should show one native **3 tool calls** group;
