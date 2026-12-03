@@ -327,8 +327,8 @@ button:not(:where(.caltra-chat *)) { color: inherit; }
     grid-template-rows: auto minmax(0, 1fr);
     height: calc(100dvh - var(--toolbar-height));
   }
-  /* The browser rail stacks under the chat, so the frame grows past one screen. */
-  .demo-app .app-frame.with-browser { grid-template-rows: auto minmax(0, 1fr) auto; height: auto; }
+  /* The browser rail stacks under a one-screen chat, so the page scrolls down to reach it. */
+  .demo-app .app-frame.with-browser { grid-template-rows: auto calc(100dvh - var(--toolbar-height)) auto; height: auto; }
   .browser-rail, .demo-app .browser-rail { height: auto; border-left: 0; border-top: 1px solid var(--line); }
   .session-rail { height: auto; min-height: auto; max-height: 42dvh; border-right: 0; border-bottom: 1px solid var(--line); }
   .brand-lockup { margin-bottom: 18px; }
