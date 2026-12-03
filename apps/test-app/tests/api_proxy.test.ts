@@ -14,6 +14,14 @@ describe("Demo origin boundary", () => {
     expect(() => TestAppApiProxy.browserOrigin({ headers: { host: "localhost:5173" } } as IncomingMessage)).toThrow();
     expect(TestAppApiProxy.upstreamOrigin("http://public.example")).toBe("http://public.example");
   });
+  it("treats the private Sprite relay host as the preview's own host, and only that preview", () => {
+    const relayed = (origin: string) => ({ headers: { host: "relay.sprites.dev", origin } }) as IncomingMessage;
+    const preview = "demo-abc.sprites.app";
+    expect(TestAppApiProxy.browserOrigin(relayed("https://demo-abc.sprites.app"), preview)).toBe("https://demo-abc.sprites.app");
+    expect(() => TestAppApiProxy.browserOrigin(relayed("https://other.sprites.app"), preview)).toThrow();
+    expect(() => TestAppApiProxy.browserOrigin(relayed("https://demo-abc.sprites.app"), "")).toThrow();
+    expect(() => TestAppApiProxy.browserOrigin(relayed("https://demo-abc.sprites.app"), "attacker.example")).toThrow();
+  });
 });
 
 it("forwards the client token and SSE through the proxy without cookies or edge credentials", async () => {
