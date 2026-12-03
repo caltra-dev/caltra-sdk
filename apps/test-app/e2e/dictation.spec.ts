@@ -28,16 +28,18 @@ for (const width of [390, 1280]) {
     expect(gap).toBeLessThan(24);
     expect(Math.abs(micBounds.y - liveBounds.y)).toBeLessThan(8);
 
-    const input = composer.getByRole("textbox", { name: "Message", exact: true });
+    const input = composer.getByRole("textbox", { name: "Message input", exact: true });
     await input.fill("A draft to keep");
     for (const action of ["Stop dictation", "Send dictation"]) {
       await dictate.click();
       const recording = composer.getByRole("group", { name: "Dictation recording" });
       await expect(recording.locator("canvas")).toBeVisible();
-      const transcription = page.waitForResponse(response =>
-        response.request().method() === "POST" && new URL(response.url()).pathname.endsWith("/dictation"));
-      await recording.getByRole("button", { name: action, exact: true }).click();
-      expect(await (await transcription).json()).toEqual({ text: "" });
+      const [transcription] = await Promise.all([
+        page.waitForResponse(response =>
+          response.request().method() === "POST" && new URL(response.url()).pathname.endsWith("/dictation")),
+        recording.getByRole("button", { name: action, exact: true }).click(),
+      ]);
+      expect(await transcription.json()).toEqual({ text: "" });
       await expect(dictate).toBeVisible();
       await expect(input).toBeFocused();
       await expect(input).toHaveValue("A draft to keep");
