@@ -82,8 +82,9 @@ compact skeletons appear while loading and your reading position is preserved.
 If loading fails, use **Try again**. Send any text for eight streamed
 message/tool steps; use Stop to cancel. Create a session to start empty.
 
-Saved messages 58 and 60 include successful/failed tool calls. Expand the native
-tool group, then a tool to fetch its details. The native Copy action follows the
+Saved messages 58 and 60 include successful/failed tool calls. The local stub
+starts with tool counts. Expand a group to load the tool name and status, then
+expand the tool to load its arguments and result. The native Copy action follows the
 entire response, including trailing tools.
 
 The old `?demo=runtime` simulation and separate `/thread.html` entry are removed.

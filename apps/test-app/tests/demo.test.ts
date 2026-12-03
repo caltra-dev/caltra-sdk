@@ -46,6 +46,11 @@ it("exercises auth, paginated history, tools, session creation, send, SSE and ca
   expect((await client.getSessionReasoning(saved.id, reasoningMessage.id)).parts[0]!.text).toContain("Simulated reasoning summary");
   const toolMessage = page.data.find(message => message.tool_calls?.length)!;
   expect((await client.getSessionToolDetails(saved.id, toolMessage.id, toolMessage.tool_calls![0]!.id)).arguments).toEqual({ text: "Loaded on expansion" });
+  const counts = await client.listSessionMessages(saved.id, { tools: "count" });
+  expect(counts.data.find(message => message.id === toolMessage.id)).toMatchObject({ tool_call_count: 1 });
+  expect(counts.data.every(message => !message.tool_calls)).toBe(true);
+  const tools = await client.listSessionToolSummaries(saved.id, [toolMessage.id]);
+  expect(tools.data).toEqual([{ message_id: toolMessage.id, tool_calls: toolMessage.tool_calls }]);
   const session = await client.agents.sessions(agent.id).create();
   expect(session.id).not.toBe(saved.id);
   expect((await client.listSessionMessages(session.id)).data).toHaveLength(0);

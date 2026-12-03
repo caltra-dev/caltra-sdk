@@ -47,7 +47,10 @@ export class LocalStub {
     if (suffix === "/model-choices" && request.method === "GET") return json(await client.getSessionModelChoices(id));
     if (!suffix && request.method === "GET") return json(await client.getSessionById(id));
     if (suffix === "/messages" && request.method === "GET") {
-      const page = await client.listSessionMessages(id, { ...(url.searchParams.has("cursor") ? { cursor: url.searchParams.get("cursor")! } : {}) });
+      const page = await client.listSessionMessages(id, {
+        ...(url.searchParams.has("cursor") ? { cursor: url.searchParams.get("cursor")! } : {}),
+        ...(url.searchParams.get("include_tools") === "count" ? { tools: "count" as const } : {}),
+      });
       return json(page);
     }
     if (suffix === "/messages" && request.method === "POST") {
@@ -79,6 +82,10 @@ export class LocalStub {
     }
     if (client.questions && suffix === `/question-batches/${client.questions.batch.id}/submit` && request.method === "POST") {
       return json(client.questions.submit(body.answers));
+    }
+    if (suffix === "/tools/list" && request.method === "POST") {
+      const { message_ids } = z.object({ message_ids: z.array(z.uuid()).min(1).max(20) }).strict().parse(body);
+      return json(await client.listSessionToolSummaries(id, message_ids));
     }
     const tool = /^\/messages\/([^/]+)\/tools\/([^/]+)$/.exec(suffix!);
     if (tool && request.method === "GET") return json(await client.getSessionToolDetails(id, tool[1]!, tool[2]!));
