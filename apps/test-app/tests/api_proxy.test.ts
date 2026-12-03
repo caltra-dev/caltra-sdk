@@ -27,7 +27,7 @@ describe("Demo origin boundary", () => {
 });
 
 it("forwards the client token and SSE through the proxy without cookies or edge credentials", async () => {
-  const { createServer: httpServer } = await import("node:http");
+  const { createServer: httpServer, get } = await import("node:http");
   const { createServer } = await import("vite");
   const seen: Array<import("node:http").IncomingHttpHeaders> = [];
   const upstream = httpServer((request, response) => {
@@ -53,10 +53,15 @@ it("forwards the client token and SSE through the proxy without cookies or edge 
     await fetch(`${base}/caltra/v1/auth/authenticate`, { method: "POST", headers: { origin: base, authorization: "Bearer edge-secret" } });
     expect(seen[1]!.authorization).toBeUndefined();
     const previewOrigin = `https://${previewHost}`;
-    const relayed = await fetch(`${base}/client/v1/sessions`, {
-      headers: { host: "relay.sprites.dev", origin: previewOrigin, authorization: "Bearer edge-secret" },
+    const relayedStatus = await new Promise<number | undefined>((resolve, reject) => {
+      get(`${base}/client/v1/sessions`, {
+        headers: { host: "relay.sprites.dev", origin: previewOrigin, authorization: "Bearer edge-secret" },
+      }, response => {
+        response.resume();
+        resolve(response.statusCode);
+      }).on("error", reject);
     });
-    expect(relayed.ok).toBe(true);
+    expect(relayedStatus).toBe(200);
     expect(seen[2]!.authorization).toBeUndefined();
     expect(seen[2]!.origin).toBe(previewOrigin);
     expect((await fetch(`${base}/client/v1/sessions`, { headers: { origin: "https://unrelated.example" } })).status).toBe(403);
