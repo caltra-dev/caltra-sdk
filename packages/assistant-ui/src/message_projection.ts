@@ -107,7 +107,7 @@ export class MessageProjection {
         type: attachment.media_type.startsWith("image/") ? "image" as const : "file" as const,
         status: { type: "complete" as const }, content: [],
       })) } : {}),
-      content: MessageProjection.content(group, questionParts),
+      content: MessageProjection.content(group, isRunning, questionParts),
       // Local pending IDs are replaced after publication; don't resolve originals before that acknowledgement.
       metadata: { custom: { ...(first.role === "user" ? { caltraAttachmentsPending: first.id.startsWith("pending-") } : {}),
         ...(isQuestionOnly && !isRunning && last.status === "completed" ? { caltraQuestionOnly: true } : {}),
@@ -124,7 +124,9 @@ export class MessageProjection {
     };
   }
 
-  private static content(group: readonly CaltraSessionMessage[], questionParts: boolean): TranscriptPart[] {
+  private static content(group: readonly CaltraSessionMessage[], isRunning: boolean, questionParts: boolean): TranscriptPart[] {
+    const last = group.at(-1)!;
+    const revision = isRunning ? `${last.id}:${last.status}` : "settled";
     const parts: TranscriptPart[] = [];
     let countGroup: CountedToolMessage[] | undefined;
     for (const message of group) {
@@ -139,7 +141,7 @@ export class MessageProjection {
       if (message.tool_call_count) {
         if (!countGroup) {
           countGroup = [];
-          parts.push({ type: "data", name: "caltra-tool-count", data: { messages: countGroup } });
+          parts.push({ type: "data", name: "caltra-tool-count", data: { messages: countGroup, revision } });
         }
         countGroup.push({ messageId: message.id, count: Math.max(message.tool_call_count, tools.length), status: message.status });
       } else if (tools.length) {

@@ -11,22 +11,23 @@ import { ToolGroupContent, ToolGroupRoot, ToolGroupTrigger } from "./upstream/co
 type ToolSummary = { messageId: string; call: CaltraToolCall };
 
 /** Opens the existing tool group using only a count until the user expands it. */
-export function CountedTools({ messages, session, labels }: {
+export function CountedTools({ messages, revision, session, labels }: {
   messages: readonly CountedToolMessage[];
+  revision: string;
   session: CaltraSessionRuntime;
   labels: CaltraChatLabels;
 }) {
   const [open, setOpen] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const [state, setState] = useState<{ tools?: ToolSummary[]; failed?: true }>({});
-  // Only refetch when the selected messages or their count/lifecycle changes.
+  // Refetch an open group when its sources change or the active response advances.
   const selection = JSON.stringify(messages);
   const count = messages.reduce((sum, message) => sum + message.count, 0);
   useEffect(() => {
     if (!open) return;
     const selected = JSON.parse(selection) as CountedToolMessage[];
     const controller = new AbortController();
-    setState({});
+    setState(current => current.failed ? {} : current);
     void session.listToolSummaries(selected.map(message => message.messageId), controller.signal).then(groups => {
       if (controller.signal.aborted) return;
       const byMessage = new Map(groups.map(group => [group.message_id, group.tool_calls]));
@@ -34,7 +35,7 @@ export function CountedTools({ messages, session, labels }: {
         .filter(call => call.name !== "ask_user_questions").map(call => ({ messageId, call }))) });
     }, () => { if (!controller.signal.aborted) setState({ failed: true }); });
     return () => controller.abort();
-  }, [open, selection, session, attempt]);
+  }, [open, selection, revision, session, attempt]);
 
   return <ToolGroupRoot variant="ghost" open={open} onOpenChange={setOpen}>
     <ToolGroupTrigger count={count} active={messages.some(message => message.status === "streaming")} />

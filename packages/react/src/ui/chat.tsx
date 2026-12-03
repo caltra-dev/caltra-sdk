@@ -240,11 +240,11 @@ const QuestionAnswersRenderer = makeAssistantDataUI<{ answers: CaltraQuestionAns
   },
 });
 
-const CountedToolsRenderer = makeAssistantDataUI<{ messages: CountedToolMessage[] }>({
+const CountedToolsRenderer = makeAssistantDataUI<{ messages: CountedToolMessage[]; revision: string }>({
   name: "caltra-tool-count",
   render: function ToolCount({ data }) {
     const { session, labels } = useContext(ToolContext);
-    return session ? <CountedTools messages={data.messages} session={session} labels={labels} /> : null;
+    return session ? <CountedTools messages={data.messages} revision={data.revision} session={session} labels={labels} /> : null;
   },
 });
 
