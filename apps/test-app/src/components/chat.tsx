@@ -1,7 +1,7 @@
 import { ModelControls, ModelControlsProvider } from "../demo/model-controls.js";
 import { italian, type ThreadLocale } from "@caltra/react/ui/thread";
 import type { CaltraClient, CaltraSession } from "@caltra/client";
-import { CaltraChat, type CaltraReasoningDisplay } from "@caltra/react/ui";
+import { CaltraChat, CaltraDictation, type CaltraReasoningDisplay } from "@caltra/react/ui";
 import { createCaltraTheme, type CaltraColorMode, type CaltraThemeName } from "@caltra/react/themes";
 import { type ReactNode, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { DemoSettingsDialog } from "./ui/demo_settings.js";
@@ -12,7 +12,8 @@ const brandTheme = createCaltraTheme({
   dark: { background: "#1c1410", muted: "#352319", accent: "#fdba74", accentForeground: "#431407", border: "#6b4530" },
 });
 
-const nativeComponents = { ComposerControls: ModelControls };
+/** Adds the demo controls through the SDK slot while preserving Thread defaults. */
+const nativeComponents = { ComposerControls: () => <><ModelControls /><CaltraDictation.Control /></> };
 
 /** The demo consumes the packaged chat unchanged; customization is a live prop update. */
 export function Chat({ client, session, localStub, connectionSettings }: {
@@ -64,9 +65,11 @@ export function Chat({ client, session, localStub, connectionSettings }: {
     </DemoSettingsDialog>
     <main className="chat-shell">
       <h1 className="demo-screen-reader-title">{session.agent.name}</h1>
+      <CaltraDictation.Access.Provider value={localStub ? null : { client, sessionId: session.id }}>
       <CaltraChat runtime={runtime} initializing={initializing} autoFocus={false} reasoningDisplay={reasoningDisplay} locale={language}
         components={nativeComponents} labels={language === "it" ? italian : undefined}
         theme={theme === "brand" ? brandTheme : theme} colorMode={colorMode} />
+      </CaltraDictation.Access.Provider>
     </main>
   </>}</ModelControlsProvider>;
 }

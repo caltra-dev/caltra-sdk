@@ -179,3 +179,10 @@ Choose **Local stub → Session questions** to exercise the full-width question
 card with a single choice, a multiple choice, and free text. Drafts stay in the
 card until final submission. The stub preserves the receipt across a browser
 reload and resets it when the demo server restarts.
+
+### Dictation with the real API
+
+Enable **Dictation** for the demo’s hosted runtime in Caltra. In **Real Caltra
+API** mode, the SDK checks the saved setting for the selected session and shows
+a microphone for supported browsers. Stop puts the transcript in the editable
+draft. Send submits the message separately.

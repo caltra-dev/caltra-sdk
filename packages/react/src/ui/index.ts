@@ -15,3 +15,5 @@ export type { BrowserLiveViewProps, BrowserLiveViewLabels } from "./browser_live
 
 export { SessionQuestionCard, type SessionQuestionCardProps } from "./session_question_card.js";
 export { SessionQuestionAnswers, type SessionQuestionAnswersProps } from "./session_question_answers.js";
+
+export { CaltraDictation } from "./dictation.js";
