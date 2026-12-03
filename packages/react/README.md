@@ -253,7 +253,7 @@ summary pages. A tool's displayed status does not depend on downloading its resu
 Deploy the API supporting summary pages and the scoped detail endpoint before publishing
 this SDK change. Legacy `include_tools=true` still returns full details.
 
-Set `toolHistory="count"` on `CaltraChat` with client and React 0.20.2 to
+Set `toolHistory="count"` on `CaltraChat` with client 0.20.2 and React 0.20.3 to
 fetch only tool counts alongside the transcript. Expanding a group loads its
 tool names and statuses. Expanding an individual tool loads its arguments and
 result. Custom tool renderers retain summary history. When passing your own
