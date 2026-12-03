@@ -94,7 +94,10 @@ export class LocalStub {
     if ((suffix === "/events" || reasoning?.[2]) && request.method === "GET") {
       const controller = new AbortController();
       const stream = client.eventResponse({ signal: controller.signal, reasoning: Boolean(reasoning) });
-      response.setHeader("content-type", "text/event-stream"); response.flushHeaders();
+      response.setHeader("content-type", "text/event-stream");
+      response.setHeader("x-accel-buffering", "no");
+      response.flushHeaders();
+      response.write(": connected\n\n");
       response.on("close", () => controller.abort());
       Readable.fromWeb(stream.body as import("node:stream/web").ReadableStream<Uint8Array>).pipe(response);
       return;
