@@ -120,7 +120,7 @@ export class CaltraDictation extends Component<Props, State> {
 
   private handleEnter = (event: Event): void => {
     if (!(event instanceof KeyboardEvent) || this.state.phase === "idle" || event.key !== "Enter"
-      || event.isComposing || event.keyCode === 229 || event.shiftKey || event.ctrlKey || event.altKey || event.metaKey) return;
+      || event.isComposing || event.keyCode === 229 || (event.shiftKey && !event.ctrlKey && !event.metaKey)) return;
     const target = event.target;
     if (!(target instanceof Element) || (target !== this.activeBar.current && !target.matches(".aui-composer-input"))) return;
     // The native composer must not submit the old draft while transcription is still pending.
