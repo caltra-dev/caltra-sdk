@@ -3,11 +3,29 @@ import { expect, test } from "@playwright/test";
 for (const width of [390, 1280]) {
   test(`keeps empty dictation silent and Dictate beside Live at ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 844 });
-    // Supply an inaudible stream without requesting the tester's microphone.
+    // The stub API returns an empty transcript even when the recorder supplies bytes.
     await page.addInitScript(() => {
+      const stream = new MediaStream();
       Object.defineProperty(navigator.mediaDevices, "getUserMedia", {
-        value: async () => new AudioContext().createMediaStreamDestination().stream,
+        value: async () => stream,
       });
+      class StubRecorder {
+        static isTypeSupported(type: string) { return type === "audio/webm;codecs=opus"; }
+        readonly stream = stream;
+        readonly mimeType = "audio/webm;codecs=opus";
+        state: RecordingState = "inactive";
+        ondataavailable?: (event: { data: Blob }) => void;
+        onstop?: () => void;
+        start() { this.state = "recording"; }
+        stop() {
+          this.state = "inactive";
+          queueMicrotask(() => {
+            this.ondataavailable?.({ data: new Blob(["recorded fixture"]) });
+            this.onstop?.();
+          });
+        }
+      }
+      Object.defineProperty(window, "MediaRecorder", { value: StubRecorder });
     });
     await page.route("**/client/v1/sessions/*/live", route =>
       route.fulfill({ json: { enabled: true, connection: null } }));
