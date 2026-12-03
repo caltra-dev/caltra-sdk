@@ -4,6 +4,7 @@ import {
 } from "@caltra/client";
 import { LoaderCircle } from "lucide-react";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { BrowserPanel } from "./components/browser_panel.js";
 import { Chat } from "./components/chat.js";
 import { SessionList } from "./components/session_list.js";
 import { useSuccessToast } from "./components/success_toast.js";
@@ -128,7 +129,7 @@ function ConnectedApp({ connection, connectionSettings }: { connection: Connecti
   }
 
   return (
-    <div className="app-frame">
+    <div className={`app-frame${connection === "real" ? " with-browser" : ""}`}>
       <SessionList
         localStub={connection === "stub"}
         agent={agent}
@@ -148,6 +149,8 @@ function ConnectedApp({ connection, connectionSettings }: { connection: Connecti
               {error && <p>{error.message}</p>}
             </main>
           </>}
+      {/* The local stub has no browser endpoints, so the panel is shown only on the real API. */}
+      {connection === "real" && <BrowserPanel client={client} />}
     </div>
   );
 }

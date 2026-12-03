@@ -5,12 +5,21 @@ import type { IncomingMessage } from "node:http";
 export class TestAppApiProxy {
   constructor(private readonly apiUrl: string) {}
 
-  static browserOrigin(request: IncomingMessage): string {
+  static browserOrigin(request: IncomingMessage, previewHost?: string): string {
     const source = request.headers.origin ?? request.headers.referer;
     if (!source) throw new Error("Browser origin is required.");
     const origin = new URL(source).origin;
-    if (new URL(origin).host !== request.headers.host) throw new Error("Cross-origin demo access is not allowed.");
+    if (new URL(origin).host !== TestAppApiProxy.requestHost(request, previewHost)) throw new Error("Cross-origin demo access is not allowed.");
     return origin;
+  }
+
+  /**
+   * The host the browser addressed. The private Sprite relay forwards requests with Host
+   * `relay.sprites.dev`, so the preview's own `.sprites.app` host stands in for it there.
+   */
+  static requestHost(request: IncomingMessage, previewHost = process.env.__VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS): string | undefined {
+    const host = request.headers.host;
+    return host === "relay.sprites.dev" && previewHost?.endsWith(".sprites.app") ? previewHost : host;
   }
 
   static upstreamOrigin(origin: string): string {
@@ -33,7 +42,7 @@ export class TestAppApiProxy {
         const authorization = request.headers["x-preview-authorization"];
         if (request.url?.startsWith("/caltra/v1/auth/authenticate")) upstream.removeHeader("authorization");
         else if (authorization) upstream.setHeader("authorization", authorization);
-        else if (request.headers.host?.endsWith(".sprites.app")) upstream.removeHeader("authorization");
+        else if (TestAppApiProxy.requestHost(request)?.endsWith(".sprites.app")) upstream.removeHeader("authorization");
         upstream.removeHeader("x-preview-authorization");
         upstream.removeHeader("cookie");
         upstream.removeHeader("referer");
