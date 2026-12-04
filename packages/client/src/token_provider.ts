@@ -10,7 +10,7 @@ const TokenConfigurationSchema = z.object({
   refresh_after: z.iso.datetime(),
 }).strict();
 
-/** Exchanges one-time authorization codes and retains only the resulting client token in memory. */
+/** Keeps a short-lived Caltra token in memory for the current browser session. */
 export class CaltraClientTokenProvider {
   private configuration?: CaltraTokenConfiguration;
   private session?: string;
@@ -28,33 +28,51 @@ export class CaltraClientTokenProvider {
 
   invalidate(): void {
     this.configuration = undefined;
+    this.pending = undefined;
   }
 
   async getConfiguration(): Promise<CaltraTokenConfiguration> {
-    const session = typeof this.provider === "function" ? undefined : await this.provider.getSessionToken();
-    if (this.session !== session) {
-      this.session = session;
-      this.configuration = undefined;
-      this.pending = undefined;
+    const provider = typeof this.provider === "function" ? undefined : this.provider;
+    let sessionToken: string | undefined;
+    let sessionKey: string | null | undefined;
+    if (provider?.getSessionKey) {
+      sessionKey = provider.getSessionKey();
+    } else if (provider) {
+      try {
+        sessionToken = await provider.getSessionToken();
+        sessionKey = sessionToken;
+      } catch (error) {
+        this.session = undefined;
+        this.invalidate();
+        throw error;
+      }
     }
+    if (this.session !== (sessionKey ?? undefined)) {
+      this.session = sessionKey ?? undefined;
+      this.invalidate();
+    }
+    if (sessionKey === null) throw new Error("Sign in to access this workspace.");
     if (this.configuration && Date.now() < this.configuration.refreshAfter.getTime()) {
       return this.configuration;
     }
     if (this.pending) return await this.pending;
-    const pending = this.authenticate(session);
-    this.pending = pending;
-    try {
-      const result = await pending;
-      if (this.pending === pending) this.configuration = result;
+
+    const pending = this.authenticate(sessionToken).then(result => {
+      if (this.pending !== pending || (provider?.getSessionKey && provider.getSessionKey() !== sessionKey)) {
+        throw new Error("The session changed while authorizing the Caltra workspace.");
+      }
+      this.configuration = result;
       return result;
-    } finally {
+    }).finally(() => {
       if (this.pending === pending) this.pending = undefined;
-    }
+    });
+    this.pending = pending;
+    return await pending;
   }
 
   private async authenticate(session?: string): Promise<CaltraTokenConfiguration> {
     const response = typeof this.provider !== "function"
-      ? await this.provider.exchange(this.apiUrl, session!, this.fetchImplementation)
+      ? await this.provider.exchange(this.apiUrl, session ?? await this.provider.getSessionToken(), this.fetchImplementation)
       : await this.fetchImplementation(
       `${this.apiUrl}/caltra/v1/auth/authenticate`,
       {
