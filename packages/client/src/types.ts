@@ -81,6 +81,8 @@ export interface CaltraSessionMessage {
   role: "user" | "assistant";
   status: "streaming" | "completed" | "failed" | "cancelled";
   text: string;
+  /** Transcript-only notice. It does not control the enclosing turn status. */
+  compaction_status?: "in_progress" | "completed" | "failed";
   parts?: CaltraQuestionAnswersPart[];
   tool_calls?: CaltraToolCall[];
   tool_call_count?: number;

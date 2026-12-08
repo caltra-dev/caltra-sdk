@@ -27,6 +27,8 @@ available for compatibility. The headless `@caltra/react` entry does not import 
 include a welcome, skeleton-only loading state (the loading label is screen-reader-only), Markdown transcript, copy icon with checkmark feedback and localized accessible labels/tooltips, scroll-to-bottom button,
 upstream text composer, connection recovery and retry. Enter sends; Shift+Enter inserts a newline.
 While a turn runs, the native Stop control calls `CaltraClient.cancelSession`, then reloads persisted history. A failed cancellation preserves the running state and exposes the existing error alert; Stop can be retried. HTTP cancellation also works while the event stream reconnects. Running-state presentation follows the persisted queued/running turn on current servers, including pauses between messages and tools. Older servers retain the legacy message-activity fallback.
+
+When Caltra compacts a conversation, CaltraChat shows a localized status in the transcript. The status changes in place and remains in the saved conversation. Consumers using their own assistant-ui Thread receive the notice's text by default.
 Initial loading uses the native history skeleton until history and session attachment
 settings are ready; the composer stays hidden during initialization. If custom
 composer controls fetch their own data, pass `initializing` until that first request

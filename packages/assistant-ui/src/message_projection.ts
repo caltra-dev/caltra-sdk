@@ -2,6 +2,7 @@ import { ExportedMessageRepository, type ThreadMessage, type ThreadMessageLike, 
 import type { CaltraSessionMessage } from "@caltra/client";
 
 type TranscriptPart = Exclude<NonNullable<ThreadMessageLike["content"]>, string>[number];
+type TranscriptOptions = { questionParts?: boolean; compactionParts?: boolean };
 
 export type CountedToolMessage = { messageId: string; count: number; status: CaltraSessionMessage["status"] };
 
@@ -15,7 +16,7 @@ export class MessageProjection {
   private groups = new Map<string, { source: readonly CaltraSessionMessage[]; running: boolean; message: ThreadMessageLike }>();
   private readonly converted = new WeakMap<ThreadMessageLike, ThreadMessage>();
 
-  constructor(private readonly getMessageKey: (id: string) => string = id => id, private readonly questionParts = false) {}
+  constructor(private readonly getMessageKey: (id: string) => string = id => id, private readonly options: TranscriptOptions = {}) {}
 
   static project(messages: readonly CaltraSessionMessage[], isRunning = false): ThreadMessageLike[] {
     return new MessageProjection().project(messages, isRunning);
@@ -63,7 +64,7 @@ export class MessageProjection {
       const cached = this.groups.get(id);
       const message = cached?.running === running && cached.source.length === group.length
         && group.every((source, position) => source === cached.source[position])
-        ? cached.message : { ...MessageProjection.message(group, running, this.questionParts), id };
+        ? cached.message : { ...MessageProjection.message(group, running, this.options), id };
       retained.set(id, { source: group, running, message });
       return message;
     });
@@ -86,7 +87,7 @@ export class MessageProjection {
     return result;
   }
 
-  private static message(group: readonly CaltraSessionMessage[], isRunning: boolean, questionParts: boolean): ThreadMessageLike {
+  private static message(group: readonly CaltraSessionMessage[], isRunning: boolean, options: TranscriptOptions): ThreadMessageLike {
     const first = group[0]!;
     const last = group.at(-1)!;
     const reasoningMessages = group.flatMap(message => message.reasoning
@@ -94,8 +95,9 @@ export class MessageProjection {
     const reasoning = reasoningMessages.length ? {
       status: reasoningMessages.some(message => message.status === "streaming") ? "streaming" : "completed",
     } : undefined;
-    const isQuestionOnly = questionParts && group.some(message => message.has_question_tool || message.tool_calls?.some(tool => tool.name === "ask_user_questions"))
+    const isQuestionOnly = options.questionParts && group.some(message => message.has_question_tool || message.tool_calls?.some(tool => tool.name === "ask_user_questions"))
       && group.every(message => !message.text && !message.reasoning && !message.tool_call_count
+        && !message.compaction_status
         && !message.tool_calls?.some(tool => tool.name !== "ask_user_questions"));
     return {
       // Keep the ID stable while later tool steps stream into this group.
@@ -107,7 +109,7 @@ export class MessageProjection {
         type: attachment.media_type.startsWith("image/") ? "image" as const : "file" as const,
         status: { type: "complete" as const }, content: [],
       })) } : {}),
-      content: MessageProjection.content(group, isRunning, questionParts),
+      content: MessageProjection.content(group, isRunning, options),
       // Local pending IDs are replaced after publication; don't resolve originals before that acknowledgement.
       metadata: { custom: { ...(first.role === "user" ? { caltraAttachmentsPending: first.id.startsWith("pending-") } : {}),
         ...(isQuestionOnly && !isRunning && last.status === "completed" ? { caltraQuestionOnly: true } : {}),
@@ -124,13 +126,16 @@ export class MessageProjection {
     };
   }
 
-  private static content(group: readonly CaltraSessionMessage[], isRunning: boolean, questionParts: boolean): TranscriptPart[] {
+  private static content(group: readonly CaltraSessionMessage[], isRunning: boolean, { questionParts, compactionParts }: TranscriptOptions): TranscriptPart[] {
     const last = group.at(-1)!;
     const revision = isRunning ? `${last.id}:${last.status}` : "settled";
     const parts: TranscriptPart[] = [];
     let countGroup: CountedToolMessage[] | undefined;
     for (const message of group) {
-      if (questionParts && message.role === "user" && message.parts?.length) {
+      if (compactionParts && message.compaction_status) {
+        countGroup = undefined;
+        parts.push({ type: "data", name: "caltra-compaction", data: { status: message.compaction_status } });
+      } else if (questionParts && message.role === "user" && message.parts?.length) {
         countGroup = undefined;
         parts.push({ type: "data", name: "caltra-question-answers", data: { answers: message.parts.flatMap(part => part.answers) } });
       } else if (message.text) {

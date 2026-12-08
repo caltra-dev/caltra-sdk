@@ -10,6 +10,11 @@ const modelChoices: CaltraModelChoice[] = [
 ];
 const turnId = "70000000-0000-4000-8000-000000000002";
 const createdAt = "2026-10-21T12:00:00.000Z";
+const compactionText = {
+  in_progress: "Compacting conversation context…",
+  completed: "Conversation context compacted.",
+  failed: "Could not compact conversation context.",
+};
 
 /** In-memory demonstration only. No credentials, API calls, or shared mutable data. */
 export class DemoClient extends CaltraClient {
@@ -59,7 +64,7 @@ export class DemoClient extends CaltraClient {
       agentIdentity: null, agent: { id: this.sessionId, name: this.questions ? "Session questions" : "Demo" }, created_at: createdAt,
       updated_at: createdAt, external_id: null, status: "active" };
   }
-  override async listSessionMessages(_sessionId: string, input: CaltraSessionHistoryInput = {}) {
+  override async listSessionMessages(_sessionId: string, input: CaltraSessionHistoryInput = {}, includeCompactionStatus = true) {
     if (input.cursor) {
       await new Promise(resolve => setTimeout(resolve, 500));
       if (this.failEarlier) {
@@ -67,9 +72,10 @@ export class DemoClient extends CaltraClient {
         throw new Error("Simulated earlier-history failure.");
       }
     }
-    const end = input.cursor ? Number(input.cursor) : this.messages.length;
+    const messages = includeCompactionStatus ? this.messages : this.messages.filter(message => !message.compaction_status);
+    const end = input.cursor ? Number(input.cursor) : messages.length;
     const start = Math.max(0, end - Math.min(input.limit ?? 20, 20));
-    const data = structuredClone(this.messages.slice(start, end)).map(({ tool_calls, ...message }) => {
+    const data = structuredClone(messages.slice(start, end)).map(({ tool_calls, ...message }) => {
       if (!tool_calls) return message;
       if (input.tools === "count") {
         const count = tool_calls.filter(tool => tool.name !== "ask_user_questions").length;
@@ -78,6 +84,23 @@ export class DemoClient extends CaltraClient {
       return { ...message, tool_calls: tool_calls.map(({ id, name, status }) => ({ id, name, status })) };
     });
     return { data, next_cursor: start ? String(start) : null };
+  }
+  private streamCompaction(shouldFail: boolean) {
+    const generation = ++this.generation;
+    const notice: CaltraSessionMessage = {
+      id: crypto.randomUUID(), created_at: createdAt, role: "assistant", status: "completed",
+      text: compactionText.in_progress, compaction_status: "in_progress",
+    };
+    this.messages.push(notice);
+    this.running = true;
+    this.emit({ event: "session.updated", id: crypto.randomUUID(), data: { session_id: this.sessionId } });
+    this.later(() => {
+      if (generation !== this.generation) return;
+      notice.compaction_status = shouldFail ? "failed" : "completed";
+      notice.text = compactionText[notice.compaction_status];
+      this.running = false;
+      this.emit({ event: "session.updated", id: crypto.randomUUID(), data: { session_id: this.sessionId } });
+    }, 4500);
   }
   override async listSessionToolSummaries(_sessionId: string, messageIds: readonly string[]) {
     const ids = new Set(messageIds);
@@ -192,6 +215,7 @@ export class DemoClient extends CaltraClient {
     const id = crypto.randomUUID();
     this.messages.push({ id, created_at: createdAt, role: "user", status: "completed", text: input.text });
     if (input.text === "/tools") this.streamSteps(true);
+    else if (input.text === "/compact" || input.text === "/compact fail") this.streamCompaction(input.text === "/compact fail");
     else if (input.text.startsWith("/think") || selection?.platformModelId === demoReasoningModelId) this.streamThinking(selection?.reasoningLevel);
     else this.streamSteps();
     return { message_id: id, turn_id: turnId };
@@ -205,6 +229,11 @@ export class DemoClient extends CaltraClient {
     for (const timer of this.timers) clearTimeout(timer);
     this.timers.clear();
     this.running = false;
+    for (const message of this.messages) {
+      if (message.compaction_status !== "in_progress") continue;
+      message.compaction_status = "failed";
+      message.text = compactionText.failed;
+    }
     for (const message of this.messages) if (message.status === "streaming") {
       message.status = "cancelled";
       if (message.reasoning) {

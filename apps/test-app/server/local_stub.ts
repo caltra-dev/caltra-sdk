@@ -56,7 +56,7 @@ export class LocalStub {
       const page = await client.listSessionMessages(id, {
         ...(url.searchParams.has("cursor") ? { cursor: url.searchParams.get("cursor")! } : {}),
         ...(url.searchParams.get("include_tools") === "count" ? { tools: "count" as const } : {}),
-      });
+      }, request.headers.accept?.split(",").some(value => value.trim() === "application/vnd.caltra.compaction-status+json") ?? false);
       return json(page);
     }
     if (suffix === "/messages" && request.method === "POST") {
