@@ -1,68 +1,57 @@
 import type { CaltraSession } from "@caltra/client";
-import { Plus, Radio } from "lucide-react";
-
+import { LoaderCircle, Plus } from "lucide-react";
 
 interface SessionListProps {
-  localStub: boolean;
-  agent?: { id: string; name: string };
+  ready: boolean;
+  loading: boolean;
   creating: boolean;
+  creationFailed: boolean;
   onCreate: () => Promise<void>;
   onSelect: (session: CaltraSession) => void;
   selectedSessionId?: string;
   sessions: CaltraSession[];
 }
 
+/** Presents the saved sessions using their persisted titles when available. */
 export function SessionList(props: SessionListProps) {
-
   return (
-    <aside className="session-rail">
-      <div className="brand-lockup">
-        <span className="brand-mark"><Radio size={15} strokeWidth={2.5} /></span>
-        <div>
-          <strong>CALTRA</strong>
-          <span>SDK SIGNAL ROOM</span>
-          <span>{props.localStub ? "LOCAL API STUB" : "REAL CALTRA API"}</span>
-        </div>
-      </div>
-
-      <form
-        className="new-session"
-        onSubmit={(event) => {
-          event.preventDefault();
-          if (props.agent) void props.onCreate();
-        }}
+    <>
+      <button
+        aria-busy={props.creating}
+        aria-disabled={!props.ready || props.creating}
+        className="new-chat-button"
+        onClick={() => void props.onCreate()}
+        type="button"
       >
-        <label htmlFor="agent">Open a channel</label>
-        <div className="agent-picker">
-          <input id="agent" readOnly value={props.agent?.name ?? "Loading agent…"} />
-          <button disabled={!props.agent || props.creating} type="submit" aria-label="Create session">
-            <Plus size={18} />
-          </button>
-        </div>
-      </form>
-
-      <div className="rail-label">
-        <span>SESSIONS</span>
-        <span>{String(props.sessions.length).padStart(2, "0")}</span>
-      </div>
-      <nav className="session-list" aria-label="Caltra sessions">
+        {props.creating
+          ? <LoaderCircle size={18} className="new-chat-spinner" aria-hidden="true" />
+          : <Plus size={18} aria-hidden="true" />}
+        New chat
+      </button>
+      {props.creationFailed && (
+        <p className="new-chat-error" role="alert">Couldn’t start a new chat. Try again.</p>
+      )}
+      <nav className="session-list" aria-label="Saved chats" aria-busy={props.loading}>
         {props.sessions.map((session) => (
           <button
             className={props.selectedSessionId === session.id ? "session-item active" : "session-item"}
+            aria-current={props.selectedSessionId === session.id ? "true" : undefined}
             key={session.id}
             onClick={() => props.onSelect(session)}
             type="button"
           >
-            <span className="session-agent">{session.agent.name}</span>
+            <span className="session-name">{session.title || session.agent.name}</span>
             <span className="session-meta">
               {session.status} · {new Date(session.updated_at).toLocaleDateString()}
             </span>
           </button>
         ))}
         {props.sessions.length === 0 && (
-          <p className="empty-rail">No channels yet. Open a session in your agent above.</p>
+          <p className="empty-session-list" role="status">
+            {props.loading ? "Loading chats…" : props.ready ? "No saved chats yet." : "Chats are unavailable."}
+          </p>
         )}
       </nav>
-    </aside>
+    </>
   );
 }

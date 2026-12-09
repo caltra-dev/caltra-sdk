@@ -1,135 +1,80 @@
 import type { CaltraBrowserProfile, CaltraClient } from "@caltra/client";
 import { BrowserLiveView } from "@caltra/react/ui";
-import { Globe, Plus, RefreshCw } from "lucide-react";
-import { type KeyboardEvent, type PointerEvent, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { Plus, RefreshCw } from "lucide-react";
+import { type Dispatch, type RefObject, type SetStateAction, useCallback, useEffect, useRef, useState } from "react";
 import { useSuccessToast } from "./success_toast.js";
+import { BrowserDialogClose, BrowserDialogTitle, BrowserOptions } from "./ui/browser_dialog.js";
 
 interface BrowserPanelProps {
   client: CaltraClient;
-  /** Same-origin demo endpoint that reports and changes the assistant's Browser tools. */
-  capabilitiesPath?: string;
-  fetch?: typeof fetch;
+  fetch?: typeof globalThis.fetch;
+  selectedId?: string;
+  setSelectedId: Dispatch<SetStateAction<string | undefined>>;
+  headerRef: RefObject<HTMLElement | null>;
+  closeRef: RefObject<HTMLButtonElement | null>;
+  popupRef: RefObject<HTMLDivElement | null>;
 }
 
-/** Module-level so the default stays the same function across renders (effects depend on it). */
+const capabilitiesPath = `${import.meta.env.BASE_URL}api/agent-capabilities`;
+/** Module-level so the default stays the same function across renders. */
 const defaultFetch: typeof fetch = (input, init) => globalThis.fetch(input, init);
-
-const RAIL_WIDTH_KEY = "caltra-demo:browser-rail-width";
-export const MIN_RAIL_WIDTH = 300;
-export const DEFAULT_RAIL_WIDTH = 440;
-const RAIL_WIDTH_STEP = 24;
-/** The rail may take up to 70% of the window so the chat keeps usable room. */
-const maxRailWidth = () => Math.max(MIN_RAIL_WIDTH, Math.round(window.innerWidth * 0.7));
-const clampRailWidth = (width: number) => Math.min(maxRailWidth(), Math.max(MIN_RAIL_WIDTH, Math.round(width)));
-
-/** A remembered width is a per-viewer convenience; storage can be missing or blocked. */
-function storedRailWidth(): number {
-  try {
-    const value = Number(window.localStorage.getItem(RAIL_WIDTH_KEY));
-    return Number.isFinite(value) && value > 0 ? clampRailWidth(value) : clampRailWidth(DEFAULT_RAIL_WIDTH);
-  } catch {
-    return clampRailWidth(DEFAULT_RAIL_WIDTH);
-  }
-}
 
 type ToolsState = { kind: "loading" } | { kind: "ready"; browser: boolean | null } | { kind: "saving"; browser: boolean | null };
 
 /**
- * The demo user's browser profiles, a live view of the selected one, and the switch that gives the
- * assistant browser tools. Profiles belong to the signed-in tenant user; the assistant browses as
- * that user, so a profile the user owns or operates is one the assistant can open.
+ * Manages the user's browser profiles and the assistant tool switch while the Browser drawer is
+ * open. The SDK viewer owns the live connection and returns any manual control on unmount.
  */
-export function BrowserPanel({ client, capabilitiesPath = "/api/agent-capabilities", fetch: fetchImplementation = defaultFetch }: BrowserPanelProps) {
+export function BrowserPanel({ client, fetch: fetchImplementation = defaultFetch, selectedId, setSelectedId, headerRef, closeRef, popupRef }: BrowserPanelProps) {
   const [profiles, setProfiles] = useState<CaltraBrowserProfile[] | null>(null);
-  const [selectedId, setSelectedId] = useState<string>();
+  const [profilesError, setProfilesError] = useState<string>();
   const [name, setName] = useState("");
   const [creating, setCreating] = useState(false);
   const [tools, setTools] = useState<ToolsState>({ kind: "loading" });
   const [error, setError] = useState<string>();
   const { success } = useSuccessToast();
-  const railRef = useRef<HTMLElement>(null);
-  const [railWidth, setRailWidth] = useState(storedRailWidth);
-  const [resizing, setResizing] = useState(false);
-  const dragStart = useRef<{ x: number; width: number } | null>(null);
   const mounted = useRef(true);
+  const listSequence = useRef(0);
   const toggleSequence = useRef(0);
-  // Set on every mount: StrictMode mounts, unmounts and remounts in development.
   useEffect(() => {
     mounted.current = true;
     return () => { mounted.current = false; };
   }, []);
 
-  // The rail's width is a grid column of the app frame, so it is set there as a CSS variable.
-  useLayoutEffect(() => {
-    const frame = railRef.current?.parentElement;
-    frame?.style.setProperty("--browser-rail-width", `${railWidth}px`);
-    return () => { frame?.style.removeProperty("--browser-rail-width"); };
-  }, [railWidth]);
-
-  useEffect(() => {
-    try { window.localStorage.setItem(RAIL_WIDTH_KEY, String(railWidth)); } catch { /* Width is not remembered. */ }
-  }, [railWidth]);
-
-  useEffect(() => {
-    const keepInBounds = () => setRailWidth((width) => clampRailWidth(width));
-    window.addEventListener("resize", keepInBounds);
-    return () => window.removeEventListener("resize", keepInBounds);
-  }, []);
-
-  // Dragging the handle left widens the rail. Pointer capture keeps events on the handle while the
-  // pointer crosses the live view iframe.
-  const startResize = (event: PointerEvent<HTMLDivElement>) => {
-    event.preventDefault();
-    event.currentTarget.setPointerCapture?.(event.pointerId);
-    dragStart.current = { x: event.clientX, width: railWidth };
-    setResizing(true);
-  };
-  const moveResize = (event: PointerEvent<HTMLDivElement>) => {
-    if (!dragStart.current) return;
-    setRailWidth(clampRailWidth(dragStart.current.width + dragStart.current.x - event.clientX));
-  };
-  const endResize = (event: PointerEvent<HTMLDivElement>) => {
-    if (!dragStart.current) return;
-    dragStart.current = null;
-    setResizing(false);
-    if (event.currentTarget.hasPointerCapture?.(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
-  };
-  const resizeWithKeys = (event: KeyboardEvent<HTMLDivElement>) => {
-    const next = event.key === "ArrowLeft" ? railWidth + RAIL_WIDTH_STEP
-      : event.key === "ArrowRight" ? railWidth - RAIL_WIDTH_STEP
-        : event.key === "Home" ? MIN_RAIL_WIDTH : event.key === "End" ? maxRailWidth() : null;
-    if (next === null) return;
-    event.preventDefault();
-    setRailWidth(clampRailWidth(next));
-  };
-
   const loadProfiles = useCallback(async () => {
+    // A slow poll must not overwrite a newer manual refresh or a newly created profile.
+    const sequence = ++listSequence.current;
     try {
       const list = await client.browserProfiles.list();
-      if (!mounted.current) return;
+      if (!mounted.current || sequence !== listSequence.current) return;
+      setProfilesError(undefined);
       setProfiles(list);
       setSelectedId((current) => list.some((profile) => profile.id === current) ? current : list[0]?.id);
     } catch (reason) {
-      if (mounted.current) setError(reason instanceof Error ? reason.message : "Browser profiles could not be loaded.");
+      if (mounted.current && sequence === listSequence.current) {
+        setProfilesError(reason instanceof Error ? reason.message : "Browser profiles could not be loaded.");
+      }
     }
-  }, [client]);
+  }, [client, setSelectedId]);
 
-  // Profiles are re-read every 10 seconds so a browser the assistant starts shows up on its own.
   useEffect(() => {
+    void loadProfiles();
+    // A browser started by the assistant appears automatically while the drawer is open.
     const timer = setInterval(() => { void loadProfiles(); }, 10_000);
     return () => clearInterval(timer);
   }, [loadProfiles]);
 
   useEffect(() => {
-    void loadProfiles();
+    let active = true;
     void fetchImplementation(capabilitiesPath)
       .then(async (response) => {
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
         const body = await response.json() as { browser: boolean | null };
-        if (mounted.current) setTools({ kind: "ready", browser: body.browser });
+        if (active) setTools({ kind: "ready", browser: body.browser });
       })
-      .catch(() => { if (mounted.current) setTools({ kind: "ready", browser: null }); });
-  }, [loadProfiles, capabilitiesPath, fetchImplementation]);
+      .catch(() => { if (active) setTools({ kind: "ready", browser: null }); });
+    return () => { active = false; };
+  }, [fetchImplementation]);
 
   const setBrowserTools = async (browser: boolean) => {
     const previous = tools.kind === "loading" ? null : tools.browser;
@@ -163,6 +108,7 @@ export function BrowserPanel({ client, capabilitiesPath = "/api/agent-capabiliti
       const profile = await client.browserProfiles.create({ name: trimmed });
       if (!mounted.current) return;
       setName("");
+      setProfiles((current) => [...(current ?? []).filter((item) => item.id !== profile.id), profile]);
       setSelectedId(profile.id);
       success({ message: `Browser profile ${profile.name} created.`, operationId: `create-browser-profile:${profile.id}` });
       await loadProfiles();
@@ -176,79 +122,62 @@ export function BrowserPanel({ client, capabilitiesPath = "/api/agent-capabiliti
   const browserOn = tools.kind !== "loading" && tools.browser === true;
   const selected = profiles?.find((profile) => profile.id === selectedId);
 
-  return (
-    <aside ref={railRef} className={`browser-rail${resizing ? " resizing" : ""}`} aria-label="Browser">
-      <div
-        className="rail-resize-handle"
-        role="separator"
-        aria-orientation="vertical"
-        aria-label="Resize browser panel"
-        aria-valuemin={MIN_RAIL_WIDTH}
-        aria-valuemax={maxRailWidth()}
-        aria-valuenow={railWidth}
-        title="Drag to resize. Double-click to reset."
-        tabIndex={0}
-        onPointerDown={startResize}
-        onPointerMove={moveResize}
-        onPointerUp={endResize}
-        onPointerCancel={endResize}
-        onKeyDown={resizeWithKeys}
-        onDoubleClick={() => setRailWidth(clampRailWidth(DEFAULT_RAIL_WIDTH))}
-      />
-      <div className="rail-label"><span><Globe size={11} /> Browser</span>
-        <button className="icon-button" type="button" aria-label="Refresh profiles" onClick={() => void loadProfiles()}><RefreshCw size={12} /></button>
-      </div>
+  return <>
+    <header className="browser-toolbar" ref={headerRef}>
+      <BrowserDialogTitle />
+      <select
+        className="browser-profile-select"
+        aria-label="Browser profile"
+        data-success-toast-avoid
+        disabled={!profiles?.length}
+        value={selectedId ?? ""}
+        onChange={(event) => setSelectedId(event.target.value)}
+      >
+        {!profiles?.length && <option value="">{profilesError ? "Profiles unavailable" : profiles ? "No profiles" : "Loading profiles…"}</option>}
+        {profiles?.map((profile) => <option key={profile.id} value={profile.id}>{profile.name}</option>)}
+      </select>
+      <BrowserOptions portalContainer={popupRef}>
+        {selected && <p className="browser-profile-status">
+          {selected.role ?? "owner"} · {selected.activeSession
+            ? `running, ${selected.activeSession.controlledBy === "user" ? "you control it" : "assistant controls it"}` : "idle"}
+        </p>}
+        <button className="browser-refresh-profiles" type="button" onClick={() => void loadProfiles()}>
+          <RefreshCw size={14} aria-hidden="true" /> Refresh profiles
+        </button>
+        {profiles && profilesError && <p className="browser-error" role="alert">{profilesError}</p>}
 
-      <label className="tools-switch">
-        <input
-          type="checkbox"
-          checked={browserOn}
-          disabled={tools.kind !== "ready"}
-          onChange={(event) => void setBrowserTools(event.target.checked)}
-        />
-        <span>
-          <strong>Assistant can use browser tools</strong>
-          <small>{tools.kind === "loading" ? "Checking…" : tools.kind === "saving" ? "Saving…"
-            : tools.browser === null ? "Not set in this demo run. Applies from the next message."
-              : "Applies from the next message."}</small>
-        </span>
-      </label>
+        <label className="browser-tools-switch">
+          <input type="checkbox" checked={browserOn} disabled={tools.kind !== "ready"} onChange={(event) => void setBrowserTools(event.target.checked)} />
+          <span>
+            <strong>Assistant can use browser tools</strong>
+            <small>{tools.kind === "loading" ? "Checking…" : tools.kind === "saving" ? "Saving…"
+              : tools.browser === null ? "Not set in this demo run. Applies from the next message."
+                : "Applies from the next message."}</small>
+          </span>
+        </label>
 
-      <form className="new-session" onSubmit={(event) => { event.preventDefault(); void createProfile(); }}>
-        <label htmlFor="browser-profile-name">New browser profile</label>
-        <div className="agent-picker">
-          <input id="browser-profile-name" maxLength={120} placeholder="e.g. Supplier portal" value={name} onChange={(event) => setName(event.target.value)} />
-          <button disabled={creating || !name.trim()} type="submit" aria-label="Create browser profile"><Plus size={18} /></button>
-        </div>
-      </form>
+        <form className="browser-new-profile" onSubmit={(event) => { event.preventDefault(); void createProfile(); }}>
+          <label htmlFor="browser-profile-name">New browser profile</label>
+          <div>
+            <input id="browser-profile-name" maxLength={120} placeholder="e.g. Supplier portal" value={name} onChange={(event) => setName(event.target.value)} />
+            <button disabled={creating || !name.trim()} type="submit" aria-label="Create browser profile"><Plus size={18} aria-hidden="true" /></button>
+          </div>
+        </form>
+        {error && <p className="browser-error" role="alert">{error}</p>}
+      </BrowserOptions>
+      <BrowserDialogClose buttonRef={closeRef} />
+    </header>
 
-      <div className="profile-list" role="list" aria-label="Browser profiles">
-        {profiles === null ? <p className="rail-note">Loading profiles…</p>
-          : profiles.length === 0 ? <p className="rail-note">No browser profiles yet. Create one, then ask the assistant to open it.</p>
-            : profiles.map((profile) => (
-              <button
-                key={profile.id}
-                role="listitem"
-                type="button"
-                className={`session-item${profile.id === selectedId ? " active" : ""}`}
-                aria-current={profile.id === selectedId}
-                onClick={() => setSelectedId(profile.id)}
-              >
-                <span className="session-agent">{profile.name}</span>
-                <span className="session-meta">{profile.role ?? "owner"} · {profile.activeSession
-                  ? `running, ${profile.activeSession.controlledBy === "user" ? "you control it" : "assistant controls it"}` : "idle"}</span>
-              </button>
-            ))}
-      </div>
-
-      {error && <p className="rail-error" role="alert">{error}</p>}
-
-      {selected && (
-        <div className="live-view-frame">
-          {/* Keyed by session so the view reloads when a browser starts or ends. */}
-          <BrowserLiveView key={`${selected.id}:${selected.activeSession?.id ?? "none"}`} client={client} browserProfileId={selected.id} labels={{ title: selected.name }} />
-        </div>
-      )}
-    </aside>
-  );
+    <div className="browser-stage">
+      {selected ? (
+        // Keyed by session so the view reloads when a browser starts or ends.
+        <BrowserLiveView key={`${selected.id}:${selected.activeSession?.id ?? "none"}`} client={client} browserProfileId={selected.id} labels={{ title: selected.name }} />
+      ) : <div className="browser-stage-note">
+        {profilesError ? <>
+          <p className="browser-error" role="alert">{profilesError}</p>
+          <button className="browser-refresh-profiles" type="button" onClick={() => void loadProfiles()}>Retry</button>
+        </> : <p role="status">{profiles ? "No browser profiles yet. Create one in Browser settings, then ask the assistant to open it." : "Loading profiles…"}</p>}
+      </div>}
+    </div>
+  </>;
 }

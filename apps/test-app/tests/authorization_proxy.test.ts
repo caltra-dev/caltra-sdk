@@ -1,4 +1,7 @@
+import type { AddressInfo } from "node:net";
 import { describe, expect, it, vi } from "vitest";
+import { createServer } from "vite";
+import { TestAppAuthorizationPlugin } from "../server/authorization_plugin.js";
 import { TestAppAuthorizationProxy } from "../server/authorization_proxy.js";
 import { TestAppServerConfig } from "../server/config.js";
 
@@ -89,6 +92,34 @@ it("does not reflect upstream error bodies into the browser", async () => {
 describe("Browser tools switch", () => {
   const workspaceId = "20000000-0000-4000-8000-000000000001";
   const agentResponse = () => Response.json({ id: "30000000-0000-4000-8000-000000000003", name: "SDK demo assistant" });
+
+  it.each(["/", "/sdk-demo/"])("serves the controls under the demo base %s", async (base) => {
+    const proxy = new TestAppAuthorizationProxy(new TestAppServerConfig({
+      CALTRA_API_KEY: "csk_test", CALTRA_WORKSPACE_ID: workspaceId,
+    }), async () => agentResponse());
+    const server = await createServer({
+      appType: "custom",
+      base,
+      configFile: false,
+      optimizeDeps: { noDiscovery: true },
+      plugins: [new TestAppAuthorizationPlugin(proxy).toVitePlugin()],
+      server: { host: "127.0.0.1", port: 0 },
+    });
+    try {
+      await server.listen();
+      const origin = `http://127.0.0.1:${(server.httpServer?.address() as AddressInfo).port}`;
+      const endpoint = new URL(`${base}api/agent-capabilities`, origin);
+      const response = await fetch(endpoint, {
+        method: "PUT",
+        headers: { origin, "content-type": "application/json" },
+        body: JSON.stringify({ browser: true }),
+      });
+      expect(response.status).toBe(200);
+      expect(await (await fetch(endpoint)).json()).toEqual({ browser: true });
+    } finally {
+      await server.close();
+    }
+  });
 
   it("re-syncs the demo capability list with browser added or removed", async () => {
     const bodies: unknown[] = [];

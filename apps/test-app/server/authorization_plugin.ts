@@ -18,7 +18,8 @@ export class TestAppAuthorizationPlugin {
           }
           await this.respond(request, response);
         });
-        server.middlewares.use("/api/agent-capabilities", async (request, response) => {
+        // The combined Sprite routes demo-only controls through the Vite base path.
+        server.middlewares.use(`${server.config.base}api/agent-capabilities`, async (request, response) => {
           await this.capabilities(request, response);
         });
       },

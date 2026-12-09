@@ -4,11 +4,12 @@ import {
 } from "@caltra/client";
 import { LoaderCircle } from "lucide-react";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
-import { BrowserPanel } from "./components/browser_panel.js";
+import { BrowserDrawer } from "./components/browser_drawer.js";
 import { Chat } from "./components/chat.js";
 import { SessionList } from "./components/session_list.js";
 import { useSuccessToast } from "./components/success_toast.js";
 import { TestAppAuthorizationCodeProvider } from "./authorization_code_provider.js";
+import { DemoChatsButton, DemoChatsDialog, DemoChatsRoot } from "./components/ui/demo_chats.js";
 import { DemoSettingsBar, DemoSettingsDialog, DemoSettingsRoot } from "./components/ui/demo_settings.js";
 
 import { TestAppPreviewFetch } from "./preview_fetch.js";
@@ -38,7 +39,6 @@ export function App() {
   </div>;
   return <DemoSettingsRoot open={settingsOpen} onOpenChange={setSettingsOpen}>
     <div className="demo-app">
-      <DemoSettingsBar />
       <ConnectedApp key={connection} connection={connection} connectionSettings={connectionSettings} />
     </div>
   </DemoSettingsRoot>;
@@ -59,8 +59,11 @@ function ConnectedApp({ connection, connectionSettings }: { connection: Connecti
   const [agent, setAgent] = useState<{ id: string; name: string }>();
   const [sessions, setSessions] = useState<CaltraSession[]>([]);
   const [selected, setSelected] = useState<CaltraSession>();
+  const [chatsOpen, setChatsOpen] = useState(false);
+  const selectCreatedChat = useRef(false);
   const [creating, setCreating] = useState(false);
-  const [error, setError] = useState<Error>();
+  const [creationFailed, setCreationFailed] = useState(false);
+  const [connectionError, setConnectionError] = useState<Error>();
 
   useEffect(() => {
     let active = true;
@@ -79,78 +82,91 @@ function ConnectedApp({ connection, connectionSettings }: { connection: Connecti
         // Resolve deep links only within the sessions authorized for this client.
         setSelected(sessionPage.data.find((session) => session.id === requested) ?? sessionPage.data[0]);
       })
-      .catch((reason: unknown) => { if (active) setError(
+      .catch((reason: unknown) => { if (active) setConnectionError(
         reason instanceof Error ? reason : new Error("SDK initialization failed."),
       ); });
     return () => { active = false; mounted.current = false; };
   }, [sdkClient]);
+
+  const changeChatsOpen = (open: boolean) => {
+    // A late creation can add to history after dismissal without changing the visible chat.
+    if (!open) selectCreatedChat.current = false;
+    setChatsOpen(open);
+  };
 
   const selectSession = (session: CaltraSession) => {
     setSelected(session);
     const url = new URL(window.location.href);
     url.searchParams.set("session", session.id);
     window.history.replaceState(null, "", url);
+    changeChatsOpen(false);
   };
 
   const createSession = async () => {
-    if (!client || !agent) return;
+    if (!client || !agent || creating) return;
+    selectCreatedChat.current = true;
     setCreating(true);
-    setError(undefined);
+    setCreationFailed(false);
     try {
       const session = await client.agents.sessions(agent.id).create();
       if (!mounted.current) return;
       setSessions((current) => [session, ...current.filter((item) => item.id !== session.id)]);
-      selectSession(session);
+      if (selectCreatedChat.current) selectSession(session);
       success({
         message: `Session opened for ${session.agent.name}.`,
         operationId: `create-session:${session.id}`,
       });
-    } catch (reason) {
-      if (mounted.current) setError(reason instanceof Error ? reason : new Error("Session creation failed."));
+    } catch {
+      if (mounted.current) setCreationFailed(true);
     } finally {
       if (mounted.current) setCreating(false);
     }
   };
 
-  if (!client) {
-    return <>
-      <DemoSettingsDialog>{connectionSettings}</DemoSettingsDialog>
-      {error ? <div className="boot-state failure">
-          <span>CONNECTION REFUSED</span>
-          <h1>Signal room unavailable.</h1>
-          <p>{error.message}</p>
-          <p>Check the demo server’s API key and workspace configuration.</p>
-        </div>
-        : <div className="boot-state">
-          <LoaderCircle className="spinner" />
-          <span>AUTHENTICATING CLIENT</span>
-        </div>}
-    </>;
-  }
+  const localStub = connection === "stub";
 
   return (
-    <div className={`app-frame${connection === "real" ? " with-browser" : ""}`}>
-      <SessionList
-        localStub={connection === "stub"}
-        agent={agent}
-        creating={creating}
-        onCreate={createSession}
-        onSelect={selectSession}
-        selectedSessionId={selected?.id}
-        sessions={sessions}
-      />
-      {selected
-        ? <Chat client={client} key={selected.id} session={selected} localStub={connection === "stub"} connectionSettings={connectionSettings} />
-        : <>
-            <DemoSettingsDialog>{connectionSettings}</DemoSettingsDialog>
-            <main className="no-session">
-              <span>NO ACTIVE CHANNEL</span>
-              <h1>Choose a session or open a new one.</h1>
-              {error && <p>{error.message}</p>}
-            </main>
-          </>}
-      {/* The local stub has no browser endpoints, so the panel is shown only on the real API. */}
-      {connection === "real" && <BrowserPanel client={client} />}
-    </div>
+    <DemoChatsRoot open={chatsOpen} onOpenChange={changeChatsOpen}>
+      <DemoSettingsBar>
+        <DemoChatsButton />
+        {/* Browser endpoints are available on the real API. */}
+        {!localStub && client && <BrowserDrawer client={client} />}
+      </DemoSettingsBar>
+      <DemoChatsDialog localStub={localStub}>
+        <SessionList
+          ready={Boolean(client && agent)}
+          loading={!client && !connectionError}
+          creating={creating}
+          creationFailed={creationFailed}
+          onCreate={createSession}
+          onSelect={selectSession}
+          selectedSessionId={selected?.id}
+          sessions={sessions}
+        />
+      </DemoChatsDialog>
+
+      <div className="app-frame">
+        {client && selected
+          ? <Chat client={client} key={selected.id} session={selected} localStub={localStub} connectionSettings={connectionSettings} />
+          : <>
+              <DemoSettingsDialog>{connectionSettings}</DemoSettingsDialog>
+              {connectionError
+                ? <main className="boot-state failure">
+                    <h1>Signal room unavailable.</h1>
+                    <p>{connectionError.message}</p>
+                    <p>Check the demo server’s API key and workspace configuration.</p>
+                  </main>
+                : client
+                  ? <main className="no-session">
+                      <h1>No chat selected</h1>
+                      <p>Open Chats to start a new conversation.</p>
+                    </main>
+                  : <main className="boot-state">
+                      <LoaderCircle className="spinner" aria-hidden="true" />
+                      <span role="status">Authenticating client</span>
+                    </main>}
+            </>}
+      </div>
+    </DemoChatsRoot>
   );
 }

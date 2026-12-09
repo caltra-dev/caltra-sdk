@@ -4,7 +4,8 @@ const sample = "/?session=70000000-0000-4000-8000-000000000001";
 
 test("opening demo settings preserves an active turn", async ({ page }) => {
   await page.goto(sample);
-  await page.getByRole("button", { name: "Create session", exact: true }).click();
+  await page.getByRole("button", { name: "Chats", exact: true }).click();
+  await page.getByRole("button", { name: "New chat", exact: true }).click();
   await page.getByRole("textbox", { name: "Message input", exact: true }).fill("Shared runtime check");
   await page.getByRole("button", { name: "Send message", exact: true }).click();
   await expect(page.getByRole("button", { name: "Stop generating", exact: true })).toBeVisible();

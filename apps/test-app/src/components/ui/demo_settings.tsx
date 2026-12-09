@@ -4,8 +4,9 @@ import type { ReactNode } from "react";
 
 export const DemoSettingsRoot = Dialog.Root;
 
-export function DemoSettingsBar() {
+export function DemoSettingsBar({ children }: { children: ReactNode }) {
   return <header className="demo-toolbar" data-success-toast-anchor>
+    {children}
     <Dialog.Trigger className="demo-icon-button" aria-label="Settings" data-success-toast-avoid>
       <Settings size={20} aria-hidden="true" />
     </Dialog.Trigger>

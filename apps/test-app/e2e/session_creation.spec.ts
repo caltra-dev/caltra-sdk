@@ -124,10 +124,8 @@ function createdSession() {
 }
 
 async function startCreate(page: Page): Promise<void> {
-  const picker = page.getByLabel("Open a channel");
-  await expect(picker).toBeVisible();
-  await expect(picker).toHaveValue(agentName);
-  await page.getByRole("button", { name: "Create session" }).click();
+  await page.getByRole("button", { name: "Chats", exact: true }).click();
+  await page.getByRole("button", { name: "New chat", exact: true }).click();
 }
 
 test("announces exactly one session success only after authoritative completion", async ({ page }) => {
@@ -141,15 +139,15 @@ test("announces exactly one session success only after authoritative completion"
 
   await startCreate(page);
   await expect(status).toBeEmpty();
-  await page.getByLabel("Open a channel").focus();
   api.releaseCreate();
 
+  const chats = page.getByRole("button", { name: "Chats", exact: true });
+  const drawer = page.getByRole("dialog", { name: "Chats" });
+  await expect(drawer).toHaveCount(0);
   await expect(status).toHaveText(successMessage);
   await expect(page.locator(".success-toast")).toHaveCount(1);
-  await expect(page.locator(".session-item")).toHaveCount(1);
-  await expect(page.locator(".session-item")).toContainText(agentName);
   await expect(page.getByRole("heading", { level: 1, name: agentName })).toBeVisible();
-  await expect(page.getByLabel("Open a channel")).toBeFocused();
+  await expect(chats).toBeFocused();
   await expect(page.locator("main, aside").getByText(successMessage)).toHaveCount(0);
 
   const dismiss = page.getByRole("button", { name: "Dismiss notification" });
@@ -159,10 +157,17 @@ test("announces exactly one session success only after authoritative completion"
   await dismiss.click();
   await expect(status).toBeEmpty();
 
-  await startCreate(page);
+  await chats.click();
+  const items = drawer.getByRole("navigation", { name: "Saved chats" }).getByRole("button");
+  await expect(items).toHaveCount(1);
+  await expect(items.first()).toContainText(agentName);
+  await expect(items.first()).toHaveAttribute("aria-current", "true");
+  await drawer.getByRole("button", { name: "New chat", exact: true }).click();
   api.releaseCreate();
-  await expect(page.locator(".session-item")).toHaveCount(1);
+  await expect(drawer).toHaveCount(0);
   await expect(status).toBeEmpty();
+  await chats.click();
+  await expect(items).toHaveCount(1);
 });
 
 test("pauses the finite timeout for hover and keyboard focus and respects reduced motion", async ({ page }) => {
@@ -187,7 +192,7 @@ test("pauses the finite timeout for hover and keyboard focus and respects reduce
   await page.clock.fastForward(10_000);
   await expect(toast).toBeVisible();
 
-  await page.getByLabel("Open a channel").focus();
+  await page.getByRole("button", { name: "Chats", exact: true }).focus();
   await page.clock.fastForward(5_000);
   await expect(toast).toHaveCount(0);
 });
@@ -346,7 +351,9 @@ for (const viewport of [{ width: 360, height: 800 }, { width: 1280, height: 900 
     await expect(page.getByLabel("Color mode", { exact: true })).toBeInViewport();
     await page.getByRole("button", { name: "Close settings" }).click();
     await expect(page.locator(".caltra-chat__composer")).toHaveCSS("border-radius", "12px");
-    await expect(page.locator(".session-rail")).toHaveCSS("background-color", "rgba(24, 24, 17, 0.96)");
+    await page.getByRole("button", { name: "Chats", exact: true }).click();
+    await expect(page.getByRole("dialog", { name: "Chats" })).toHaveCSS("background-color", "rgb(24, 24, 17)");
+    await page.getByRole("button", { name: "Close chats", exact: true }).click();
     await expect(page.getByRole("textbox", { name: "Message", exact: true })).toHaveValue("Keep this draft");
     await expect(page.locator(".caltra-chat__message")).toHaveCount(40);
     expect(historyRequests).toBe(historyBeforeSwitching);
