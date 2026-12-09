@@ -117,7 +117,7 @@ it("reconciles a compaction notice from SSE and restores the settled status on r
     const legacy = await fetch(`${apiUrl}/client/v1/sessions/${sessionId}/messages`, {
       headers: { authorization: "Bearer local-stub-token", accept: "application/vnd.caltra.message-parts+json" },
     });
-    expect((await legacy.json()).data.map((message: { text: string }) => message.text)).toEqual(["/compact", "/compact fail"]);
+    expect((await legacy.json()).data.map((message: { text: string }) => message.text)).toEqual(["/compact", "Ready to continue.", "/compact fail"]);
   } finally { await runtime.stop(); }
 }, 16_000);
 

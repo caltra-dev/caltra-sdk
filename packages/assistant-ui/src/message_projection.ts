@@ -134,7 +134,7 @@ export class MessageProjection {
     for (const message of group) {
       if (compactionParts && message.compaction_status) {
         countGroup = undefined;
-        parts.push({ type: "data", name: "caltra-compaction", data: { status: message.compaction_status } });
+        parts.push({ type: "data", id: message.id, name: "caltra-compaction", data: { status: message.compaction_status } });
       } else if (questionParts && message.role === "user" && message.parts?.length) {
         countGroup = undefined;
         parts.push({ type: "data", name: "caltra-question-answers", data: { answers: message.parts.flatMap(part => part.answers) } });

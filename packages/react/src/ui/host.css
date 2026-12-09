@@ -41,6 +41,58 @@
 .caltra-chat[hidden] { display: none; }
 .caltra-chat > .aui-thread-root { flex: 1; min-height: 0; }
 
+.caltra-chat .caltra-compaction-status {
+  display: grid;
+  grid-template-columns: minmax(0.5rem, 1fr) minmax(0, max-content) minmax(0.5rem, 1fr);
+  align-items: center;
+  gap: 0.75rem;
+  min-height: 2rem;
+  margin-block: 0.25rem 0.5rem;
+  color: var(--muted-foreground);
+  font-size: 0.8125rem;
+  font-weight: 500;
+  line-height: 1.35;
+}
+
+.caltra-chat .caltra-compaction-status::before,
+.caltra-chat .caltra-compaction-status::after {
+  content: "";
+  border-block-start: 1px solid var(--border);
+}
+
+.caltra-chat .caltra-compaction-status__label {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  text-align: center;
+}
+
+.caltra-chat .caltra-compaction-status__label > svg { flex: none; }
+
+.caltra-chat .caltra-compaction-status__pulse {
+  inline-size: 0.4375rem;
+  block-size: 0.4375rem;
+  flex: none;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .caltra-chat .caltra-compaction-status__pulse {
+    animation: caltra-compaction-pulse 1.35s ease-in-out infinite;
+  }
+}
+
+@keyframes caltra-compaction-pulse {
+  50% { opacity: 0.45; }
+}
+
+/* The labeled pulse already shows progress at this position in the reply. */
+.caltra-chat .caltra-compaction-status[data-state="in_progress"] + [data-slot="aui_assistant-message-indicator"] {
+  display: none;
+}
+
 /* Reserve peak diameter so changes in volume never move the adjacent buttons. */
 .caltra-chat .caltra-voice-signal {
   display: grid;

@@ -1,6 +1,1 @@
 @import "./host.css";
-.caltra-chat .caltra-compaction-status {
-  color: var(--muted-foreground);
-  font-size: 0.875rem;
-  line-height: 1.5;
-}

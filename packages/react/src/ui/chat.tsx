@@ -11,7 +11,8 @@ import {
   AssistantRuntimeProvider,
   ComposerPrimitive, MessagePrimitive, ThreadPrimitive, makeAssistantDataUI, useAuiState, type ToolCallMessagePartProps,
 } from "@assistant-ui/react";
-import { createContext, useContext, useEffect, useMemo, useState, useSyncExternalStore, type ComponentType, type ComponentPropsWithoutRef, type CSSProperties } from "react";
+import { TriangleAlert } from "lucide-react";
+import { createContext, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentType, type ComponentPropsWithoutRef, type CSSProperties } from "react";
 import { CaltraSessionRuntime, type CaltraMessageContext, type CaltraQuestionAnswersPart, type CaltraSessionMessage } from "@caltra/client";
 import { useAssistantUiRuntime, useCaltraReasoningMessages, type CaltraPhotoUploadOptions, type CountedToolMessage } from "@caltra/assistant-ui";
 import { type UseCaltraRuntimeOptions, type UseCaltraRuntimeResult } from "../use_caltra_runtime.js";
@@ -255,10 +256,29 @@ const CompactionRenderer = makeAssistantDataUI<CompactionNoticeData>({
   name: "caltra-compaction",
   render: function Compaction({ data }: { data: CompactionNoticeData }) {
     const { locale } = useContext(ToolContext);
+    const { status } = data;
     const labels = locale === "it"
-      ? { in_progress: "Compattazione del contesto in corso…", completed: "Contesto della conversazione compattato.", failed: "Impossibile compattare il contesto della conversazione." }
-      : { in_progress: "Compacting conversation context…", completed: "Conversation context compacted.", failed: "Could not compact conversation context." };
-    return <p className="caltra-compaction-status" role="status">{labels[data.status]}</p>;
+      ? { in_progress: "Riepilogo dei messaggi precedenti…", completed: "Messaggi precedenti riepilogati", failed: "Impossibile riepilogare i messaggi precedenti" }
+      : { in_progress: "Summarizing earlier messages…", completed: "Earlier messages summarized", failed: "Couldn’t summarize earlier messages" };
+    const label = labels[status];
+    const previousStatus = useRef(status);
+    const [announcement, setAnnouncement] = useState("");
+    useEffect(() => {
+      // The transcript keeps completed notices, but opening history should not
+      // announce an old success or failure as a new status change.
+      if (status === "in_progress" || previousStatus.current !== status) setAnnouncement(label);
+      previousStatus.current = status;
+    }, [label, status]);
+    return (
+      <div className="caltra-compaction-status" data-state={status}>
+        <span className="caltra-compaction-status__label">
+          {status === "in_progress" && <span className="caltra-compaction-status__pulse" aria-hidden="true" />}
+          {status === "failed" && <TriangleAlert size={14} aria-hidden="true" />}
+          <span>{label}</span>
+        </span>
+        <span className="sr-only" role="status">{announcement}</span>
+      </div>
+    );
   },
 });
 
