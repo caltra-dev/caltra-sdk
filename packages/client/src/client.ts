@@ -24,6 +24,7 @@ import type {
 } from "./types.js";
 
 const messagePartsAccept = "application/json, application/vnd.caltra.message-parts+json";
+const transcriptAccept = `${messagePartsAccept}, application/vnd.caltra.compaction-status+json`;
 const PageSchema = <T extends z.ZodType>(item: T) => z.object({
   data: z.array(item),
   next_cursor: z.string().nullable(),
@@ -54,6 +55,7 @@ const MessageSchema = z.object({
   role: z.enum(["user", "assistant"]),
   status: z.enum(["streaming", "completed", "failed", "cancelled"]),
   text: z.string(),
+  compaction_status: z.enum(["in_progress", "completed", "failed"]).optional(),
   parts: z.array(QuestionAnswersPartSchema).optional(),
   tool_calls: z.array(ToolSchema).optional(),
   tool_call_count: z.number().int().nonnegative().optional(),
@@ -153,7 +155,7 @@ export class CaltraClient {
   ): Promise<CaltraPage<CaltraSessionMessage>> {
     const list = (tools: "count" | "summary") => this.getPage(
       `/sessions/${encodeURIComponent(sessionId)}/messages?include_tools=${tools}&include_reasoning_metadata=true&include_attachments=true`,
-      input, PageSchema(MessageSchema), { headers: { accept: messagePartsAccept } });
+      input, PageSchema(MessageSchema), { headers: { accept: transcriptAccept } });
     if (input.tools !== "count" || this.countHistoryUnsupported) return await list("summary");
     try { return await list("count"); }
     catch (error) {

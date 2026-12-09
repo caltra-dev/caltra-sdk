@@ -5,7 +5,7 @@ import type { TestAppAuthorizationProxy } from "./authorization_proxy.js";
 
 /** Adds the local authenticated client-authorization endpoint to Vite's development server. */
 export class TestAppAuthorizationPlugin {
-  constructor(private readonly proxy: TestAppAuthorizationProxy) {}
+  constructor(private readonly proxy: TestAppAuthorizationProxy, private readonly previewHost?: string) {}
 
   toVitePlugin(): Plugin {
     return {
@@ -38,7 +38,7 @@ export class TestAppAuthorizationPlugin {
     if (request.method !== "PUT") return send(405, { error: "Use GET or PUT." });
     try {
       // Same-origin only: rejects requests without an Origin/Referer or from another host.
-      TestAppApiProxy.browserOrigin(request);
+      TestAppApiProxy.browserOrigin(request, this.previewHost);
     } catch (error) {
       return send(403, { error: error instanceof Error ? error.message : "Cross-origin demo access is not allowed." });
     }
@@ -72,7 +72,7 @@ export class TestAppAuthorizationPlugin {
 
   private async respond(request: IncomingMessage, response: ServerResponse): Promise<void> {
     try {
-      const origin = TestAppApiProxy.browserOrigin(request);
+      const origin = TestAppApiProxy.browserOrigin(request, this.previewHost);
       if (!origin) {
         response.statusCode = 400;
         response.end(JSON.stringify({ error: "Browser Origin header is required." }));

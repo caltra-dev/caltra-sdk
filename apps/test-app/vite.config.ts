@@ -12,17 +12,18 @@ export default defineConfig(({ command, mode }) => {
   let apiUrl = mode === "test" ? "http://caltra.test" : "https://api.caltra.dev";
   const environment = loadEnv(mode, process.cwd(), "");
   const connections = demoConnectionSettings(environment);
-  const spritePreview = environment.__VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS?.endsWith(".sprites.app");
+  const configuredHost = environment.__VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS;
+  const previewHost = configuredHost?.endsWith(".sprites.app") ? configuredHost : undefined;
   if (command === "serve" && mode !== "test") plugins.push(new LocalStub().toVitePlugin("/demo/stub"));
   if (command === "serve" && mode !== "test" && connections.realApiAvailable) {
     const config = new TestAppServerConfig(environment);
     apiUrl = config.browserApiUrl;
-    plugins.push(new TestAppApiProxy(config.apiUrl).toVitePlugin());
-    plugins.push(new TestAppAuthorizationPlugin(new TestAppAuthorizationProxy(config)).toVitePlugin());
+    plugins.push(new TestAppApiProxy(config.apiUrl, previewHost).toVitePlugin());
+    plugins.push(new TestAppAuthorizationPlugin(new TestAppAuthorizationProxy(config), previewHost).toVitePlugin());
   }
   return {
     define: { __CALTRA_API_URL__: JSON.stringify(apiUrl), __CALTRA_REAL_API_AVAILABLE__: JSON.stringify(connections.realApiAvailable), __CALTRA_DEFAULT_CONNECTION__: JSON.stringify(connections.defaultConnection) },
     plugins,
-    server: { allowedHosts: [".sprites.app", ...(spritePreview ? ["relay.sprites.dev"] : [])] },
+    server: { allowedHosts: [".sprites.app", ...(previewHost ? ["relay.sprites.dev"] : [])] },
   };
 });

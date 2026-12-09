@@ -11,8 +11,9 @@ import {
   AssistantRuntimeProvider,
   ComposerPrimitive, MessagePrimitive, ThreadPrimitive, makeAssistantDataUI, useAuiState, type ToolCallMessagePartProps,
 } from "@assistant-ui/react";
-import { createContext, useContext, useEffect, useMemo, useState, useSyncExternalStore, type ComponentType, type ComponentPropsWithoutRef, type CSSProperties } from "react";
-import { CaltraSessionRuntime, type CaltraMessageContext, type CaltraQuestionAnswersPart } from "@caltra/client";
+import { TriangleAlert } from "lucide-react";
+import { createContext, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentType, type ComponentPropsWithoutRef, type CSSProperties } from "react";
+import { CaltraSessionRuntime, type CaltraMessageContext, type CaltraQuestionAnswersPart, type CaltraSessionMessage } from "@caltra/client";
 import { useAssistantUiRuntime, useCaltraReasoningMessages, type CaltraPhotoUploadOptions, type CountedToolMessage } from "@caltra/assistant-ui";
 import { type UseCaltraRuntimeOptions, type UseCaltraRuntimeResult } from "../use_caltra_runtime.js";
 import { caltraThemes, type CaltraColorMode, type CaltraTheme, type CaltraThemeName } from "../themes/index.js";
@@ -119,7 +120,7 @@ function ChatSession(props: CaltraChatProps) {
     return () => { void session.stop(); };
   }, [session, props.runtime]);
   const snapshot = useSyncExternalStore(session.subscribe, session.getSnapshot, session.getSnapshot);
-  const runtime = useAssistantUiRuntime(session, { getContext: props.getContext, initializing: props.initializing, questionParts: true, photoUpload: props.photoUpload });
+  const runtime = useAssistantUiRuntime(session, { getContext: props.getContext, initializing: props.initializing, questionParts: true, compactionParts: true, photoUpload: props.photoUpload });
   const labels = useMemo(() => ({ ...defaultCaltraChatLabels, ...(props.locale === "it" ? italian : {}), ...props.labels }), [props.labels, props.locale]);
   const resolvedTheme = typeof theme === "string" ? caltraThemes[theme] : theme;
   const [container, setContainer] = useState<HTMLDivElement | null>(null);
@@ -160,6 +161,7 @@ function ChatSession(props: CaltraChatProps) {
     <ToolContext.Provider value={toolSettings}>
       <QuestionAnswersRenderer />
       <CountedToolsRenderer />
+      <CompactionRenderer />
     <ThreadPortalContainer.Provider value={container}><PopoverPortalContainer.Provider value={container}>
       <div ref={setContainer} className={`caltra-chat${dark ? " dark" : ""}${className ? ` ${className}` : ""}`} style={{ ...themeStyle(resolvedTheme), ...style }} data-theme={resolvedTheme.name} data-color-mode={colorMode} hidden={hidden} aria-label={labels.chat} lang={props.locale}>
         <Connection labels={labels} connection={snapshot.connection} error={snapshot.error} historyLoaded={snapshot.historyLoaded} retry={() => session.reconnect()} />
@@ -245,6 +247,38 @@ const CountedToolsRenderer = makeAssistantDataUI<{ messages: CountedToolMessage[
   render: function ToolCount({ data }) {
     const { session, labels } = useContext(ToolContext);
     return session ? <CountedTools messages={data.messages} revision={data.revision} session={session} labels={labels} /> : null;
+  },
+});
+
+type CompactionNoticeData = { status: NonNullable<CaltraSessionMessage["compaction_status"]> };
+
+const CompactionRenderer = makeAssistantDataUI<CompactionNoticeData>({
+  name: "caltra-compaction",
+  render: function Compaction({ data }: { data: CompactionNoticeData }) {
+    const { locale } = useContext(ToolContext);
+    const { status } = data;
+    const labels = locale === "it"
+      ? { in_progress: "Riepilogo dei messaggi precedenti…", completed: "Messaggi precedenti riepilogati", failed: "Impossibile riepilogare i messaggi precedenti" }
+      : { in_progress: "Summarizing earlier messages…", completed: "Earlier messages summarized", failed: "Couldn’t summarize earlier messages" };
+    const label = labels[status];
+    const previousStatus = useRef(status);
+    const [announcement, setAnnouncement] = useState("");
+    useEffect(() => {
+      // The transcript keeps completed notices, but opening history should not
+      // announce an old success or failure as a new status change.
+      if (status === "in_progress" || previousStatus.current !== status) setAnnouncement(label);
+      previousStatus.current = status;
+    }, [label, status]);
+    return (
+      <div className="caltra-compaction-status" data-state={status}>
+        <span className="caltra-compaction-status__label">
+          {status === "in_progress" && <span className="caltra-compaction-status__pulse" aria-hidden="true" />}
+          {status === "failed" && <TriangleAlert size={14} aria-hidden="true" />}
+          <span>{label}</span>
+        </span>
+        <span className="sr-only" role="status">{announcement}</span>
+      </div>
+    );
   },
 });
 

@@ -17,7 +17,7 @@ describe("tool step projection", () => {
         { type: "question_answers", batch_id: "one", answers: [first] },
         { type: "question_answers", batch_id: "two", answers: [second] },
       ] });
-    const projection = new MessageProjection(undefined, true);
+    const projection = new MessageProjection(undefined, { questionParts: true });
     const { messages } = projection.repository([ask, answered], false);
     expect(messages[0]?.message).toMatchObject({ content: [], metadata: { custom: { caltraQuestionOnly: true } } });
     expect(messages[1]?.message).toMatchObject({ id: "submitted", role: "user",
@@ -133,4 +133,23 @@ describe("tool step projection", () => {
       caltraReasoningMessages: [{ messageId: "one", status: "completed" }, { messageId: "two", status: "streaming" }],
     });
   });
+});
+
+it("keeps a compaction notice inline without marking the assistant response failed", () => {
+  const projection = new MessageProjection(undefined, { compactionParts: true });
+  const input = step("input", { role: "user", tool_calls: undefined, text: "Start" });
+  const notice = step("notice", { tool_calls: undefined, text: "Working", compaction_status: "in_progress" });
+  const active = projection.project([input, notice], true)[1];
+  expect(active).toMatchObject({ status: { type: "running" },
+    content: [{ type: "data", id: notice.id, name: "caltra-compaction", data: { status: "in_progress" } }],
+  });
+  const failed = { ...notice, compaction_status: "failed" as const, text: "Could not compact context." };
+  const answer = step("answer", { text: "Ready", tool_calls: undefined });
+  expect(projection.project([input, failed, answer])[1]).toMatchObject({
+    id: active?.id, status: { type: "complete" }, content: [
+      { type: "data", id: notice.id, name: "caltra-compaction", data: { status: "failed" } },
+      { type: "text", text: "Ready" },
+    ],
+  });
+  expect(MessageProjection.project([failed])[0]?.content).toEqual([{ type: "text", text: failed.text }]);
 });

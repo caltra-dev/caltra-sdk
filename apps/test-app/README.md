@@ -26,9 +26,9 @@ Stub browser requests are isolated under `/demo/stub`; real browser requests use
 
 `npm run dev -w @caltra/test-app` remains available for direct Vite development, with the same environment selection.
 
-## Browser panel
+## Chats and browser
 
-On the real API the right-hand **Browser** panel lists the demo user's browser profiles, creates new ones and shows the selected profile's live browser with **Take over** and **Hand back** (the `BrowserLiveView` component from `@caltra/react/ui`). The list refreshes every 10 seconds, so a browser the assistant starts appears on its own. The local stub has no browser endpoints and hides the panel.
+Open **Chats** in the header to switch saved conversations or start a new one. In **Real Caltra API** mode, the monitor button opens the full-screen browser. Choose a browser profile in its header, or open **Browser settings** to refresh the list, create a profile, or manage the assistant's browser tools. The list refreshes every 10 seconds while the browser is open. Use **Take over** and **Hand back** in the live view to switch control. Closing the browser returns any manual control to the assistant.
 
 **Assistant can use browser tools** turns the hosted assistant's `browser` capability on or off from the next message. The server API replaces an agent's whole capability list, so the switch re-syncs the assistant to `CALTRA_DEMO_CAPABILITIES` (default `web_search,attachments`) plus `browser` when on. Until the switch is used, the demo leaves the assistant's capabilities untouched and shows the state as not set. The assistant browses as the demo user, so it can open any profile that user owns or operates. Real browsers need an API whose Anchor key is real; Sprite previews get one from `.env.anchor-development.gitvaulty`.
 
@@ -46,7 +46,8 @@ the exact browser Origin (including for GET requests without an Origin header). 
 fetch adapter uses that header only for its same-origin `.sprites.app` gateway. Production API
 requests retain the standard Authorization header. Keep the Sprite private. The managed Sprite
 Vite process also allows the relay hostname because private preview HTTP
-requests can arrive with `Host: relay.sprites.dev`.
+requests can arrive with `Host: relay.sprites.dev`. The proxy accepts that
+relay host with the exact configured HTTPS preview origin.
 
 For the combined Caltra/SDK branch preview, run this demo beside the isolated Caltra API with
 its seeded local `dogfood_assistant.server_api_key`, workspace
@@ -71,6 +72,12 @@ The seed is idempotent, grants demo tools to the development workspace audience,
 `records.update` ungranted. Do not hard-code action IDs: manifest publication versions them.
 
 ## Local API stub scenarios
+
+Send `/compact` in Local stub mode to see **Summarizing earlier messages…** with a pulsing dot. After about five seconds, the row becomes an **Earlier messages summarized** divider above the reply. Send `/compact fail` to see the warning state. Reload the session to check that each outcome remains in history. These commands exercise CaltraClient's HTTP history and SSE subscriptions through the bundled CaltraChat.
+
+To preview a clip that yields no transcript, start **Dictate** and choose **Stop
+dictation** or **Send dictation**. The stub returns an empty transcript for every
+clip. The composer closes the recording controls and keeps any draft text.
 
 Send `/tools` in Local stub mode to stream three consecutive tool-only steps and
 a final answer. CaltraChat should show one native **3 tool calls** group;
