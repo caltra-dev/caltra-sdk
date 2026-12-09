@@ -141,13 +141,13 @@ it("keeps a compaction notice inline without marking the assistant response fail
   const notice = step("notice", { tool_calls: undefined, text: "Working", compaction_status: "in_progress" });
   const active = projection.project([input, notice], true)[1];
   expect(active).toMatchObject({ status: { type: "running" },
-    content: [{ type: "data", name: "caltra-compaction", data: { status: "in_progress" } }],
+    content: [{ type: "data", id: notice.id, name: "caltra-compaction", data: { status: "in_progress" } }],
   });
   const failed = { ...notice, compaction_status: "failed" as const, text: "Could not compact context." };
   const answer = step("answer", { text: "Ready", tool_calls: undefined });
   expect(projection.project([input, failed, answer])[1]).toMatchObject({
     id: active?.id, status: { type: "complete" }, content: [
-      { type: "data", name: "caltra-compaction", data: { status: "failed" } },
+      { type: "data", id: notice.id, name: "caltra-compaction", data: { status: "failed" } },
       { type: "text", text: "Ready" },
     ],
   });

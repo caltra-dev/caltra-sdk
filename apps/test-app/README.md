@@ -67,7 +67,7 @@ The seed is idempotent, grants demo tools to the development workspace audience,
 
 ## Local API stub scenarios
 
-Send `/compact` or `/compact fail` in Local stub mode to see **Compacting conversation context…** update in place after about five seconds. The first command completes and the second reports failure. Reload the session to check that each outcome remains in history. These commands exercise CaltraClient's HTTP history and SSE subscriptions through the bundled CaltraChat.
+Send `/compact` in Local stub mode to see **Summarizing earlier messages…** with a pulsing dot. After about five seconds, the row becomes an **Earlier messages summarized** divider above the reply. Send `/compact fail` to see the warning state. Reload the session to check that each outcome remains in history. These commands exercise CaltraClient's HTTP history and SSE subscriptions through the bundled CaltraChat.
 
 To preview a clip that yields no transcript, start **Dictate** and choose **Stop
 dictation** or **Send dictation**. The stub returns an empty transcript for every

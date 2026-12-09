@@ -98,6 +98,10 @@ export class DemoClient extends CaltraClient {
       if (generation !== this.generation) return;
       notice.compaction_status = shouldFail ? "failed" : "completed";
       notice.text = compactionText[notice.compaction_status];
+      if (!shouldFail) this.messages.push({
+        id: crypto.randomUUID(), created_at: createdAt, role: "assistant", status: "completed",
+        text: "Ready to continue.",
+      });
       this.running = false;
       this.emit({ event: "session.updated", id: crypto.randomUUID(), data: { session_id: this.sessionId } });
     }, 4500);
