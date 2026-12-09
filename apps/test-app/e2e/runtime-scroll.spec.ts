@@ -29,6 +29,12 @@ for (const width of [360, 1280]) {
     await composer.fill("Keep this draft");
     await expect(dialog).toHaveCount(0);
     await expect(page.locator(".demo-toolbar")).toHaveCSS("height", "53px");
+    const chats = page.getByRole("button", { name: "Chats", exact: true });
+    await chats.click();
+    await expect(page.getByRole("dialog", { name: "Chats" })).toBeVisible();
+    await expect(page.locator(".demo-settings-popup")).toHaveCount(0);
+    await page.keyboard.press("Escape");
+    await expect(chats).toBeFocused();
 
     await settings.focus();
     await page.keyboard.press("Enter");
@@ -45,5 +51,6 @@ for (const width of [360, 1280]) {
     await expect(page.getByRole("textbox", { name: "Messaggio", exact: true })).toHaveValue("Keep this draft");
     await expect(page.locator(".caltra-chat")).toHaveCSS("background-color", "rgb(15, 23, 42)");
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+    expect(await page.evaluate(() => document.documentElement.scrollHeight)).toBeLessThanOrEqual(800);
   });
 }

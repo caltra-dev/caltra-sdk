@@ -126,24 +126,26 @@ function ConnectedApp({ connection, connectionSettings }: { connection: Connecti
   const localStub = connection === "stub";
 
   return (
-    <DemoChatsRoot open={chatsOpen} onOpenChange={changeChatsOpen}>
+    <>
       <DemoSettingsBar>
-        <DemoChatsButton />
+        <DemoChatsRoot open={chatsOpen} onOpenChange={changeChatsOpen}>
+          <DemoChatsButton />
+          <DemoChatsDialog localStub={localStub}>
+            <SessionList
+              ready={Boolean(client && agent)}
+              loading={!client && !connectionError}
+              creating={creating}
+              creationFailed={creationFailed}
+              onCreate={createSession}
+              onSelect={selectSession}
+              selectedSessionId={selected?.id}
+              sessions={sessions}
+            />
+          </DemoChatsDialog>
+        </DemoChatsRoot>
         {/* Browser endpoints are available on the real API. */}
         {!localStub && client && <BrowserDrawer client={client} />}
       </DemoSettingsBar>
-      <DemoChatsDialog localStub={localStub}>
-        <SessionList
-          ready={Boolean(client && agent)}
-          loading={!client && !connectionError}
-          creating={creating}
-          creationFailed={creationFailed}
-          onCreate={createSession}
-          onSelect={selectSession}
-          selectedSessionId={selected?.id}
-          sessions={sessions}
-        />
-      </DemoChatsDialog>
 
       <div className="app-frame">
         {client && selected
@@ -167,6 +169,6 @@ function ConnectedApp({ connection, connectionSettings }: { connection: Connecti
                     </main>}
             </>}
       </div>
-    </DemoChatsRoot>
+    </>
   );
 }
