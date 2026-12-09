@@ -1,6 +1,6 @@
 {
   "name": "@caltra/react",
-  "version": "0.20.6",
+  "version": "0.20.7",
   "description": "Styled React chat and assistant-ui runtime adapter for Caltra sessions",
   "type": "module",
   "sideEffects": [
@@ -57,7 +57,7 @@
   "dependencies": {
     "@assistant-ui/react-markdown": "0.14.12",
     "@base-ui/react": "1.9.0",
-    "@caltra/assistant-ui": "0.9.4",
+    "@caltra/assistant-ui": "0.9.5",
     "@caltra/client": "0.20.4",
     "class-variance-authority": "0.7.1",
     "clsx": "2.1.1",
