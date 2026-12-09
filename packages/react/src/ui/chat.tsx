@@ -12,7 +12,7 @@ import {
   ComposerPrimitive, MessagePrimitive, ThreadPrimitive, makeAssistantDataUI, useAuiState, type ToolCallMessagePartProps,
 } from "@assistant-ui/react";
 import { createContext, useContext, useEffect, useMemo, useState, useSyncExternalStore, type ComponentType, type ComponentPropsWithoutRef, type CSSProperties } from "react";
-import { CaltraSessionRuntime, type CaltraMessageContext, type CaltraQuestionAnswersPart } from "@caltra/client";
+import { CaltraSessionRuntime, type CaltraMessageContext, type CaltraQuestionAnswersPart, type CaltraSessionMessage } from "@caltra/client";
 import { useAssistantUiRuntime, useCaltraReasoningMessages, type CaltraPhotoUploadOptions, type CountedToolMessage } from "@caltra/assistant-ui";
 import { type UseCaltraRuntimeOptions, type UseCaltraRuntimeResult } from "../use_caltra_runtime.js";
 import { caltraThemes, type CaltraColorMode, type CaltraTheme, type CaltraThemeName } from "../themes/index.js";
@@ -119,7 +119,7 @@ function ChatSession(props: CaltraChatProps) {
     return () => { void session.stop(); };
   }, [session, props.runtime]);
   const snapshot = useSyncExternalStore(session.subscribe, session.getSnapshot, session.getSnapshot);
-  const runtime = useAssistantUiRuntime(session, { getContext: props.getContext, initializing: props.initializing, questionParts: true, photoUpload: props.photoUpload });
+  const runtime = useAssistantUiRuntime(session, { getContext: props.getContext, initializing: props.initializing, questionParts: true, compactionParts: true, photoUpload: props.photoUpload });
   const labels = useMemo(() => ({ ...defaultCaltraChatLabels, ...(props.locale === "it" ? italian : {}), ...props.labels }), [props.labels, props.locale]);
   const resolvedTheme = typeof theme === "string" ? caltraThemes[theme] : theme;
   const [container, setContainer] = useState<HTMLDivElement | null>(null);
@@ -160,6 +160,7 @@ function ChatSession(props: CaltraChatProps) {
     <ToolContext.Provider value={toolSettings}>
       <QuestionAnswersRenderer />
       <CountedToolsRenderer />
+      <CompactionRenderer />
     <ThreadPortalContainer.Provider value={container}><PopoverPortalContainer.Provider value={container}>
       <div ref={setContainer} className={`caltra-chat${dark ? " dark" : ""}${className ? ` ${className}` : ""}`} style={{ ...themeStyle(resolvedTheme), ...style }} data-theme={resolvedTheme.name} data-color-mode={colorMode} hidden={hidden} aria-label={labels.chat} lang={props.locale}>
         <Connection labels={labels} connection={snapshot.connection} error={snapshot.error} historyLoaded={snapshot.historyLoaded} retry={() => session.reconnect()} />
@@ -245,6 +246,19 @@ const CountedToolsRenderer = makeAssistantDataUI<{ messages: CountedToolMessage[
   render: function ToolCount({ data }) {
     const { session, labels } = useContext(ToolContext);
     return session ? <CountedTools messages={data.messages} revision={data.revision} session={session} labels={labels} /> : null;
+  },
+});
+
+type CompactionNoticeData = { status: NonNullable<CaltraSessionMessage["compaction_status"]> };
+
+const CompactionRenderer = makeAssistantDataUI<CompactionNoticeData>({
+  name: "caltra-compaction",
+  render: function Compaction({ data }: { data: CompactionNoticeData }) {
+    const { locale } = useContext(ToolContext);
+    const labels = locale === "it"
+      ? { in_progress: "Compattazione del contesto in corso…", completed: "Contesto della conversazione compattato.", failed: "Impossibile compattare il contesto della conversazione." }
+      : { in_progress: "Compacting conversation context…", completed: "Conversation context compacted.", failed: "Could not compact conversation context." };
+    return <p className="caltra-compaction-status" role="status">{labels[data.status]}</p>;
   },
 });
 

@@ -91,6 +91,36 @@ it("exercises auth, paginated history, tools, session creation, send, SSE and ca
 }, 20_000);
 
 
+it("reconciles a compaction notice from SSE and restores the settled status on reconnect", async () => {
+  server = await createServer({ configFile: false, optimizeDeps: { noDiscovery: true, include: [] }, plugins: [new LocalStub().toVitePlugin()], server: { host: "127.0.0.1", port: 0 }, appType: "custom" });
+  await server.listen();
+  const address = server.httpServer!.address() as import("node:net").AddressInfo;
+  const apiUrl = `http://127.0.0.1:${address.port}`;
+  const client = new CaltraClient({ apiUrl, authorizationCodeProvider: async () => "local-stub-code" });
+  const agent = await client.agents.get();
+  const { id: sessionId } = await client.agents.sessions(agent.id).create();
+  const runtime = client.createSessionRuntime({ sessionId });
+  const notice = () => runtime.getSnapshot().messages.filter(message => message.compaction_status);
+  try {
+    await runtime.start();
+    await runtime.send("/compact");
+    await vi.waitFor(() => expect(notice()).toEqual([expect.objectContaining({ compaction_status: "in_progress" })]));
+    const id = notice()[0]!.id;
+    await vi.waitFor(() => expect(notice()).toEqual([expect.objectContaining({ id, compaction_status: "completed" })]), { timeout: 6000 });
+    await runtime.send("/compact fail");
+    await vi.waitFor(() => expect(notice()[1]?.compaction_status).toBe("in_progress"));
+    await runtime.stop();
+    await vi.waitFor(async () => expect((await client.getSessionById(sessionId)).is_running).toBe(false), { timeout: 6000 });
+    await runtime.start();
+    expect(notice().map(message => message.compaction_status)).toEqual(["completed", "failed"]);
+    expect(notice()[0]!.id).toBe(id);
+    const legacy = await fetch(`${apiUrl}/client/v1/sessions/${sessionId}/messages`, {
+      headers: { authorization: "Bearer local-stub-token", accept: "application/vnd.caltra.message-parts+json" },
+    });
+    expect((await legacy.json()).data.map((message: { text: string }) => message.text)).toEqual(["/compact", "/compact fail"]);
+  } finally { await runtime.stop(); }
+}, 16_000);
+
 it("accepts both options through npm argument forwarding", () => {
   const directory = mkdtempSync(join(tmpdir(), "caltra-demo-cli-"));
   try {
