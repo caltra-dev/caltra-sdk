@@ -13,6 +13,7 @@ function fakeClient(overrides: Record<string, unknown> = {}) {
     takeControl: vi.fn().mockResolvedValue({ url: "https://view.example/rw", mode: "interactive", expiresAt: "2026-11-22T00:00:45Z" }),
     heartbeat: vi.fn().mockResolvedValue({ expiresAt: "2026-11-22T00:01:00Z" }),
     releaseControl: vi.fn().mockResolvedValue(undefined),
+    recordActivity: vi.fn().mockResolvedValue(undefined),
     ...overrides,
   };
   return { client: { browserProfiles } as never, browserProfiles };
@@ -199,4 +200,63 @@ it("releases the held lease against the previous profile when the id changes", a
   expect(iframe().getAttribute("src")).toBe("https://view.example/ro");
   await act(async () => { vi.advanceTimersByTime(60_000); });
   expect(browserProfiles.heartbeat).not.toHaveBeenCalled();
+});
+
+it("reports activity on open and while the person is engaged, and stops after a hidden tab or a long quiet focus", async () => {
+  const { client, browserProfiles } = fakeClient();
+  let visibility: DocumentVisibilityState = "visible";
+  vi.spyOn(document, "visibilityState", "get").mockImplementation(() => visibility);
+  vi.spyOn(document, "hasFocus").mockReturnValue(true);
+  render(<BrowserLiveView client={client} browserProfileId={id} />);
+  await settle();
+  // Opening the live view counts.
+  expect(browserProfiles.recordActivity).toHaveBeenCalledTimes(1);
+  expect(browserProfiles.recordActivity).toHaveBeenCalledWith(id);
+
+  // A recent signal keeps reporting every 30 seconds; it lapses a minute after the signal.
+  await act(async () => { vi.advanceTimersByTime(30_000); });
+  expect(browserProfiles.recordActivity).toHaveBeenCalledTimes(2);
+  await act(async () => { vi.advanceTimersByTime(60_000); });
+  expect(browserProfiles.recordActivity).toHaveBeenCalledTimes(2);
+
+  // Clicking into the browser moves focus to the iframe; steady focus counts for up to 10 minutes.
+  iframe().focus();
+  await act(async () => { window.dispatchEvent(new Event("blur")); vi.advanceTimersByTime(1); });
+  expect(browserProfiles.recordActivity).toHaveBeenCalledTimes(3);
+  await act(async () => { vi.advanceTimersByTime(5 * 60_000); });
+  const afterFiveMinutes = browserProfiles.recordActivity.mock.calls.length;
+  expect(afterFiveMinutes).toBeGreaterThan(10);
+  await act(async () => { vi.advanceTimersByTime(10 * 60_000); });
+  const afterQuiet = browserProfiles.recordActivity.mock.calls.length;
+  await act(async () => { vi.advanceTimersByTime(5 * 60_000); });
+  expect(browserProfiles.recordActivity.mock.calls.length).toBe(afterQuiet);
+
+  // A hidden tab reports nothing, even right after a signal.
+  visibility = "hidden";
+  await act(async () => { fireEvent.pointerEnter(iframe()); vi.advanceTimersByTime(60_000); });
+  expect(browserProfiles.recordActivity.mock.calls.length).toBe(afterQuiet);
+  // Coming back to the tab is a signal.
+  visibility = "visible";
+  await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
+  expect(browserProfiles.recordActivity.mock.calls.length).toBe(afterQuiet + 1);
+});
+
+it("does not report activity when no browser is running", async () => {
+  const { client, browserProfiles } = fakeClient({ liveView: vi.fn().mockRejectedValue(problem(409, "no_active_session")) });
+  render(<BrowserLiveView client={client} browserProfileId={id} />);
+  await settle();
+  await act(async () => { vi.advanceTimersByTime(120_000); });
+  expect(browserProfiles.recordActivity).not.toHaveBeenCalled();
+});
+
+it("still reports on a timer tick that fires slightly early", async () => {
+  const { client, browserProfiles } = fakeClient();
+  vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+  render(<BrowserLiveView client={client} browserProfileId={id} />);
+  await settle();
+  expect(browserProfiles.recordActivity).toHaveBeenCalledTimes(1);
+  // Move the clock back a moment so the 30-second tick lands just before a full interval.
+  vi.setSystemTime(Date.now() - 50);
+  await act(async () => { vi.advanceTimersByTime(30_000); });
+  expect(browserProfiles.recordActivity).toHaveBeenCalledTimes(2);
 });

@@ -1,4 +1,7 @@
+import type { AddressInfo } from "node:net";
 import { describe, expect, it, vi } from "vitest";
+import { createServer } from "vite";
+import { TestAppAuthorizationPlugin } from "../server/authorization_plugin.js";
 import { TestAppAuthorizationProxy } from "../server/authorization_proxy.js";
 import { TestAppServerConfig } from "../server/config.js";
 
@@ -84,4 +87,75 @@ it("does not reflect upstream error bodies into the browser", async () => {
   const proxy = new TestAppAuthorizationProxy(new TestAppServerConfig({ CALTRA_API_KEY: "secret", CALTRA_WORKSPACE_ID: "20000000-0000-4000-8000-000000000001" }),
     async () => new Response("sensitive upstream diagnostics", { status: 403 }));
   await expect(proxy.create("https://demo.example")).rejects.toThrow("HTTP 403.");
+});
+
+describe("Browser tools switch", () => {
+  const workspaceId = "20000000-0000-4000-8000-000000000001";
+  const agentResponse = () => Response.json({ id: "30000000-0000-4000-8000-000000000003", name: "SDK demo assistant" });
+
+  it.each(["/", "/sdk-demo/"])("serves the controls under the demo base %s", async (base) => {
+    const proxy = new TestAppAuthorizationProxy(new TestAppServerConfig({
+      CALTRA_API_KEY: "csk_test", CALTRA_WORKSPACE_ID: workspaceId,
+    }), async () => agentResponse());
+    const server = await createServer({
+      appType: "custom",
+      base,
+      configFile: false,
+      optimizeDeps: { noDiscovery: true },
+      plugins: [new TestAppAuthorizationPlugin(proxy).toVitePlugin()],
+      server: { host: "127.0.0.1", port: 0 },
+    });
+    try {
+      await server.listen();
+      const origin = `http://127.0.0.1:${(server.httpServer?.address() as AddressInfo).port}`;
+      const endpoint = new URL(`${base}api/agent-capabilities`, origin);
+      const response = await fetch(endpoint, {
+        method: "PUT",
+        headers: { origin, "content-type": "application/json" },
+        body: JSON.stringify({ browser: true }),
+      });
+      expect(response.status).toBe(200);
+      expect(await (await fetch(endpoint)).json()).toEqual({ browser: true });
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("re-syncs the demo capability list with browser added or removed", async () => {
+    const bodies: unknown[] = [];
+    const fetchImplementation = vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
+      bodies.push(JSON.parse(String(init?.body)));
+      return agentResponse();
+    });
+    const proxy = new TestAppAuthorizationProxy(new TestAppServerConfig({
+      CALTRA_API_KEY: "csk_test", CALTRA_API_URL: "http://api.caltra", CALTRA_WORKSPACE_ID: workspaceId,
+      CALTRA_TENANT_USER_EXTERNAL_ID: "sdk-user", CALTRA_DEMO_CAPABILITIES: "web_search, attachments",
+    }), fetchImplementation as typeof fetch);
+    expect(proxy.browserToolsState()).toBeNull();
+
+    await proxy.setBrowserTools(true);
+    expect(proxy.browserToolsState()).toBe(true);
+    await proxy.setBrowserTools(false);
+    expect(proxy.browserToolsState()).toBe(false);
+
+    expect(fetchImplementation.mock.calls.map(([url]) => String(url))).toEqual([
+      `http://api.caltra/server/v1/workspaces/${workspaceId}/agents/get`,
+      `http://api.caltra/server/v1/workspaces/${workspaceId}/agents/get`,
+    ]);
+    expect(bodies).toEqual([
+      expect.objectContaining({ capabilities: ["web_search", "attachments", "browser"], owner: { tenant_user_external_id: "sdk-user" } }),
+      expect.objectContaining({ capabilities: ["web_search", "attachments"] }),
+    ]);
+  });
+
+  it("keeps the previous state when the sync fails", async () => {
+    const proxy = new TestAppAuthorizationProxy(new TestAppServerConfig({ CALTRA_API_KEY: "csk_test", CALTRA_WORKSPACE_ID: workspaceId }),
+      async () => Response.json({ type: "about:blank", title: "Forbidden", status: 403, code: "forbidden", detail: "no" }, { status: 403 }));
+    await expect(proxy.setBrowserTools(true)).rejects.toThrow();
+    expect(proxy.browserToolsState()).toBeNull();
+  });
+
+  it("rejects unknown demo capabilities", () => {
+    expect(() => new TestAppServerConfig({ CALTRA_API_KEY: "csk_test", CALTRA_DEMO_CAPABILITIES: "web_search,teleport" })).toThrow();
+  });
 });

@@ -5,7 +5,8 @@ test("shows the packaged compaction indicator and leaves a divider above the rep
   await page.setViewportSize({ width: 390, height: 844 });
   await page.emulateMedia({ reducedMotion: "reduce", colorScheme: "light" });
   await page.goto("/?session=70000000-0000-4000-8000-000000000001");
-  await page.getByRole("button", { name: "Create session", exact: true }).click();
+  await page.getByRole("button", { name: "Chats", exact: true }).click();
+  await page.getByRole("button", { name: "New chat", exact: true }).click();
   await page.getByRole("textbox", { name: "Message input", exact: true }).fill("/compact");
   await page.getByRole("button", { name: "Send message", exact: true }).click();
 

@@ -26,6 +26,12 @@ Stub browser requests are isolated under `/demo/stub`; real browser requests use
 
 `npm run dev -w @caltra/test-app` remains available for direct Vite development, with the same environment selection.
 
+## Chats and browser
+
+Open **Chats** in the header to switch saved conversations or start a new one. In **Real Caltra API** mode, the monitor button opens the full-screen browser. Choose a browser profile in its header, or open **Browser settings** to refresh the list, create a profile, or manage the assistant's browser tools. The list refreshes every 10 seconds while the browser is open. Use **Take over** and **Hand back** in the live view to switch control. Closing the browser returns any manual control to the assistant.
+
+**Assistant can use browser tools** turns the hosted assistant's `browser` capability on or off from the next message. The server API replaces an agent's whole capability list, so the switch re-syncs the assistant to `CALTRA_DEMO_CAPABILITIES` (default `web_search,attachments`) plus `browser` when on. Until the switch is used, the demo leaves the assistant's capabilities untouched and shows the state as not set. The assistant browses as the demo user, so it can open any profile that user owns or operates. Real browsers need an API whose Anchor key is real; Sprite previews get one from `.env.anchor-development.gitvaulty`.
+
 ## Packaged chat preview
 
 The demo imports `CaltraChat` from `@caltra/react/ui`, which loads its CSS automatically. Default styling uses the

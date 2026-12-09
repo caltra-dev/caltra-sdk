@@ -1,6 +1,7 @@
 import {
   createContext,
   type ReactNode,
+  type RefObject,
   useCallback,
   useContext,
   useEffect,
@@ -34,7 +35,7 @@ interface ToastPlacement {
 
 const SuccessToastContext = createContext<SuccessToastValue | undefined>(undefined);
 
-export function SuccessToastProvider({ children }: { children: ReactNode }) {
+export function SuccessToastProvider({ children, anchorRef }: { children: ReactNode; anchorRef?: RefObject<HTMLElement | null> }) {
   const [toast, setToast] = useState<ActiveToast>();
   const sequence = useRef(0);
   const rememberedOperations = useRef(new Set<string>());
@@ -55,7 +56,7 @@ export function SuccessToastProvider({ children }: { children: ReactNode }) {
   return (
     <SuccessToastContext.Provider value={{ success }}>
       {children}
-      <SuccessToastHost onDismiss={dismiss} toast={toast} />
+      <SuccessToastHost onDismiss={dismiss} toast={toast} anchorRef={anchorRef} />
     </SuccessToastContext.Provider>
   );
 }
@@ -69,9 +70,11 @@ export function useSuccessToast(): SuccessToastValue {
 function SuccessToastHost({
   onDismiss,
   toast,
+  anchorRef,
 }: {
   onDismiss: () => void;
   toast?: ActiveToast;
+  anchorRef?: RefObject<HTMLElement | null>;
 }) {
   const toastRef = useRef<HTMLDivElement>(null);
   const timeout = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -110,7 +113,7 @@ function SuccessToastHost({
 
   useLayoutEffect(() => {
     if (!toast) return;
-    const anchor = document.querySelector<HTMLElement>("[data-success-toast-anchor]");
+    const anchor = anchorRef ? anchorRef.current : document.querySelector<HTMLElement>("[data-success-toast-anchor]");
     const visualToast = toastRef.current;
     if (!anchor || !visualToast) return;
 
@@ -156,7 +159,7 @@ function SuccessToastHost({
       observer.disconnect();
       window.removeEventListener("resize", measure);
     };
-  }, [toast]);
+  }, [anchorRef, toast]);
 
   return (
     <div

@@ -84,6 +84,14 @@ describe("browser profiles client", () => {
     expect(calls[3]!.keepalive).toBe(true);
   });
 
+  it("reports browser activity with an empty POST", async () => {
+    const { client, calls } = clientWith(() => new Response(null, { status: 204 }));
+    await client.browserProfiles.recordActivity(profileId);
+    expect(calls.map((call) => [call.method, call.url])).toEqual([
+      ["POST", `https://caltra.example/client/v1/browser-profiles/${profileId}/activity`],
+    ]);
+  });
+
   it.each([
     [404, "resource_not_found"], [400, "invalid_request"], [503, "browser_unavailable"], [502, "browser_provider_error"],
     [409, "no_active_session"], [409, "controlled_by_other_user"], [409, "not_controller"],

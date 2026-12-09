@@ -9,10 +9,8 @@ test("creates a session and renders a streamed assistant response", async ({ pag
   test.skip(!configured, "Set the Caltra test-app server variables to run the real local smoke test.");
 
   await page.goto("/");
-  const agent = page.getByLabel("Open a channel");
-  await expect(agent).toBeVisible();
-  await expect(agent).not.toHaveValue("Loading agent…");
-  await page.getByRole("button", { name: "Create session" }).click();
+  await page.getByRole("button", { name: "Chats", exact: true }).click();
+  await page.getByRole("button", { name: "New chat", exact: true }).click();
   await expect(page.locator("[data-caltra-state=empty]")).toBeVisible();
 
   const prompt = `Reply with the exact phrase SDK connected ${Date.now()}`;

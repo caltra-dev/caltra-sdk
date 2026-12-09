@@ -4,13 +4,16 @@ import { z } from "zod";
 import { CaltraServerError } from "./error.js";
 import { CaltraAgentModelPolicyClient, type CaltraAgentModelPolicy, type CaltraAgentModelPolicyTarget, type CaltraAgentModelPolicyUpdate } from "./agent_model_policy.js";
 
+/** Hosted agent capabilities a server can synchronize. `browser` gives the agent browser tools. */
+export type CaltraAgentCapability = "attachments" | "browser" | "session_questions" | "web_search" | "background_execution" | "display_artifacts" | "interactive_approval" | "receive_external_events";
+
 export interface CaltraAgentLookup {
   workspaceId: string;
   owner: { tenantUserExternalId: string };
   syncName?: string;
   instructions?: string;
   /** Synchronizes capabilities when provided; omit to preserve UI settings, or pass [] to disable all. */
-  capabilities?: Array<"session_questions" | "web_search" | "background_execution" | "display_artifacts" | "interactive_approval" | "receive_external_events">;
+  capabilities?: CaltraAgentCapability[];
   /** Patch saved loading/enablement; omission preserves settings and null is not accepted. */
   capabilityLoading?: CaltraCapabilitySettingsChange[];
   externalId?: string;
