@@ -286,7 +286,34 @@ it.each(["Enter", "click"])("sends from repaired completed history using %s", as
   await waitFor(() => expect(f.client.sendMessage).toHaveBeenCalledWith("repaired", { text: "Next question" }));
 });
 
-it("swaps native Send for Stop and preserves running UI on failure until a successful retry", async () => {
+it.each(["Enter", "click"])("swaps Stop for Send while drafting and steers a running turn using %s", async (method) => {
+  const f = fixture();
+  f.client.getSessionById.mockResolvedValue({ id: "running", is_running: true } as never);
+  f.client.listSessionMessages.mockResolvedValue({ data: [], next_cursor: null });
+  const sendMessage = vi.fn(async () => ({ message_id: "steering" }));
+  const cancelSession = vi.fn(async () => ({ turn_id: "turn" }));
+  render(<CaltraChat client={{ ...f.client, sendMessage, cancelSession } as never} sessionId="running" />);
+
+  await screen.findByRole("button", { name: "Stop generating" });
+  expect(screen.queryByRole("button", { name: "Steer current turn" })).toBeNull();
+  const input = screen.getByRole("textbox");
+  fireEvent.change(input, { target: { value: "Focus on the first item" } });
+  fireEvent.keyDown(input, { key: "Enter", shiftKey: true });
+  expect(sendMessage).not.toHaveBeenCalled();
+  const steer = screen.getByRole<HTMLButtonElement>("button", { name: "Steer current turn" });
+  expect(steer.disabled).toBe(false);
+  expect(screen.queryByRole("button", { name: "Stop generating" })).toBeNull();
+  if (method === "Enter") fireEvent.keyDown(input, { key: "Enter" });
+  else fireEvent.click(steer);
+  await waitFor(() => expect(sendMessage).toHaveBeenCalledExactlyOnceWith("running", {
+    text: "Focus on the first item", shouldSteer: true,
+  }));
+  await screen.findByRole("button", { name: "Stop generating" });
+  expect(screen.queryByRole("button", { name: "Steer current turn" })).toBeNull();
+  expect(cancelSession).not.toHaveBeenCalled();
+});
+
+it("preserves Stop on cancellation failure until a successful retry", async () => {
   const message = { id: "partial", role: "assistant", text: "Partial answer", status: "streaming", created_at: new Date().toISOString() };
   const f = fixture();
   f.client.listSessionMessages.mockResolvedValue({ data: [message] });

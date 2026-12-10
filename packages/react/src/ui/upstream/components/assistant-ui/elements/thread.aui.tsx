@@ -43,6 +43,7 @@ import {
   type ImageMessagePartComponent,
   type TextMessagePartComponent,
   type ToolCallMessagePartComponent,
+  useAui,
   useAuiState,
 } from "@assistant-ui/react";
 import {
@@ -70,6 +71,7 @@ import {
   type ComponentProps,
   type CSSProperties,
   type FC,
+  type KeyboardEvent,
   type PropsWithChildren,
 } from "react";
 
@@ -521,13 +523,40 @@ const ThreadSuggestionItem: FC = () => {
   );
 };
 
-export const Composer: FC<{ autoFocus?: boolean; inputProps?: ThreadProps["composerInputProps"]; submitMode?: ThreadProps["submitMode"] }> = ({ autoFocus = true, inputProps, submitMode }) => {
+export const Composer: FC<{
+  autoFocus?: boolean;
+  inputProps?: ThreadProps["composerInputProps"];
+  submitMode?: ThreadProps["submitMode"];
+  allowSteering?: boolean;
+}> = ({ autoFocus = true, inputProps, submitMode, allowSteering = false }) => {
   const options = useContext(ThreadOptionsContext);
   const input = inputProps ?? options.composerInputProps;
   const mode = submitMode ?? options.submitMode ?? "enter";
   const t = useThreadText();
+  const aui = useAui();
+  const sendSteering = () => {
+    const thread = aui.thread.getState();
+    if (thread.isRunning && thread.voice === undefined && !thread.isDisabled && aui.composer.getState().canSend) {
+      aui.composer.send({ steer: true, startRun: false });
+    }
+  };
+
+  // Native Input handles idle sends. During a run, use the same composer to
+  // capture its draft and attachments for the server's steering queue.
+  const steerWithKeyboard = (event: KeyboardEvent<HTMLFormElement>) => {
+    if (event.defaultPrevented || !(event.target instanceof HTMLTextAreaElement) || event.target.disabled ||
+        event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
+    const thread = aui.thread.getState();
+    if (!thread.isRunning || thread.voice !== undefined || mode === "none" ||
+        (mode === "ctrlEnter" && !event.ctrlKey && !event.metaKey)) return;
+    if (mode === "enter" && input?.unstable_insertNewlineOnTouchEnter &&
+        event.target.ownerDocument.defaultView?.matchMedia?.("(pointer: coarse) and (not (any-pointer: fine))").matches) return;
+    event.preventDefault();
+    sendSteering();
+  };
+
   return (
-    <ComposerPrimitive.Root className="aui-composer-root relative flex w-full flex-col">
+    <ComposerPrimitive.Root className="aui-composer-root relative flex w-full flex-col" onKeyDown={allowSteering ? steerWithKeyboard : undefined}>
       <ComposerPrimitive.AttachmentDropzone asChild>
         <div
           data-slot="aui_composer-shell"
@@ -544,14 +573,14 @@ export const Composer: FC<{ autoFocus?: boolean; inputProps?: ThreadProps["compo
             enterKeyHint="send"
             aria-label={input?.["aria-label"] ?? t("Message input")}
           />
-          <ComposerAction />
+          <ComposerAction onSteer={allowSteering ? sendSteering : undefined} />
         </div>
       </ComposerPrimitive.AttachmentDropzone>
     </ComposerPrimitive.Root>
   );
 };
 
-const ComposerAction: FC = () => {
+const ComposerAction: FC<{ onSteer?: () => void }> = ({ onSteer }) => {
   const { ComposerControls } = useContext(ThreadComponentsContext);
   const t = useThreadText();
   // The stop control only cancels the send while no run it could stop is going.
@@ -560,6 +589,8 @@ const ComposerAction: FC = () => {
       s.composer.submission !== undefined &&
       !(s.thread.isRunning && s.thread.capabilities.cancel),
   );
+  const showSteering = useAuiState((s) => !!onSteer && s.thread.isRunning && s.thread.voice === undefined && !s.composer.isEmpty);
+  const canSteer = useAuiState((s) => s.composer.canSend && !s.thread.isDisabled);
 
   return (
     <div className="aui-composer-action-wrapper relative flex items-center justify-between">
@@ -604,7 +635,7 @@ const ComposerAction: FC = () => {
         </AuiIf>
         <AuiIf
           condition={(s) =>
-            (!s.composer.canCancel ||
+            !showSteering && (!s.composer.canCancel ||
               (s.thread.voice !== undefined &&
                 s.composer.submission === undefined)) &&
             !shouldShowComposerResume(s)
@@ -624,6 +655,21 @@ const ComposerAction: FC = () => {
             </TooltipIconButton>
           </ComposerPrimitive.Send>
         </AuiIf>
+        {showSteering && (
+          <TooltipIconButton
+            tooltip={t("Steer current turn")}
+            side="bottom"
+            type="button"
+            variant="default"
+            size="icon"
+            className="aui-composer-send size-7 rounded-full"
+            aria-label={t("Steer current turn")}
+            disabled={!canSteer}
+            onClick={onSteer}
+          >
+            <ArrowUpIcon className="aui-composer-send-icon size-4" />
+          </TooltipIconButton>
+        )}
         <AuiIf condition={shouldShowComposerResume}>
           <ComposerPrimitive.Resume asChild>
             <TooltipIconButton
@@ -641,7 +687,7 @@ const ComposerAction: FC = () => {
         </AuiIf>
         <AuiIf
           condition={(s) =>
-            s.composer.canCancel &&
+            !showSteering && s.composer.canCancel &&
             (s.thread.voice === undefined ||
               s.composer.submission !== undefined)
           }

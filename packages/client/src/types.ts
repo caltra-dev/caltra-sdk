@@ -9,6 +9,8 @@ export interface CaltraMessageInput {
   context?: CaltraMessageContext;
   modelSelection?: CaltraModelSelection;
   attachmentIds?: string[];
+  /** Requests a steering input. Can only be enabled without an explicit model selection. */
+  shouldSteer?: boolean;
 }
 
 /** Display metadata only; original bytes stay in private attachment storage. */
@@ -155,7 +157,8 @@ export type CaltraSessionEvent =
 
 export interface CaltraMessageSubmission {
   message_id: string;
-  turn_id: string;
+  /** Present in acknowledgements from older Caltra servers. */
+  turn_id?: string;
 }
 
 export interface CaltraApiProblem {

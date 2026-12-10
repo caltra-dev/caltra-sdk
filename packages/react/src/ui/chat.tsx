@@ -199,7 +199,7 @@ function ComposerSlot({ autoFocus }: { autoFocus?: boolean }) {
   return <>
     <CaltraCallPanel />
     {session && <SessionQuestionPanel key={session.sessionId} session={session} locale={locale} Question={Question} />}
-    {CustomComposer ? <CustomComposer {...props} /> : <Composer autoFocus={autoFocus} />}
+    {CustomComposer ? <CustomComposer {...props} /> : <Composer autoFocus={autoFocus} allowSteering />}
   </>;
 }
 function AssistantSlot() {

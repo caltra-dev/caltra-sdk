@@ -71,6 +71,32 @@ describe("CaltraSessionRuntime", () => {
     } finally { await runtime.stop(); }
   });
 
+  it("steers without applying the saved model selection and reconciles a message-only acknowledgement", async () => {
+    const sent = vi.fn(async () => ({ message_id: userMessageId }));
+    const runtime = new CaltraSessionRuntime({
+      openSessionEvents: async () => new StubEventConnection([]),
+      getSessionById: async () => ({ id: sessionId, is_running: false }),
+      listSessionMessages: async () => ({ data: [], next_cursor: null }),
+      sendMessage: sent,
+    } as never, sessionId);
+    const selection = { platformModelId: sessionId, reasoningLevel: "high" };
+    runtime.setModelSelection(selection);
+    const observedRunState: Array<boolean | undefined> = [];
+    const unsubscribe = runtime.subscribe(() => observedRunState.push(runtime.getSnapshot().session?.is_running));
+    try {
+      await expect(runtime.send("Use the latest estimate", { shouldSteer: true, modelSelection: selection }))
+        .rejects.toThrow("model selection");
+      expect(sent).not.toHaveBeenCalled();
+      await runtime.send("Use the latest estimate", { shouldSteer: true });
+      expect(sent).toHaveBeenCalledExactlyOnceWith(sessionId, { text: "Use the latest estimate", shouldSteer: true });
+      expect(runtime.getSnapshot().messages).toEqual([
+        expect.objectContaining({ id: userMessageId, text: "Use the latest estimate" }),
+      ]);
+      expect(runtime.getSnapshot().modelSelection).toEqual(selection);
+      expect(observedRunState).not.toContain(true);
+    } finally { unsubscribe(); await runtime.stop(); }
+  });
+
   for (const overlap of [true, false]) it(`preserves an in-flight earlier cursor only when refreshed history overlaps (${overlap})`, async () => {
     const message = (id: string): CaltraSessionMessage => ({ id, role: "assistant", status: "completed", text: id, created_at: "2026-10-21T00:00:00Z" });
     let finish!: (page: { data: CaltraSessionMessage[]; next_cursor: string }) => void;

@@ -23,6 +23,7 @@ const italianThreadLabels = {
   "Stop voice input": "Interrompi input vocale",
   "Stop dictation": "Interrompi dettatura",
   "Send message": italian.send,
+  "Steer current turn": "Invia indicazioni per la risposta in corso",
   "Resume generating": "Riprendi generazione",
   "Cancel sending": "Annulla invio",
   "Stop generating": "Interrompi generazione",
