@@ -21,14 +21,14 @@ const REPORT_SLACK_MS = 2_000;
  * steady focus or hover for a bounded time after them, count as activity while the tab is visible.
  */
 export function useBrowserActivity(client: CaltraClient, browserProfileId: string,
-  iframe: RefObject<HTMLIFrameElement | null>, enabled: boolean) {
+  viewer: RefObject<HTMLDivElement | null>, enabled: boolean) {
   useEffect(() => {
     if (!enabled) return;
     let lastSignal = Date.now();
     let lastSent = 0;
     let pointerInside = false;
     const visible = () => document.visibilityState === "visible";
-    const focused = () => document.hasFocus() && iframe.current !== null && document.activeElement === iframe.current;
+    const focused = () => document.hasFocus() && viewer.current?.contains(document.activeElement);
     const engaged = (now: number) => visible() && (now - lastSignal < BROWSER_ACTIVITY_SIGNAL_MS
       || ((focused() || pointerInside) && now - lastSignal < BROWSER_ACTIVITY_STEADY_MS));
     const report = (now = Date.now()) => {
@@ -43,7 +43,7 @@ export function useBrowserActivity(client: CaltraClient, browserProfileId: strin
     const onVisibility = () => { if (visible()) signal(); };
     const onEnter = () => { pointerInside = true; signal(); };
     const onLeave = () => { pointerInside = false; };
-    const element = iframe.current;
+    const element = viewer.current;
     window.addEventListener("blur", onBlur);
     window.addEventListener("focus", signal);
     document.addEventListener("visibilitychange", onVisibility);
@@ -64,5 +64,5 @@ export function useBrowserActivity(client: CaltraClient, browserProfileId: strin
       element?.removeEventListener("pointerenter", onEnter);
       element?.removeEventListener("pointerleave", onLeave);
     };
-  }, [client, browserProfileId, iframe, enabled]);
+  }, [client, browserProfileId, viewer, enabled]);
 }

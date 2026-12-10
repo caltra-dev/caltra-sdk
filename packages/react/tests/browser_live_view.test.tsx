@@ -25,25 +25,72 @@ const settle = () => act(async () => { await Promise.resolve(); });
 beforeEach(() => { vi.useFakeTimers(); });
 afterEach(() => { cleanup(); vi.useRealTimers(); });
 
-it("shows the read-only iframe with a sandbox, and swaps to the interactive URL and back", async () => {
-  const { client, browserProfiles } = fakeClient();
+it("keeps the current view and the busy button until takeover loads, then reveals the same read-only view on handback", async () => {
+  let grant!: (value: unknown) => void;
+  let release!: () => void;
+  const { client, browserProfiles } = fakeClient({
+    takeControl: vi.fn(() => new Promise((resolve) => { grant = resolve; })),
+    releaseControl: vi.fn(() => new Promise<void>((resolve) => { release = resolve; })),
+  });
   render(<BrowserLiveView client={client} browserProfileId={id} />);
   await settle();
   expect(browserProfiles.liveView).toHaveBeenCalledWith(id);
-  expect(iframe().getAttribute("src")).toBe("https://view.example/ro");
-  expect(iframe().getAttribute("sandbox")).toBe("allow-same-origin allow-scripts");
+  const readOnly = iframe();
+  expect(readOnly.getAttribute("src")).toBe("https://view.example/ro");
+  expect(readOnly.getAttribute("sandbox")).toBe("allow-same-origin allow-scripts");
 
+  const takeOver = screen.getByRole<HTMLButtonElement>("button", { name: "Take over" });
+  fireEvent.click(takeOver);
+  expect(takeOver.disabled).toBe(true);
+  expect(takeOver.getAttribute("aria-busy")).toBe("true");
+  expect(takeOver.querySelector(".animate-spin")).not.toBeNull();
+  await act(async () => grant({ url: "https://view.example/rw" }));
+  const interactive = document.querySelectorAll("iframe")[1]!;
+  expect(iframe()).toBe(readOnly);
+  expect(interactive.getAttribute("src")).toBe("https://view.example/rw");
+  expect(interactive.hasAttribute("inert")).toBe(true);
+  expect(readOnly.hasAttribute("inert")).toBe(false);
+  expect(takeOver.getAttribute("aria-busy")).toBe("true");
+
+  fireEvent.load(interactive);
+  const handBack = screen.getByRole<HTMLButtonElement>("button", { name: "Hand back" });
+  expect(interactive.hasAttribute("inert")).toBe(false);
+  expect(readOnly.hasAttribute("inert")).toBe(true);
+  fireEvent.click(handBack);
+  expect(handBack.disabled).toBe(true);
+  expect(handBack.getAttribute("aria-busy")).toBe("true");
+  expect(handBack.querySelector(".animate-spin")).not.toBeNull();
+  expect(interactive.isConnected).toBe(false);
+  expect(readOnly.hasAttribute("inert")).toBe(false);
+  expect(browserProfiles.releaseControl).toHaveBeenCalledWith(id);
+  await act(async () => release());
+  expect(browserProfiles.liveView).toHaveBeenCalledTimes(2);
+  expect(iframe()).toBe(readOnly);
+  expect(takeOver.disabled).toBe(false);
+});
+
+it("keeps Hand back busy until a replacement read-only session's iframe loads", async () => {
+  const liveView = vi.fn()
+    .mockResolvedValueOnce({ url: "https://view.example/ro", sessionId: "s" })
+    .mockResolvedValueOnce({ url: "https://view.example/new", sessionId: "new" });
+  const { client } = fakeClient({ liveView });
+  render(<BrowserLiveView client={client} browserProfileId={id} />);
+  await settle();
+  const original = iframe();
   fireEvent.click(screen.getByRole("button", { name: "Take over" }));
   await settle();
-  expect(iframe().getAttribute("src")).toBe("https://view.example/rw");
-
+  fireEvent.load(document.querySelectorAll("iframe")[1]!);
   fireEvent.click(screen.getByRole("button", { name: "Hand back" }));
   await settle();
-  // Hand back releases first, then reloads the read-only URL so the interactive connection is torn down.
-  expect(browserProfiles.releaseControl).toHaveBeenCalledWith(id);
-  expect(browserProfiles.liveView).toHaveBeenCalledTimes(2);
-  expect(iframe().getAttribute("src")).toBe("https://view.example/ro");
-  expect(browserProfiles.releaseControl.mock.invocationCallOrder[0]).toBeLessThan(browserProfiles.liveView.mock.invocationCallOrder[1]!);
+  const replacement = document.querySelectorAll("iframe")[1]!;
+  expect(iframe()).toBe(original);
+  expect(replacement.getAttribute("src")).toBe("https://view.example/new");
+  expect(replacement.hasAttribute("inert")).toBe(true);
+  expect(screen.getByRole("button", { name: "Hand back" }).getAttribute("aria-busy")).toBe("true");
+  fireEvent.load(replacement);
+  expect(iframe()).toBe(replacement);
+  expect(replacement.hasAttribute("inert")).toBe(false);
+  expect(screen.getByRole("button", { name: "Take over" }).hasAttribute("aria-busy")).toBe(false);
 });
 
 it("offers a refresh in the empty state when no browser session is active", async () => {
@@ -233,7 +280,7 @@ it("reports activity on open and while the person is engaged, and stops after a 
 
   // A hidden tab reports nothing, even right after a signal.
   visibility = "hidden";
-  await act(async () => { fireEvent.pointerEnter(iframe()); vi.advanceTimersByTime(60_000); });
+  await act(async () => { fireEvent.pointerEnter(iframe().parentElement!); vi.advanceTimersByTime(60_000); });
   expect(browserProfiles.recordActivity.mock.calls.length).toBe(afterQuiet);
   // Coming back to the tab is a signal.
   visibility = "visible";
