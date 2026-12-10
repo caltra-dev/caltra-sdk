@@ -1,12 +1,13 @@
 "use client";
 
 import {
+  MessageNotSentError,
   type AppendMessage,
   type AssistantRuntime,
   type ThreadMessage,
   useExternalStoreRuntime,
 } from "@assistant-ui/react";
-import type { CaltraMessageContext, CaltraSessionRuntime } from "@caltra/client";
+import { CaltraApiError, type CaltraMessageContext, type CaltraSessionRuntime } from "@caltra/client";
 import { useCallback, useMemo, useRef, useSyncExternalStore } from "react";
 import { modelSelectionFromContext } from "./model_context.js";
 import { MessageProjection } from "./message_projection.js";
@@ -40,8 +41,17 @@ export function useAssistantUiRuntime(store: CaltraSessionRuntime, { getContext,
     const attachments = message.attachments?.map(attachment => ({ id: attachment.id, name: attachment.name,
       media_type: attachment.contentType ?? "application/octet-stream", size_bytes: attachment.file?.size ?? 0 }));
     if (text === "" && !attachments?.length) throw new Error("A message or attachment is required.");
-    const modelSelection = modelSelectionFromContext(runtimeRef.current?.thread.getModelContext());
-    await store.send(text, { context: getContext?.(), modelSelection, attachments });
+    const shouldSteer = message.steer === true;
+    const modelSelection = shouldSteer ? undefined : modelSelectionFromContext(runtimeRef.current?.thread.getModelContext());
+    try {
+      await store.send(text, { context: getContext?.(), modelSelection, attachments, shouldSteer });
+    } catch (error) {
+      // Restore the draft only when the server definitively rejected the steering request.
+      if (shouldSteer && error instanceof CaltraApiError && error.status >= 400 && error.status < 500 && error.status !== 408) {
+        throw new MessageNotSentError(error.message);
+      }
+      throw error;
+    }
   }, [store, getContext]);
 
   const projection = useMemo(() => new MessageProjection(store.getMessageKey, { questionParts, compactionParts }), [store, questionParts, compactionParts]);
