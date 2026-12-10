@@ -25,6 +25,7 @@ import type {
 
 const messagePartsAccept = "application/json, application/vnd.caltra.message-parts+json";
 const transcriptAccept = `${messagePartsAccept}, application/vnd.caltra.compaction-status+json`;
+const queuedMessageAccept = "application/vnd.caltra.queued-message+json";
 const PageSchema = <T extends z.ZodType>(item: T) => z.object({
   data: z.array(item),
   next_cursor: z.string().nullable(),
@@ -65,7 +66,7 @@ const MessageSchema = z.object({
 
 const SubmissionSchema = z.object({
   message_id: z.string().uuid(),
-  turn_id: z.string().uuid(),
+  turn_id: z.string().uuid().optional(),
 }).strict();
 
 /** Calls the versioned Caltra Client API without coupling applications to a React runtime. */
@@ -291,15 +292,24 @@ export class CaltraClient {
   }
 
   async sendMessage(sessionId: string, input: CaltraMessageInput): Promise<CaltraMessageSubmission> {
-    return await this.request(
-      `/sessions/${encodeURIComponent(sessionId)}/messages`,
-      SubmissionSchema,
-      {
-        body: JSON.stringify({ text: input.text, request_id: input.requestId, context: input.context, attachment_ids: input.attachmentIds, ...(input.modelSelection ? { model_selection: { platform_model_id: input.modelSelection.platformModelId, reasoning_level: input.modelSelection.reasoningLevel } } : {}) }),
-        headers: { "content-type": "application/json" },
-        method: "POST",
-      },
-    );
+    const { modelSelection, shouldSteer } = input;
+    if (shouldSteer === true && modelSelection) throw new Error("A steering message cannot specify a model selection.");
+    return this.request(`/sessions/${encodeURIComponent(sessionId)}/messages`, SubmissionSchema, {
+      body: JSON.stringify({
+        text: input.text,
+        request_id: input.requestId,
+        context: input.context,
+        attachment_ids: input.attachmentIds,
+        ...(modelSelection ? { model_selection: {
+          platform_model_id: modelSelection.platformModelId,
+          reasoning_level: modelSelection.reasoningLevel,
+        } } : {}),
+        // Older servers validate the request body strictly.
+        ...(shouldSteer === true ? { should_steer: true } : {}),
+      }),
+      headers: { accept: queuedMessageAccept, "content-type": "application/json" },
+      method: "POST",
+    });
   }
 
   async invalidateToken(): Promise<void> {

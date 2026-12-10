@@ -188,17 +188,42 @@ describe("CaltraClient", () => {
 it("preserves a message request ID across retries", async () => {
   const bodies: unknown[] = [];
   const requestId = "60000000-0000-4000-8000-000000000001";
+  const acknowledgement = { message_id: requestId, turn_id: "70000000-0000-4000-8000-000000000001" };
   const client = new CaltraClient({ apiUrl: "https://caltra.example", authorizationCodeProvider: async () => "code", fetch: async (input, init) => {
     if (String(input).endsWith("/auth/authenticate")) return Response.json({ client_token: "token", expires_at: new Date(Date.now()+600000).toISOString(), refresh_after: new Date(Date.now()+500000).toISOString() });
+    expect(new Headers(init?.headers).get("accept")).toBe("application/vnd.caltra.queued-message+json");
     bodies.push(JSON.parse(String(init?.body)));
-    return Response.json({ message_id: requestId, turn_id: "70000000-0000-4000-8000-000000000001" });
+    return Response.json(acknowledgement, { status: 202 });
   } });
-  await client.sendMessage(sessionId, { text: "New flooring", requestId });
-  await client.sendMessage(sessionId, { text: "New flooring", requestId });
+  await expect(client.sendMessage(sessionId, { text: "New flooring", requestId })).resolves.toEqual(acknowledgement);
+  await expect(client.sendMessage(sessionId, { text: "New flooring", requestId, shouldSteer: false })).resolves.toEqual(acknowledgement);
   expect(bodies).toEqual([{ text: "New flooring", request_id: requestId }, { text: "New flooring", request_id: requestId }]);
   const context = { page: { resource: { type: "job", id: "job-1" } } };
   await client.sendMessage(sessionId, { text: "Explain this", context });
   expect(bodies.at(-1)).toEqual({ text: "Explain this", context });
+});
+
+it("sends a steering request and accepts a queued acknowledgement without a turn ID", async () => {
+  const messageId = "70000000-0000-4000-8000-000000000001";
+  const fetchImplementation = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    if (String(input).endsWith("/auth/authenticate")) return Response.json({
+      client_token: "token", expires_at: new Date(Date.now() + 600_000).toISOString(),
+      refresh_after: new Date(Date.now() + 500_000).toISOString(),
+    });
+    expect(new Headers(init?.headers).get("accept")).toBe("application/vnd.caltra.queued-message+json");
+    expect(JSON.parse(String(init?.body))).toEqual({ text: "Use the latest estimate", should_steer: true });
+    return Response.json({ message_id: messageId }, { status: 202 });
+  });
+  const client = new CaltraClient({
+    apiUrl: "https://caltra.example", authorizationCodeProvider: async () => "code", fetch: fetchImplementation,
+  });
+  await expect(client.sendMessage(sessionId, {
+    text: "Use the latest estimate", shouldSteer: true,
+    modelSelection: { platformModelId: sessionId, reasoningLevel: "high" },
+  })).rejects.toThrow("model selection");
+  expect(fetchImplementation).not.toHaveBeenCalled();
+  await expect(client.sendMessage(sessionId, { text: "Use the latest estimate", shouldSteer: true }))
+    .resolves.toEqual({ message_id: messageId });
 });
 
 it("cancels with the browser token and decodes active and already-idle responses", async () => {

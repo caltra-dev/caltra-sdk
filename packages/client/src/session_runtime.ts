@@ -331,10 +331,17 @@ export class CaltraSessionRuntime {
     return this.client.removeAttachment(this.sessionId, id);
   }
 
-  async send(text: string, options: { context?: CaltraMessageContext; modelSelection?: CaltraModelSelection; attachments?: CaltraAttachment[] } = {}): Promise<void> {
-    // Snapshot both inputs before connection/authentication awaits.
+  async send(text: string, options: {
+    context?: CaltraMessageContext;
+    modelSelection?: CaltraModelSelection;
+    attachments?: CaltraAttachment[];
+    shouldSteer?: boolean;
+  } = {}): Promise<void> {
+    const shouldSteer = options.shouldSteer === true;
+    if (shouldSteer && options.modelSelection) throw new Error("A steering message cannot specify a model selection.");
+    // Take a copy before connection/authentication awaits. The stored selection only applies to ordinary sends.
     const context = options.context === undefined ? undefined : structuredClone(options.context);
-    const selection = options.modelSelection ?? this.snapshot.modelSelection;
+    const selection = shouldSteer ? undefined : options.modelSelection ?? this.snapshot.modelSelection;
     const modelSelection = selection ? { ...selection } : undefined;
     const attachments = options.attachments?.map(attachment => ({ ...attachment }));
     await this.start();
@@ -351,7 +358,13 @@ export class CaltraSessionRuntime {
     this.pendingSends.add(temporaryId);
     this.update({ messages: [...this.snapshot.messages, optimistic] });
     try {
-      const submitted = await this.client.sendMessage(this.sessionId, { text, ...(attachments?.length ? { attachmentIds: attachments.map(attachment => attachment.id) } : {}), ...(context === undefined ? {} : { context }), ...(modelSelection ? { modelSelection } : {}) });
+      const submitted = await this.client.sendMessage(this.sessionId, {
+        text,
+        ...(attachments?.length ? { attachmentIds: attachments.map(attachment => attachment.id) } : {}),
+        ...(context === undefined ? {} : { context }),
+        ...(modelSelection ? { modelSelection } : {}),
+        ...(shouldSteer ? { shouldSteer } : {}),
+      });
       if (generation !== this.generation) return;
       this.messageKeys.set(submitted.message_id, temporaryId);
       this.update({

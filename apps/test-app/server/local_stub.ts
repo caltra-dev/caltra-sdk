@@ -60,8 +60,21 @@ export class LocalStub {
       return json(page);
     }
     if (suffix === "/messages" && request.method === "POST") {
-      const input = z.object({ text: z.string().min(1), request_id: z.string().uuid().optional(), model_selection: z.object({ platform_model_id: z.string().uuid(), reasoning_level: z.string().nullable() }).strict().optional() }).strict().parse(body);
-      return json(await client.sendMessage(id, { text: input.text, ...(input.model_selection ? { modelSelection: { platformModelId: input.model_selection.platform_model_id, reasoningLevel: input.model_selection.reasoning_level } } : {}) }), 202);
+      const queued = request.headers.accept?.split(",").some(value => value.trim() === "application/vnd.caltra.queued-message+json");
+      const input = z.object({
+        text: z.string().min(1),
+        request_id: z.string().uuid().optional(),
+        model_selection: z.object({ platform_model_id: z.string().uuid(), reasoning_level: z.string().nullable() }).strict().optional(),
+        ...(queued ? { should_steer: z.boolean().optional() } : {}),
+      }).strict().refine(input => input.should_steer !== true || input.model_selection === undefined).parse(body);
+      const submitted = await client.sendMessage(id, {
+        text: input.text,
+        ...(input.model_selection ? { modelSelection: {
+          platformModelId: input.model_selection.platform_model_id,
+          reasoningLevel: input.model_selection.reasoning_level,
+        } } : {}),
+      });
+      return json(queued ? { message_id: submitted.message_id } : submitted, 202);
     }
     if (suffix === "/cancel" && request.method === "POST") return json(await client.cancelSession());
     if (suffix === "/question-batches/open" && request.method === "GET") {

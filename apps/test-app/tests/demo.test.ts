@@ -57,13 +57,16 @@ it("exercises auth, paginated history, tools, session creation, send, SSE and ca
   const connection = await client.openSessionEvents(session.id);
   const iterator = connection[Symbol.asyncIterator]();
   const next = iterator.next();
-  await client.sendMessage(session.id, { text: "Check transport" });
+  const acknowledgement = await client.sendMessage(session.id, { text: "Check transport" });
+  expect(acknowledgement).toEqual({ message_id: expect.any(String) });
   expect((await next).value?.event).toBe("session.updated");
   expect((await client.getSessionById(session.id)).is_running).toBe(true);
   await client.cancelSession(session.id);
   await connection.close();
   expect((await client.getSessionById(session.id)).is_running).toBe(false);
-  expect((await client.listSessionMessages(session.id)).data[0]!.text).toBe("Check transport");
+  expect((await client.listSessionMessages(session.id)).data[0]).toMatchObject({
+    id: acknowledgement.message_id, text: "Check transport",
+  });
   const runtime = client.createSessionRuntime({ sessionId: session.id });
   await runtime.start();
   const available = await client.getSessionModelChoices(session.id);
