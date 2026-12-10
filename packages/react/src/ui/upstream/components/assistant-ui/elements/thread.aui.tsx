@@ -589,7 +589,7 @@ const ComposerAction: FC<{ onSteer?: () => void }> = ({ onSteer }) => {
       s.composer.submission !== undefined &&
       !(s.thread.isRunning && s.thread.capabilities.cancel),
   );
-  const showSteering = useAuiState((s) => !!onSteer && s.thread.isRunning && s.thread.voice === undefined);
+  const showSteering = useAuiState((s) => !!onSteer && s.thread.isRunning && s.thread.voice === undefined && !s.composer.isEmpty);
   const canSteer = useAuiState((s) => s.composer.canSend && !s.thread.isDisabled);
 
   return (
@@ -687,7 +687,7 @@ const ComposerAction: FC<{ onSteer?: () => void }> = ({ onSteer }) => {
         </AuiIf>
         <AuiIf
           condition={(s) =>
-            s.composer.canCancel &&
+            !showSteering && s.composer.canCancel &&
             (s.thread.voice === undefined ||
               s.composer.submission !== undefined)
           }

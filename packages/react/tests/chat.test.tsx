@@ -286,7 +286,7 @@ it.each(["Enter", "click"])("sends from repaired completed history using %s", as
   await waitFor(() => expect(f.client.sendMessage).toHaveBeenCalledWith("repaired", { text: "Next question" }));
 });
 
-it.each(["Enter", "click"])("steers a running turn using %s while keeping Stop available", async (method) => {
+it.each(["Enter", "click"])("swaps Stop for Send while drafting and steers a running turn using %s", async (method) => {
   const f = fixture();
   f.client.getSessionById.mockResolvedValue({ id: "running", is_running: true } as never);
   f.client.listSessionMessages.mockResolvedValue({ data: [], next_cursor: null });
@@ -294,20 +294,22 @@ it.each(["Enter", "click"])("steers a running turn using %s while keeping Stop a
   const cancelSession = vi.fn(async () => ({ turn_id: "turn" }));
   render(<CaltraChat client={{ ...f.client, sendMessage, cancelSession } as never} sessionId="running" />);
 
-  const stop = await screen.findByRole("button", { name: "Stop generating" });
-  const steer = screen.getByRole<HTMLButtonElement>("button", { name: "Steer current turn" });
-  expect(steer.disabled).toBe(true);
+  await screen.findByRole("button", { name: "Stop generating" });
+  expect(screen.queryByRole("button", { name: "Steer current turn" })).toBeNull();
   const input = screen.getByRole("textbox");
   fireEvent.change(input, { target: { value: "Focus on the first item" } });
   fireEvent.keyDown(input, { key: "Enter", shiftKey: true });
   expect(sendMessage).not.toHaveBeenCalled();
+  const steer = screen.getByRole<HTMLButtonElement>("button", { name: "Steer current turn" });
   expect(steer.disabled).toBe(false);
+  expect(screen.queryByRole("button", { name: "Stop generating" })).toBeNull();
   if (method === "Enter") fireEvent.keyDown(input, { key: "Enter" });
   else fireEvent.click(steer);
   await waitFor(() => expect(sendMessage).toHaveBeenCalledExactlyOnceWith("running", {
     text: "Focus on the first item", shouldSteer: true,
   }));
-  expect(stop).toBe(screen.getByRole("button", { name: "Stop generating" }));
+  await screen.findByRole("button", { name: "Stop generating" });
+  expect(screen.queryByRole("button", { name: "Steer current turn" })).toBeNull();
   expect(cancelSession).not.toHaveBeenCalled();
 });
 
