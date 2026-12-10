@@ -74,8 +74,12 @@ it("exercises auth, paginated history, tools, session creation, send, SSE and ca
   await expect(client.sendMessage(session.id, { text: "reject unsupported", modelSelection: { platformModelId: demoFastModelId, reasoningLevel: "high" } })).rejects.toThrow();
   runtime.setModelSelection({ platformModelId: demoReasoningModelId, reasoningLevel: "high" });
   await runtime.send("Explain a test using the selected model");
+  await vi.waitFor(() => {
+    const snapshot = runtime.getSnapshot();
+    expect(snapshot.isRunning).toBe(true);
+    expect(snapshot.messages.some(message => message.reasoning?.status === "streaming")).toBe(true);
+  }, { timeout: 3000 });
   expect(() => runtime.setModelSelection(undefined)).toThrow("current reply");
-  await vi.waitFor(() => expect(runtime.getSnapshot().messages.some(message => message.reasoning?.status === "streaming")).toBe(true));
   const thinking = runtime.getSnapshot().messages.find(message => message.reasoning?.status === "streaming")!;
   const reasoning = runtime.reasoning(thinking.id);
   try {
@@ -86,10 +90,13 @@ it("exercises auth, paginated history, tools, session creation, send, SSE and ca
     expect((await client.getSessionReasoning(session.id, thinking.id)).status).toBe("completed");
     expect(runtime.getSnapshot().messages.find(message => message.id === thinking.id)?.text).toBe("Thinking demo complete.");
     await runtime.send("/tools");
-    await vi.waitFor(() => expect(runtime.getSnapshot().isRunning).toBe(false), { timeout: 6000 });
+    await vi.waitFor(() => {
+      const snapshot = runtime.getSnapshot();
+      expect(snapshot.messages.at(-1)).toMatchObject({ text: "Three tool steps complete." });
+      expect(snapshot.isRunning).toBe(false);
+    }, { timeout: 6000 });
     const toolSteps = runtime.getSnapshot().messages.slice(-4);
     expect(toolSteps.slice(0, 3).every(message => message.text === "" && message.tool_calls?.length === 1)).toBe(true);
-    expect(toolSteps.at(-1)?.text).toBe("Three tool steps complete.");
   } finally { await reasoning.stop(); await runtime.stop(); }
 }, 20_000);
 
