@@ -81,6 +81,8 @@ describe("CaltraSessionRuntime", () => {
     } as never, sessionId);
     const selection = { platformModelId: sessionId, reasoningLevel: "high" };
     runtime.setModelSelection(selection);
+    const observedRunState: Array<boolean | undefined> = [];
+    const unsubscribe = runtime.subscribe(() => observedRunState.push(runtime.getSnapshot().session?.is_running));
     try {
       await expect(runtime.send("Use the latest estimate", { shouldSteer: true, modelSelection: selection }))
         .rejects.toThrow("model selection");
@@ -91,7 +93,8 @@ describe("CaltraSessionRuntime", () => {
         expect.objectContaining({ id: userMessageId, text: "Use the latest estimate" }),
       ]);
       expect(runtime.getSnapshot().modelSelection).toEqual(selection);
-    } finally { await runtime.stop(); }
+      expect(observedRunState).not.toContain(true);
+    } finally { unsubscribe(); await runtime.stop(); }
   });
 
   for (const overlap of [true, false]) it(`preserves an in-flight earlier cursor only when refreshed history overlaps (${overlap})`, async () => {

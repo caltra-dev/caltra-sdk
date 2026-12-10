@@ -368,7 +368,7 @@ export class CaltraSessionRuntime {
       if (generation !== this.generation) return;
       this.messageKeys.set(submitted.message_id, temporaryId);
       this.update({
-        ...(this.snapshot.session?.is_running === undefined ? {} : {
+        ...(!submitted.turn_id || this.snapshot.session?.is_running === undefined ? {} : {
           session: { ...this.snapshot.session, is_running: true },
         }),
         messages: this.snapshot.messages.some(message => message.id === submitted.message_id)
