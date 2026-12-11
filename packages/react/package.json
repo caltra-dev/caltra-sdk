@@ -1,6 +1,6 @@
 {
   "name": "@caltra/react",
-  "version": "0.20.8",
+  "version": "0.20.9",
   "description": "Styled React chat and assistant-ui runtime adapter for Caltra sessions",
   "type": "module",
   "sideEffects": [
