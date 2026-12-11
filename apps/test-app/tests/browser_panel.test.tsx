@@ -119,6 +119,8 @@ it("returns focus, releases manual control on Escape, and remembers the profile 
   await waitFor(() => expect((select as HTMLSelectElement).value).toBe("p-1"));
   fireEvent.change(select, { target: { value: "p-2" } });
   fireEvent.click(await screen.findByRole("button", { name: "Take over" }));
+  await waitFor(() => expect(document.querySelectorAll("iframe")).toHaveLength(2));
+  fireEvent.load(document.querySelectorAll("iframe")[1]!);
   expect(await screen.findByRole("button", { name: "Hand back" })).toBeTruthy();
 
   fireEvent.keyDown(close, { key: "Escape" });
