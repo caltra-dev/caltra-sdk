@@ -22,11 +22,11 @@ function fakeClient(overrides: Record<string, unknown> = {}) {
 const iframe = () => document.querySelector("iframe")!;
 const settle = () => act(async () => { await Promise.resolve(); });
 const anchorOrigin = "https://live.anchorbrowser.io";
-const anchorConnected = (frame: HTMLIFrameElement, origin = anchorOrigin, sessionId: string | null = null) => {
+const anchorStatus = (frame: HTMLIFrameElement, status = "connected", origin = anchorOrigin, sessionId: string | null = null) => {
   fireEvent(window, new MessageEvent("message", {
     source: frame.contentWindow,
     origin,
-    data: { anchorbrowser: { sessionId, status: "connected" } },
+    data: { anchorbrowser: { sessionId, status } },
   }));
 };
 
@@ -77,9 +77,9 @@ it("keeps the current view and the busy button until takeover loads, then reveal
   expect(takeOver.disabled).toBe(false);
 });
 
-it("waits for the incoming Anchor viewer to connect before completing takeover", async () => {
+it("keeps the current view through the incoming Anchor inspector's startup", async () => {
   const { client } = fakeClient({
-    takeControl: vi.fn().mockResolvedValue({ url: `${anchorOrigin}/cdp/?token=fixture` }),
+    takeControl: vi.fn().mockResolvedValue({ url: `${anchorOrigin}/inspector.html?token=fixture` }),
   });
   render(<BrowserLiveView client={client} browserProfileId={id} />);
   await settle();
@@ -89,13 +89,22 @@ it("waits for the incoming Anchor viewer to connect before completing takeover",
   const incoming = document.querySelectorAll("iframe")[1]!;
 
   fireEvent.load(incoming);
-  anchorConnected(original);
-  anchorConnected(incoming, "https://different.example");
+  anchorStatus(original);
+  anchorStatus(incoming, "connected", "https://different.example");
   expect(screen.getByRole("button", { name: "Take over" }).getAttribute("aria-busy")).toBe("true");
   expect(incoming.hasAttribute("inert")).toBe(true);
   expect(original.hasAttribute("inert")).toBe(false);
 
-  anchorConnected(incoming);
+  anchorStatus(incoming);
+  act(() => vi.advanceTimersByTime(2_500));
+  expect(screen.getByRole("button", { name: "Take over" }).getAttribute("aria-busy")).toBe("true");
+  expect(original.hasAttribute("inert")).toBe(false);
+  anchorStatus(incoming, "disconnected");
+  act(() => vi.advanceTimersByTime(500));
+  expect(incoming.hasAttribute("inert")).toBe(true);
+
+  anchorStatus(incoming);
+  act(() => vi.advanceTimersByTime(3_000));
   expect(screen.getByRole("button", { name: "Hand back" }).hasAttribute("aria-busy")).toBe(false);
   expect(incoming.hasAttribute("inert")).toBe(false);
 });
@@ -120,9 +129,9 @@ it("keeps Hand back busy until a replacement Anchor read-only viewer connects", 
   expect(replacement.hasAttribute("inert")).toBe(true);
   expect(screen.getByRole("button", { name: "Hand back" }).getAttribute("aria-busy")).toBe("true");
   fireEvent.load(replacement);
-  anchorConnected(replacement, anchorOrigin, "old");
+  anchorStatus(replacement, "connected", anchorOrigin, "old");
   expect(iframe()).toBe(original);
-  anchorConnected(replacement, anchorOrigin, "new");
+  anchorStatus(replacement, "connected", anchorOrigin, "new");
   expect(iframe()).toBe(replacement);
   expect(replacement.hasAttribute("inert")).toBe(false);
   expect(screen.getByRole("button", { name: "Take over" }).hasAttribute("aria-busy")).toBe(false);

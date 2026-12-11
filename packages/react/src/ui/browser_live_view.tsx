@@ -9,6 +9,8 @@ import { Button } from "./upstream/components/ui/button.js";
 const HEARTBEAT_INTERVAL_MS = 20_000;
 const VIEWER_CONNECTION_TIMEOUT_MS = 25_000;
 const ANCHOR_VIEWER_ORIGIN = "https://live.anchorbrowser.io";
+/** Anchor's noVNC inspector uses a 2.5 second first-frame fallback followed by an overlay fade. */
+const ANCHOR_INSPECTOR_STARTUP_MS = 3_000;
 /**
  * Heartbeat answers that mean the lease is definitively gone: another holder, an ended session, or
  * a profile this user can no longer reach (revoked or deleted). Anything else is retried.
@@ -61,15 +63,16 @@ type Control =
   | { kind: "handing_back" }
   | { kind: "loading_read_only"; view: ReadOnlyView };
 
-function anchorViewerConnected(event: MessageEvent<unknown>, frame: HTMLIFrameElement, url: URL): boolean {
-  if (event.source !== frame.contentWindow || event.origin !== url.origin) return false;
+function anchorViewerStatus(event: MessageEvent<unknown>, frame: HTMLIFrameElement, url: URL): "connected" | "disconnected" | undefined {
+  if (event.source !== frame.contentWindow || event.origin !== url.origin) return;
   const data = event.data;
-  if (!data || typeof data !== "object" || !("anchorbrowser" in data)) return false;
+  if (!data || typeof data !== "object" || !("anchorbrowser" in data)) return;
   const status = data.anchorbrowser;
-  if (!status || typeof status !== "object" || !("status" in status) || status.status !== "connected") return false;
+  if (!status || typeof status !== "object" || !("status" in status)) return;
   // Scoped Anchor links omit the session id. The sending frame and origin still bind the event to this handoff.
   const sessionId = url.searchParams.get("sessionId");
-  return sessionId === null || ("sessionId" in status && status.sessionId === sessionId);
+  if (sessionId !== null && (!("sessionId" in status) || status.sessionId !== sessionId)) return;
+  if (status.status === "connected" || status.status === "disconnected") return status.status;
 }
 
 /**
@@ -170,9 +173,20 @@ function BrowserLiveViewInstance({ client, browserProfileId, className, labels: 
     const frame = pendingFrame.current;
     if (!pendingView || !frame) return;
     const url = new URL(frame.src);
+    let reveal: ReturnType<typeof setTimeout> | undefined;
     const receive = (event: MessageEvent<unknown>) => {
       // Loading Anchor's iframe document does not mean its browser stream has connected.
-      if (anchorViewerConnected(event, frame, url)) finishHandoff();
+      const status = anchorViewerStatus(event, frame, url);
+      if (status === "disconnected") {
+        clearTimeout(reveal);
+        reveal = undefined;
+        return;
+      }
+      if (status !== "connected" || reveal !== undefined) return;
+      // The inspector only sends transport connection events to its host. Keep the current view
+      // through its first-frame grace period so the takeover doesn't reveal the startup overlay.
+      if (url.pathname === "/inspector.html") reveal = setTimeout(finishHandoff, ANCHOR_INSPECTOR_STARTUP_MS);
+      else finishHandoff();
     };
     if (anchorPending) window.addEventListener("message", receive);
     const timeout = setTimeout(() => {
@@ -186,6 +200,7 @@ function BrowserLiveViewInstance({ client, browserProfileId, className, labels: 
     return () => {
       window.removeEventListener("message", receive);
       clearTimeout(timeout);
+      clearTimeout(reveal);
     };
   }, [anchorPending, control, finishHandoff, handBack, labels.controlFailed, pendingView, view]);
 
