@@ -101,9 +101,10 @@ it("waits for the incoming Anchor viewer to connect before completing takeover",
 });
 
 it("keeps Hand back busy until a replacement Anchor read-only viewer connects", async () => {
+  const replacementUrl = `${anchorOrigin}/cdp/?sessionId=new`;
   const liveView = vi.fn()
     .mockResolvedValueOnce({ url: "https://view.example/ro", sessionId: "s" })
-    .mockResolvedValueOnce({ url: `${anchorOrigin}/cdp/?sessionId=new`, sessionId: "new" });
+    .mockResolvedValueOnce({ url: replacementUrl, sessionId: "new" });
   const { client } = fakeClient({ liveView });
   render(<BrowserLiveView client={client} browserProfileId={id} />);
   await settle();
@@ -115,7 +116,7 @@ it("keeps Hand back busy until a replacement Anchor read-only viewer connects", 
   await settle();
   const replacement = document.querySelectorAll("iframe")[1]!;
   expect(iframe()).toBe(original);
-  expect(replacement.getAttribute("src")).toBe("https://view.example/new");
+  expect(replacement.getAttribute("src")).toBe(replacementUrl);
   expect(replacement.hasAttribute("inert")).toBe(true);
   expect(screen.getByRole("button", { name: "Hand back" }).getAttribute("aria-busy")).toBe("true");
   fireEvent.load(replacement);
