@@ -19,11 +19,40 @@ export class TestAppAuthorizationPlugin {
           await this.respond(request, response);
         });
         // The combined Sprite routes demo-only controls through the Vite base path.
+        server.middlewares.use(`${server.config.base}api/codex-agent`, async (request, response) => {
+          await this.codexAgent(request, response);
+        });
         server.middlewares.use(`${server.config.base}api/agent-capabilities`, async (request, response) => {
           await this.capabilities(request, response);
         });
       },
     };
+  }
+
+  /** Provisions only the server-configured demo owner's Codex runtime on a same-origin POST. */
+  private async codexAgent(request: IncomingMessage, response: ServerResponse): Promise<void> {
+    response.setHeader("cache-control", "no-store");
+    response.setHeader("content-type", "application/json");
+    if (request.method !== "POST") {
+      response.statusCode = 405;
+      response.setHeader("allow", "POST");
+      response.end(JSON.stringify({ error: "Use POST." }));
+      return;
+    }
+    try {
+      TestAppApiProxy.browserOrigin(request, this.previewHost);
+    } catch {
+      response.statusCode = 403;
+      response.end(JSON.stringify({ error: "Codex setup requires a same-origin demo request." }));
+      return;
+    }
+    try {
+      const agent = await this.proxy.resolveCodexAgent();
+      response.end(JSON.stringify(agent));
+    } catch {
+      response.statusCode = 502;
+      response.end(JSON.stringify({ error: "Could not set up the Codex demo assistant." }));
+    }
   }
 
   /** GET reports the Browser tools state; PUT {"browser": boolean} re-syncs the demo agent. */

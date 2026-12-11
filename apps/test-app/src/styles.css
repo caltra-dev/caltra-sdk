@@ -204,8 +204,21 @@ button:not(:where(.caltra-chat *)) { color: inherit; }
   cursor: pointer;
 }
 .demo-toolbar-button { gap: 7px; padding: 0 10px; font-size: .8125rem; font-weight: 650; }
+.demo-runtime-select {
+  width: 9.5rem;
+  min-width: 0;
+  min-height: 44px;
+  padding: 0 .5rem;
+  color: inherit;
+  color-scheme: dark;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: .5rem;
+  font: inherit;
+  font-size: .8125rem;
+}
 :is(.demo-toolbar-button, .demo-icon-button):hover { background: #25251a; }
-:is(.demo-toolbar-button, .demo-icon-button):focus-visible, .demo-settings-popup :is(button, select):focus-visible {
+:is(.demo-toolbar-button, .demo-icon-button, .demo-runtime-select):focus-visible, .demo-settings-popup :is(button, select):focus-visible {
   outline: 2px solid var(--acid);
   outline-offset: 2px;
 }
