@@ -1,12 +1,14 @@
 "use client";
 import { CaltraApiError, type CaltraClient } from "@caltra/client";
 import { LoaderCircleIcon } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useBrowserActivity } from "./browser_activity.js";
 import { Button } from "./upstream/components/ui/button.js";
 
 /** How often the interactive lease is renewed; comfortably inside the server's lease window. */
 const HEARTBEAT_INTERVAL_MS = 20_000;
+const ANCHOR_VIEWER_ORIGIN = "https://live.anchorbrowser.io";
+const VIEWER_CONNECT_TIMEOUT_MS = 25_000;
 /**
  * Heartbeat answers that mean the lease is definitively gone: another holder, an ended session, or
  * a profile this user can no longer reach (revoked or deleted). Anything else is retried.
@@ -45,7 +47,7 @@ export interface BrowserLiveViewProps {
 }
 
 type ReadOnlyView = { kind: "read_only"; url: string; sessionId: string };
-type Grant = { url: string };
+type Grant = { url: string; waitForAnchor: boolean };
 type View =
   | { kind: "loading" }
   | { kind: "empty" }
@@ -82,6 +84,7 @@ function BrowserLiveViewInstance({ client, browserProfileId, className, labels: 
   const heldGrant = useRef<Grant | null>(null);
   const mounted = useRef(true);
   const viewer = useRef<HTMLDivElement>(null);
+  const interactiveFrame = useRef<HTMLIFrameElement>(null);
   useBrowserActivity(client, browserProfileId, viewer, view.kind === "read_only");
 
   const loadReadOnly = useCallback(async (current?: ReadOnlyView) => {
@@ -125,6 +128,40 @@ function BrowserLiveViewInstance({ client, browserProfileId, className, labels: 
   const takingOver = control.kind === "taking_over" || control.kind === "loading_interactive";
   const handingBack = control.kind === "handing_back" || control.kind === "loading_read_only";
   const busy = takingOver || handingBack;
+  const pendingGrant = control.kind === "loading_interactive" ? control.grant : null;
+
+  const showInteractive = useCallback((grant: Grant) => {
+    setControl((current) => current.kind === "loading_interactive" && current.grant === grant
+      ? { kind: "interactive", grant } : current);
+  }, []);
+
+  useLayoutEffect(() => {
+    const frame = interactiveFrame.current;
+    if (!pendingGrant?.waitForAnchor || !frame) return;
+
+    const onMessage = (event: MessageEvent<{ anchorbrowser?: { status?: unknown } } | null>) => {
+      // Anchor's iframe load only means its document loaded. The message comes from the viewer
+      // after its stream connects, and the exact iframe must be the one for this takeover.
+      if (event.origin === ANCHOR_VIEWER_ORIGIN && event.source === frame.contentWindow
+        && event.data?.anchorbrowser?.status === "connected") showInteractive(pendingGrant);
+    };
+    window.addEventListener("message", onMessage);
+    const timeout = setTimeout(() => {
+      if (heldGrant.current !== pendingGrant) return;
+      heldGrant.current = null;
+      // Remove the staged iframe and keep retries disabled until this grant has been released.
+      setControl({ kind: "taking_over" });
+      setNotice(labels.controlFailed);
+      void client.browserProfiles.releaseControl(browserProfileId).catch(() => undefined).then(() => {
+        if (mounted.current) setControl({ kind: "idle" });
+      });
+    }, VIEWER_CONNECT_TIMEOUT_MS);
+    return () => {
+      window.removeEventListener("message", onMessage);
+      clearTimeout(timeout);
+    };
+  }, [pendingGrant, browserProfileId, client, labels.controlFailed, showInteractive]);
+
   useEffect(() => {
     if (!interactiveGrant) return;
     const timer = setInterval(() => {
@@ -147,7 +184,13 @@ function BrowserLiveViewInstance({ client, browserProfileId, className, labels: 
     setControl({ kind: "taking_over" });
     setNotice(null);
     try {
-      const grant = await client.browserProfiles.takeControl(browserProfileId);
+      const authorization = await client.browserProfiles.takeControl(browserProfileId);
+      const url = new URL(authorization.url, window.location.href);
+      const waitForAnchor = url.origin === ANCHOR_VIEWER_ORIGIN && url.pathname === "/inspector.html";
+      const isVncViewer = waitForAnchor && url.searchParams.get("viewer") !== "2" && url.searchParams.get("infra") !== "mac";
+      // The noVNC viewer otherwise shows its own startup overlay even after emitting "connected".
+      if (isVncViewer) url.searchParams.set("brand", "0");
+      const grant = { url: isVncViewer ? url.href : authorization.url, waitForAnchor };
       heldGrant.current = grant;
       if (!mounted.current) return releaseNow();
       setControl({ kind: "loading_interactive", grant });
@@ -204,11 +247,10 @@ function BrowserLiveViewInstance({ client, browserProfileId, className, labels: 
             className={`absolute inset-0 size-full border-0${hidden ? " invisible" : ""}`}
             onLoad={incoming ? () => { setView(readOnly); setControl({ kind: "idle" }); } : undefined} />;
         })}
-        {interactiveGrant && <iframe title={labels.title} src={interactiveGrant.url}
+        {interactiveGrant && <iframe ref={interactiveFrame} title={labels.title} src={interactiveGrant.url}
           sandbox="allow-same-origin allow-scripts" aria-hidden={!interactive || undefined} inert={!interactive}
           className={`absolute inset-0 size-full border-0${interactive ? "" : " invisible"}`}
-          onLoad={() => setControl((current) => current.kind === "loading_interactive" && current.grant === interactiveGrant
-            ? { kind: "interactive", grant: interactiveGrant } : current)} />}
+          onLoad={!interactiveGrant.waitForAnchor ? () => showInteractive(interactiveGrant) : undefined} />}
       </div>
     </>}
   </div>;

@@ -21,6 +21,7 @@ function fakeClient(overrides: Record<string, unknown> = {}) {
 
 const iframe = () => document.querySelector("iframe")!;
 const settle = () => act(async () => { await Promise.resolve(); });
+const anchorOrigin = "https://live.anchorbrowser.io";
 
 beforeEach(() => { vi.useFakeTimers(); });
 afterEach(() => { cleanup(); vi.useRealTimers(); });
@@ -67,6 +68,59 @@ it("keeps the current view and the busy button until takeover loads, then reveal
   expect(browserProfiles.liveView).toHaveBeenCalledTimes(2);
   expect(iframe()).toBe(readOnly);
   expect(takeOver.disabled).toBe(false);
+});
+
+it("keeps the old view and spinner until the exact Anchor iframe reports a connection", async () => {
+  const takeControl = vi.fn().mockResolvedValue({ url: `${anchorOrigin}/inspector.html?token=takeover` });
+  const { client } = fakeClient({ takeControl });
+  render(<BrowserLiveView client={client} browserProfileId={id} />);
+  await settle();
+  const readOnly = iframe();
+  const takeOver = screen.getByRole("button", { name: "Take over" });
+  fireEvent.click(takeOver);
+  await settle();
+  const interactive = document.querySelectorAll("iframe")[1]!;
+  const url = new URL(interactive.src);
+  expect(url.searchParams.get("token")).toBe("takeover");
+  expect(url.searchParams.get("brand")).toBe("0");
+  fireEvent.load(interactive);
+
+  const notify = (source: Window | null, origin: string) => fireEvent(window, new MessageEvent("message", {
+    source, origin, data: { anchorbrowser: { status: "connected" } },
+  }));
+  notify(interactive.contentWindow, "https://untrusted.example");
+  notify(readOnly.contentWindow, anchorOrigin);
+  expect(takeOver.getAttribute("aria-busy")).toBe("true");
+  expect(readOnly.hasAttribute("inert")).toBe(false);
+  expect(interactive.hasAttribute("inert")).toBe(true);
+
+  notify(interactive.contentWindow, anchorOrigin);
+  expect(screen.getByRole("button", { name: "Hand back" })).toBeTruthy();
+  expect(interactive.hasAttribute("inert")).toBe(false);
+  expect(readOnly.hasAttribute("inert")).toBe(true);
+});
+
+it("closes a stalled takeover, keeps the old view, and waits for release before retry", async () => {
+  let release!: () => void;
+  const { client, browserProfiles } = fakeClient({
+    takeControl: vi.fn().mockResolvedValue({ url: `${anchorOrigin}/inspector.html?token=takeover` }),
+    releaseControl: vi.fn(() => new Promise<void>((resolve) => { release = resolve; })),
+  });
+  render(<BrowserLiveView client={client} browserProfileId={id} />);
+  await settle();
+  const readOnly = iframe();
+  const takeOver = screen.getByRole<HTMLButtonElement>("button", { name: "Take over" });
+  fireEvent.click(takeOver);
+  await settle();
+  const interactive = document.querySelectorAll("iframe")[1]!;
+  await act(async () => { vi.advanceTimersByTime(25_000); });
+  expect(interactive.isConnected).toBe(false);
+  expect(iframe()).toBe(readOnly);
+  expect(takeOver.disabled).toBe(true);
+  expect(browserProfiles.releaseControl).toHaveBeenCalledWith(id);
+  await act(async () => release());
+  expect(takeOver.disabled).toBe(false);
+  expect(screen.getByRole("alert").textContent).toContain("Could not take over");
 });
 
 it("keeps Hand back busy until a replacement read-only session's iframe loads", async () => {
