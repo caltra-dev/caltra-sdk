@@ -21,6 +21,14 @@ function fakeClient(overrides: Record<string, unknown> = {}) {
 
 const iframe = () => document.querySelector("iframe")!;
 const settle = () => act(async () => { await Promise.resolve(); });
+const anchorOrigin = "https://live.anchorbrowser.io";
+const anchorConnected = (frame: HTMLIFrameElement, origin = anchorOrigin, sessionId: string | null = null) => {
+  fireEvent(window, new MessageEvent("message", {
+    source: frame.contentWindow,
+    origin,
+    data: { anchorbrowser: { sessionId, status: "connected" } },
+  }));
+};
 
 beforeEach(() => { vi.useFakeTimers(); });
 afterEach(() => { cleanup(); vi.useRealTimers(); });
@@ -69,10 +77,33 @@ it("keeps the current view and the busy button until takeover loads, then reveal
   expect(takeOver.disabled).toBe(false);
 });
 
-it("keeps Hand back busy until a replacement read-only session's iframe loads", async () => {
+it("waits for the incoming Anchor viewer to connect before completing takeover", async () => {
+  const { client } = fakeClient({
+    takeControl: vi.fn().mockResolvedValue({ url: `${anchorOrigin}/cdp/?token=fixture` }),
+  });
+  render(<BrowserLiveView client={client} browserProfileId={id} />);
+  await settle();
+  const original = iframe();
+  fireEvent.click(screen.getByRole("button", { name: "Take over" }));
+  await settle();
+  const incoming = document.querySelectorAll("iframe")[1]!;
+
+  fireEvent.load(incoming);
+  anchorConnected(original);
+  anchorConnected(incoming, "https://different.example");
+  expect(screen.getByRole("button", { name: "Take over" }).getAttribute("aria-busy")).toBe("true");
+  expect(incoming.hasAttribute("inert")).toBe(true);
+  expect(original.hasAttribute("inert")).toBe(false);
+
+  anchorConnected(incoming);
+  expect(screen.getByRole("button", { name: "Hand back" }).hasAttribute("aria-busy")).toBe(false);
+  expect(incoming.hasAttribute("inert")).toBe(false);
+});
+
+it("keeps Hand back busy until a replacement Anchor read-only viewer connects", async () => {
   const liveView = vi.fn()
     .mockResolvedValueOnce({ url: "https://view.example/ro", sessionId: "s" })
-    .mockResolvedValueOnce({ url: "https://view.example/new", sessionId: "new" });
+    .mockResolvedValueOnce({ url: `${anchorOrigin}/cdp/?sessionId=new`, sessionId: "new" });
   const { client } = fakeClient({ liveView });
   render(<BrowserLiveView client={client} browserProfileId={id} />);
   await settle();
@@ -88,9 +119,32 @@ it("keeps Hand back busy until a replacement read-only session's iframe loads", 
   expect(replacement.hasAttribute("inert")).toBe(true);
   expect(screen.getByRole("button", { name: "Hand back" }).getAttribute("aria-busy")).toBe("true");
   fireEvent.load(replacement);
+  anchorConnected(replacement, anchorOrigin, "old");
+  expect(iframe()).toBe(original);
+  anchorConnected(replacement, anchorOrigin, "new");
   expect(iframe()).toBe(replacement);
   expect(replacement.hasAttribute("inert")).toBe(false);
   expect(screen.getByRole("button", { name: "Take over" }).hasAttribute("aria-busy")).toBe(false);
+});
+
+it("releases an unconnected takeover and preserves the read-only frame so the user can retry", async () => {
+  const { client, browserProfiles } = fakeClient({
+    takeControl: vi.fn().mockResolvedValue({ url: `${anchorOrigin}/cdp/?token=fixture` }),
+  });
+  render(<BrowserLiveView client={client} browserProfileId={id} />);
+  await settle();
+  const original = iframe();
+  fireEvent.click(screen.getByRole("button", { name: "Take over" }));
+  await settle();
+  const incoming = document.querySelectorAll("iframe")[1]!;
+  fireEvent.load(incoming);
+
+  await act(async () => { await vi.advanceTimersByTimeAsync(26_000); });
+  expect(browserProfiles.releaseControl).toHaveBeenCalledTimes(1);
+  expect(screen.getByRole("alert").textContent).toContain("Could not take over");
+  expect(iframe()).toBe(original);
+  expect(incoming.isConnected).toBe(false);
+  expect(screen.getByRole<HTMLButtonElement>("button", { name: "Take over" }).disabled).toBe(false);
 });
 
 it("offers a refresh in the empty state when no browser session is active", async () => {

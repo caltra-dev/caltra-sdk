@@ -1,12 +1,14 @@
 "use client";
 import { CaltraApiError, type CaltraClient } from "@caltra/client";
 import { LoaderCircleIcon } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useBrowserActivity } from "./browser_activity.js";
 import { Button } from "./upstream/components/ui/button.js";
 
 /** How often the interactive lease is renewed; comfortably inside the server's lease window. */
 const HEARTBEAT_INTERVAL_MS = 20_000;
+const VIEWER_CONNECTION_TIMEOUT_MS = 25_000;
+const ANCHOR_VIEWER_ORIGIN = "https://live.anchorbrowser.io";
 /**
  * Heartbeat answers that mean the lease is definitively gone: another holder, an ended session, or
  * a profile this user can no longer reach (revoked or deleted). Anything else is retried.
@@ -59,6 +61,17 @@ type Control =
   | { kind: "handing_back" }
   | { kind: "loading_read_only"; view: ReadOnlyView };
 
+function anchorViewerConnected(event: MessageEvent<unknown>, frame: HTMLIFrameElement, url: URL): boolean {
+  if (event.source !== frame.contentWindow || event.origin !== url.origin) return false;
+  const data = event.data;
+  if (!data || typeof data !== "object" || !("anchorbrowser" in data)) return false;
+  const status = data.anchorbrowser;
+  if (!status || typeof status !== "object" || !("status" in status) || status.status !== "connected") return false;
+  // Scoped Anchor links omit the session id. The sending frame and origin still bind the event to this handoff.
+  const sessionId = url.searchParams.get("sessionId");
+  return sessionId === null || ("sessionId" in status && status.sessionId === sessionId);
+}
+
 /**
  * Keeps the read-only viewer connected while the interactive iframe loads and while the human
  * controls the browser. Hand back detaches the interactive iframe immediately because revoking
@@ -82,6 +95,7 @@ function BrowserLiveViewInstance({ client, browserProfileId, className, labels: 
   const heldGrant = useRef<Grant | null>(null);
   const mounted = useRef(true);
   const viewer = useRef<HTMLDivElement>(null);
+  const pendingFrame = useRef<HTMLIFrameElement>(null);
   useBrowserActivity(client, browserProfileId, viewer, view.kind === "read_only");
 
   const loadReadOnly = useCallback(async (current?: ReadOnlyView) => {
@@ -120,11 +134,61 @@ function BrowserLiveViewInstance({ client, browserProfileId, className, labels: 
     };
   }, [loadReadOnly, releaseNow]);
 
+  const handBack = useCallback(async (current: ReadOnlyView, notice: string | null = null) => {
+    setControl({ kind: "handing_back" });
+    setNotice(notice);
+    try {
+      await client.browserProfiles.releaseControl(browserProfileId);
+    } catch (error) {
+      // not_controller means the lease is already gone, which is the state we want.
+      if (mounted.current && !(error instanceof CaltraApiError && error.code === "not_controller")) setNotice(labels.controlFailed);
+    }
+    if (!mounted.current) return;
+    heldGrant.current = null;
+    await loadReadOnly(current);
+  }, [browserProfileId, client, labels.controlFailed, loadReadOnly]);
+
   const interactive = control.kind === "interactive";
   const interactiveGrant = control.kind === "loading_interactive" || control.kind === "interactive" ? control.grant : null;
   const takingOver = control.kind === "taking_over" || control.kind === "loading_interactive";
   const handingBack = control.kind === "handing_back" || control.kind === "loading_read_only";
   const busy = takingOver || handingBack;
+  const pendingView = control.kind === "loading_interactive" ? control.grant
+    : control.kind === "loading_read_only" ? control.view : null;
+  const anchorPending = pendingView?.url.startsWith(`${ANCHOR_VIEWER_ORIGIN}/`) === true;
+
+  const finishHandoff = useCallback(() => {
+    if (control.kind === "loading_interactive") {
+      setControl((current) => current === control ? { kind: "interactive", grant: control.grant } : current);
+    } else if (control.kind === "loading_read_only") {
+      setView(control.view);
+      setControl({ kind: "idle" });
+    }
+  }, [control]);
+
+  useLayoutEffect(() => {
+    const frame = pendingFrame.current;
+    if (!pendingView || !frame) return;
+    const url = new URL(frame.src);
+    const receive = (event: MessageEvent<unknown>) => {
+      // Loading Anchor's iframe document does not mean its browser stream has connected.
+      if (anchorViewerConnected(event, frame, url)) finishHandoff();
+    };
+    if (anchorPending) window.addEventListener("message", receive);
+    const timeout = setTimeout(() => {
+      if (control.kind === "loading_interactive" && view.kind === "read_only") {
+        void handBack(view, labels.controlFailed);
+        return;
+      }
+      setView({ kind: "failed" });
+      setControl({ kind: "idle" });
+    }, VIEWER_CONNECTION_TIMEOUT_MS);
+    return () => {
+      window.removeEventListener("message", receive);
+      clearTimeout(timeout);
+    };
+  }, [anchorPending, control, finishHandoff, handBack, labels.controlFailed, pendingView, view]);
+
   useEffect(() => {
     if (!interactiveGrant) return;
     const timer = setInterval(() => {
@@ -159,20 +223,6 @@ function BrowserLiveViewInstance({ client, browserProfileId, className, labels: 
     }
   };
 
-  const handBack = async (current: ReadOnlyView) => {
-    setControl({ kind: "handing_back" });
-    setNotice(null);
-    try {
-      await client.browserProfiles.releaseControl(browserProfileId);
-    } catch (error) {
-      // not_controller means the lease is already gone, which is the state we want.
-      if (!(error instanceof CaltraApiError && error.code === "not_controller")) setNotice(labels.controlFailed);
-    }
-    if (!mounted.current) return;
-    heldGrant.current = null;
-    await loadReadOnly(current);
-  };
-
   const refresh = () => {
     setView({ kind: "loading" });
     setNotice(null);
@@ -199,16 +249,15 @@ function BrowserLiveViewInstance({ client, browserProfileId, className, labels: 
         {(control.kind === "loading_read_only" ? [view, control.view] : [view]).map((readOnly) => {
           const incoming = readOnly !== view;
           const hidden = incoming || interactive;
-          return <iframe key={readOnly.sessionId} title={labels.title} src={readOnly.url}
+          return <iframe key={readOnly.sessionId} ref={incoming ? pendingFrame : undefined} title={labels.title} src={readOnly.url}
             sandbox="allow-same-origin allow-scripts" aria-hidden={hidden || undefined} inert={hidden}
             className={`absolute inset-0 size-full border-0${hidden ? " invisible" : ""}`}
-            onLoad={incoming ? () => { setView(readOnly); setControl({ kind: "idle" }); } : undefined} />;
+            onLoad={incoming && !anchorPending ? finishHandoff : undefined} />;
         })}
-        {interactiveGrant && <iframe title={labels.title} src={interactiveGrant.url}
+        {interactiveGrant && <iframe ref={interactive ? undefined : pendingFrame} title={labels.title} src={interactiveGrant.url}
           sandbox="allow-same-origin allow-scripts" aria-hidden={!interactive || undefined} inert={!interactive}
           className={`absolute inset-0 size-full border-0${interactive ? "" : " invisible"}`}
-          onLoad={() => setControl((current) => current.kind === "loading_interactive" && current.grant === interactiveGrant
-            ? { kind: "interactive", grant: interactiveGrant } : current)} />}
+          onLoad={!interactive && !anchorPending ? finishHandoff : undefined} />}
       </div>
     </>}
   </div>;
