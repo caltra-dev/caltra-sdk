@@ -16,6 +16,8 @@ import {
   requiredSpritesToken,
   runGit,
 } from "./sprite-environment.js";
+import { SpriteReload } from "./sprite-reload.js";
+import { SpriteSync, type RsyncRunner } from "./sprite-sync.js";
 
 export type RevisionBundle = { cleanup(): void; commit: string; path: string; ref: string };
 export type PreviewResult = { commit: string; name: string; url: string };
@@ -31,7 +33,14 @@ export type PreviewService = { definition: ServiceRequest; name: string };
 type SpriteManagementClient = Pick<SpritesClient, "deleteSprite" | "listAllSprites">;
 type SpriteLookupClient = Pick<SpritesClient, "getSprite">;
 
-const managedServiceNames = ["web"] as const;
+const deploymentPath = "/home/sprite/.sprite-dev/deployment.json";
+
+/**
+ * Vite's bundled chokidar watches individual files. rsync replaces a changed file by writing a temporary file and
+ * renaming it into place, after which a native watcher on the old file stays silent. Polling compares file stats and
+ * follows replaced files.
+ */
+const viteWatchEnvironment = { CHOKIDAR_INTERVAL: "250", CHOKIDAR_USEPOLLING: "true" } as const;
 
 const sdkEnvironmentNames = [
   "CALTRA_API_URL", "CALTRA_API_KEY", "CALTRA_WORKSPACE_ID", "CALTRA_TENANT_USER_EXTERNAL_ID",
@@ -87,7 +96,11 @@ export function remoteServiceDefinitions(
       args: ["--host", "0.0.0.0", "--port", String(config.application.webPort)],
       cmd: `${config.workspaceDir}/node_modules/.bin/vite`,
       dir: `${config.workspaceDir}/apps/test-app`,
-      env: { ...environment, __VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS: new URL(publicUrl).hostname },
+      env: {
+        ...environment,
+        ...viteWatchEnvironment,
+        __VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS: new URL(publicUrl).hostname,
+      },
       httpPort: config.application.webPort,
     },
     name: "web",
@@ -101,16 +114,6 @@ async function drain(stream: AsyncIterable<unknown>): Promise<void> {
 export async function removeManagedServices(sprite: Sprite): Promise<void> {
   const existing = new Set((await sprite.listServices()).map((service) => service.name));
   if (existing.has("web")) await sprite.deleteService("web");
-}
-
-async function requireHotReloadServices(sprite: Sprite): Promise<void> {
-  const existing = new Set((await sprite.listServices()).map((service) => service.name));
-  const missing = managedServiceNames.filter((name) => !existing.has(name));
-  if (missing.length > 0) {
-    throw new Error(
-      `Sprite preview is missing managed services (${missing.join(", ")}); run \`npm run sprite-dev -- up\` to reconcile it.`,
-    );
-  }
 }
 
 async function existingSprite(client: SpriteLookupClient, name: string): Promise<Sprite> {
@@ -179,44 +182,73 @@ export async function upPreview(input: {
     for (const service of remoteServiceDefinitions(input.config, applicationEnvironment, url)) {
       await drain(await sprite.createService(service.name, service.definition, "2s"));
     }
-    await sprite.filesystem("/").writeFile("/home/sprite/.sprite-dev/deployment.json", JSON.stringify({ commit: bundle.commit }), { mode: 0o600 });
+    await sprite.filesystem("/").writeFile(deploymentPath, JSON.stringify({ commit: bundle.commit }), { mode: 0o600 });
+    // The workspace now holds exactly this commit; the next sync deletes whatever the worktree no longer has.
+    SpriteSync.writeState(root, name, SpriteSync.commitFiles(root, bundle.commit));
     return { commit: bundle.commit, name, url };
   } finally {
     bundle.cleanup();
   }
 }
 
-export async function updatePreview(input: {
+export type SyncResult = { built: string[]; changed: string[]; name: string; url: string };
+
+/**
+ * Mirrors a worktree's files onto its branch preview with rsync so the running Vite dev server reloads them. Only
+ * files Git tracks or would track are sent, and files removed from the worktree are deleted from the Sprite. Changed
+ * SDK package source is recompiled on the Sprite, and the web service restarts when the Vite config's server-side
+ * SDK changed, because nothing watches either.
+ */
+export async function syncPreview(input: {
   client?: SpriteLookupClient;
   config: DevToolsConfig["sprites"];
   cwd: string;
   environment: NodeJS.ProcessEnv;
-  revision: string;
-}): Promise<PreviewResult> {
-  const root = repositoryRoot(input.cwd);
-  const name = previewName(repositoryPrefix(input.config), repositoryBranch(root));
-  const client = input.client ?? new SpritesClient(
-    requiredSpritesToken(input.environment, input.config.tokenEnv),
-    { controlMode: false, timeout: 60_000 },
-  );
-  const sprite = await existingSprite(client, name);
+  rsync?: RsyncRunner;
+  rsyncCommand?: string;
+}): Promise<SyncResult> {
+  const repository = repositoryRoot(input.cwd);
+  const name = previewName(repositoryPrefix(input.config), repositoryBranch(repository));
+  const token = requiredSpritesToken(input.environment, input.config.tokenEnv);
+  const rsyncCommand = input.rsyncCommand ?? SpriteSync.findRsync(input.environment);
+  const client = input.client ?? new SpritesClient(token, { controlMode: false, timeout: 60_000 });
+  const lookup = existingSprite(client, name);
+  let previous = SpriteSync.readState(repository, name);
+  if (!previous) {
+    // A worktree that did not run `up` itself starts from the commit `up` checked out.
+    const deployed = JSON.parse(String(await (await lookup).filesystem("/").readFile(deploymentPath, "utf8"))) as { commit?: unknown };
+    previous = typeof deployed.commit === "string" ? SpriteSync.commitFiles(repository, deployed.commit) : [];
+  }
+  const current = SpriteSync.workingTreeFiles(repository);
+  // The transfer starts while the Sprite lookup is still in flight; rsync reaches the Sprite by name.
+  const transfer = (input.rsync ?? SpriteSync.runRsync)({
+    files: [...new Set([...current, ...previous])],
+    remoteCommand: "rsync",
+    repository,
+    rsync: rsyncCommand,
+    spriteName: name,
+    token,
+    workspaceDir: input.config.workspaceDir,
+  });
+  transfer.catch(() => undefined);
+  const sprite = await lookup;
   const url = sprite.url;
   if (!url) throw new Error("Sprites did not return a preview URL.");
-  await requireHotReloadServices(sprite);
-
-  const bundle = createRevisionBundle({ environment: input.environment, repositoryRoot: root, revision: input.revision });
-  try {
-    await checkoutRevision(sprite, input.config, bundle);
-    await refreshWorkspace(sprite, input.config);
-    await sprite.filesystem("/").writeFile(
-      "/home/sprite/.sprite-dev/deployment.json",
-      JSON.stringify({ commit: bundle.commit }),
-      { mode: 0o600 },
-    );
-    return { commit: bundle.commit, name, url };
-  } finally {
-    bundle.cleanup();
+  const changed = SpriteSync.changedPaths(await transfer);
+  SpriteSync.writeState(repository, name, current);
+  const built = SpriteReload.packageBuilds(changed);
+  if (built.length > 0) {
+    await execChecked(sprite, "/bin/bash", ["-c", SpriteReload.buildScript(built)], {
+      cwd: input.config.workspaceDir,
+      timeout: 180_000,
+    });
   }
+  if (SpriteReload.restartsWeb(built)) {
+    await drain(await sprite.stopService("web", "10s"));
+    await drain(await sprite.startService("web", "2s"));
+    await execChecked(sprite, "/bin/bash", ["-c", SpriteReload.webReadyScript(input.config.application.webPort)], { timeout: 90_000 });
+  }
+  return { built, changed, name, url };
 }
 
 export async function getPreview(input: {
@@ -228,9 +260,7 @@ export async function getPreview(input: {
   const name = previewName(repositoryPrefix(input.config), repositoryBranch(root));
   const sprite = await new SpritesClient(requiredSpritesToken(input.environment, input.config.tokenEnv)).getSprite(name);
   if (!sprite.url) throw new Error("Sprites did not return a preview URL.");
-  const metadata = JSON.parse(String(await sprite.filesystem("/").readFile(
-    "/home/sprite/.sprite-dev/deployment.json", "utf8",
-  ))) as { commit?: unknown };
+  const metadata = JSON.parse(String(await sprite.filesystem("/").readFile(deploymentPath, "utf8"))) as { commit?: unknown };
   if (typeof metadata.commit !== "string") throw new Error("Sprite preview deployment metadata is invalid.");
   return { commit: metadata.commit, name, status: sprite.status ?? "unknown", url: sprite.url };
 }
