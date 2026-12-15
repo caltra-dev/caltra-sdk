@@ -49,7 +49,8 @@ export function LiveControls({ live, settingsUrl, startWithVideo, onStartWithVid
         {models.map(model => <option key={model.model} value={model.model} disabled={!model.available}>{model.name}{model.available ? "" : " (not configured)"}</option>)}
       </select>
     </label>
-    <label className="demo-toggle"><input type="checkbox" checked={settings?.videoEnabled ?? false} disabled={busy}
+    {/* The API accepts the camera setting only on Gemini Live. */}
+    <label className="demo-toggle"><input type="checkbox" checked={settings?.videoEnabled ?? false} disabled={busy || settings?.liveModel !== "gemini-4-live"}
       onChange={event => { void update({ videoEnabled: event.target.checked }); }} /> Allow camera (Gemini Live)</label>
     <label className="demo-toggle"><input type="checkbox" checked={startWithVideo}
       onChange={event => onStartWithVideoChange(event.target.checked)} /> Start with video</label>

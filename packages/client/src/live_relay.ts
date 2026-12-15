@@ -26,7 +26,8 @@ export interface CaltraLiveRelayHandlers {
  * as its first message, since browsers cannot put headers on a WebSocket and secrets never go
  * in the URL. Close codes that mean the call is over or not ours (4000, 4401, 4403, 4404,
  * 4409) are final; anything else reconnects with the same connection id after 0.5, 1, 2 and
- * 4 second waits, and the relay gives up about 20 seconds after the drop.
+ * 4 second waits, and the relay gives up about 20 seconds after the drop. A socket must be
+ * accepted within 5 seconds; after that the server has up to 20 seconds to open the model.
  */
 export class CaltraLiveRelay {
   static readonly backoff = [500, 1000, 2000, 4000];
@@ -37,7 +38,12 @@ export class CaltraLiveRelay {
   /** 100 ms of 16 kHz audio keeps each frame within the relay's 20 to 100 ms window. */
   private static readonly maxAudioSamples = 1600;
   /** A handshake that neither completes nor fails (a stalled proxy) counts as a drop. */
-  private static readonly attachTimeout = 5000;
+  static readonly attachTimeout = 5000;
+  /**
+   * Once the server accepts the socket it may still be opening the model, which can take a while
+   * when it retries a refused resume or the provider is slow. The server bounds that below 15 s.
+   */
+  static readonly openTimeout = 20_000;
   private socket?: WebSocket;
   private retry?: ReturnType<typeof setTimeout>;
   private watchdog?: ReturnType<typeof setTimeout>;
@@ -103,11 +109,15 @@ export class CaltraLiveRelay {
     socket.onclose = event => { if (this.socket === socket) this.disconnected(event.code); };
     // Every error is followed by a close event, which decides what happens next.
     socket.onerror = () => undefined;
+    this.watch(socket, CaltraLiveRelay.attachTimeout);
+  }
+
+  private watch(socket: WebSocket, timeout: number): void {
     clearTimeout(this.watchdog);
     this.watchdog = setTimeout(() => {
       if (this.socket !== socket || this.attached) return;
       this.socket = undefined;CaltraLiveRelay.detach(socket);this.dropped();
-    }, CaltraLiveRelay.attachTimeout);
+    }, timeout);
   }
 
   private receive(data: unknown): void {
@@ -119,6 +129,11 @@ export class CaltraLiveRelay {
     if (typeof data !== 'string') return;
     let message: Record<string, unknown>;
     try { message = JSON.parse(data); } catch { return; }
+    // Authenticated and opening the model: a slow setup is progress, not a stalled handshake.
+    if (message.type === 'accepted' && !this.attached && this.socket) {
+      this.watch(this.socket, CaltraLiveRelay.openTimeout);
+      return;
+    }
     if (message.type === 'ready') {
       this.attached = true;this.attempt = 0;this.droppedAt = undefined;clearTimeout(this.watchdog);
       this.handlers.ready({ video: message.video === 'available', resumed: message.resumed === true });

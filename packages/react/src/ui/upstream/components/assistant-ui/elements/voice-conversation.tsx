@@ -95,7 +95,12 @@ export function VoiceConversation({
 
       {...props}
     >
-      {videoStream && <SelfPreview stream={videoStream} compact={compact} onSwitchCamera={onSwitchCamera} />}
+      {videoStream && (compact
+        // A full-width row of its own keeps the preview above the call bar at every width.
+        ? <div data-slot="voice-conversation-preview-row" className="flex basis-full justify-center">
+            <SelfPreview stream={videoStream} compact onSwitchCamera={onSwitchCamera} />
+          </div>
+        : <SelfPreview stream={videoStream} compact={false} onSwitchCamera={onSwitchCamera} />)}
       {compact ? (
         <span className="caltra-voice-signal" data-mode={mode} data-muted={muted || undefined} aria-hidden="true">
           <span className="caltra-voice-signal__body" style={{ transform: `scale(${0.63 + (active ? Math.sqrt(level) * 0.37 : 0)})` }}>
@@ -279,7 +284,7 @@ function SelfPreview({ stream, compact, onSwitchCamera }: { stream: MediaStream;
     return () => { element.srcObject = null; };
   }, [stream]);
   return (
-    <div data-slot="voice-conversation-preview" className={cn("relative overflow-hidden rounded-2xl bg-black", compact ? "order-first mx-auto h-24 basis-full sm:h-28" : "h-28 w-full")} style={compact ? { maxWidth: "10rem" } : undefined}>
+    <div data-slot="voice-conversation-preview" className={cn("relative shrink-0 overflow-hidden rounded-2xl bg-black", compact ? "h-24 sm:h-28" : "h-28 w-full")} style={compact ? { width: "10rem" } : undefined}>
       <video ref={video} muted playsInline autoPlay aria-label="Your camera" className="size-full object-cover" />
       {onSwitchCamera && <button
         type="button"

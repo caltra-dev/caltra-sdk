@@ -26,7 +26,9 @@ import type {
 const messagePartsAccept = "application/json, application/vnd.caltra.message-parts+json";
 const transcriptAccept = `${messagePartsAccept}, application/vnd.caltra.compaction-status+json`;
 const queuedMessageAccept = "application/vnd.caltra.queued-message+json";
-// Servers without the header answer as before (WebRTC only), so older APIs remain compatible.
+// Declares the Live transports this SDK supports. Cross-origin, the header is allowed only by
+// APIs whose CORS allow-list names it, which is every API that has the relay; an older API fails
+// the preflight of every Live request, so the API must be deployed before this SDK is released.
 const liveTransportsHeader = "x-caltra-live-transports";
 const liveTransports = "webrtc, relay";
 const PageSchema = <T extends z.ZodType>(item: T) => z.object({

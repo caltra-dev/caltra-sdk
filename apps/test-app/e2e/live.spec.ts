@@ -45,6 +45,8 @@ test("shows the runtime's Live model and keeps GPT Live voice only", async ({ pa
   await expect(page.getByText("Runtime reports:")).toContainText("gemini-4-live");
   await model.selectOption("gpt-live-1.1");
   await expect(page.getByText("Runtime reports:")).toContainText("gpt-live-1.1");
+  // The API accepts the camera setting only on Gemini Live.
+  await expect(page.getByRole("checkbox", { name: "Allow camera (Gemini Live)" })).toBeDisabled();
   await page.getByRole("button", { name: "Close settings" }).click();
   await page.locator(".aui-composer-root").getByRole("button", { name: "Start Live", exact: true }).click();
   // The stub refuses WebRTC; WebRTC's own close handling may replace the stub's message with "connection was lost".
@@ -54,4 +56,28 @@ test("shows the runtime's Live model and keeps GPT Live voice only", async ({ pa
   await page.getByRole("button", { name: "Settings" }).click();
   await page.getByRole("combobox", { name: "Live model" }).selectOption("gemini-4-live");
   await expect(page.getByText("Runtime reports:")).toContainText("gemini-4-live");
+  await expect(page.getByRole("checkbox", { name: "Allow camera (Gemini Live)" })).toBeEnabled();
 });
+
+for (const viewport of [{ width: 1280, height: 800 }, { width: 375, height: 812 }]) {
+  test(`shows the camera preview above the call bar at ${viewport.width} px`, async ({ page }) => {
+    test.skip(process.env.CALTRA_DEMO_MODE === "real", "Uses the local stub relay.");
+    await page.setViewportSize(viewport);
+    await page.goto(session);
+    await page.locator(".aui-composer-root").getByRole("button", { name: "Start Live", exact: true }).click();
+    const video = page.getByRole("button", { name: "Start video" });
+    await expect(video).toBeEnabled({ timeout: 15_000 });
+    await video.click();
+    const preview = page.getByLabel("Your camera");
+    await expect(preview).toBeVisible();
+    const box = (await preview.boundingBox())!;
+    const bar = await Promise.all(["Turn the microphone off", "Stop video", "End the call"].map(async name => (await page.getByRole("button", { name }).boundingBox())!));
+    // Every control sits below the preview, and the preview stays small and centred over them.
+    for (const control of bar) expect(control.y).toBeGreaterThanOrEqual(box.y + box.height);
+    expect(box.width).toBeLessThanOrEqual(161);
+    const barCentre = (Math.min(...bar.map(control => control.x)) + Math.max(...bar.map(control => control.x + control.width))) / 2;
+    expect(Math.abs(box.x + box.width / 2 - barCentre)).toBeLessThan(box.width / 2);
+    await page.screenshot({ path: test.info().outputPath(`preview-${viewport.width}.png`) });
+    await page.getByRole("button", { name: "End the call" }).click();
+  });
+}

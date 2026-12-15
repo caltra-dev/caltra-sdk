@@ -79,7 +79,7 @@ Browser deployment prerequisite: activate the Caltra API/worker capability relea
 
 ## Live calls (unreleased)
 
-`runtime.live` (a `CaltraLive`) owns one tab's voice call. Its snapshot reports `model` (`gpt-live-1.1`, `gemini-4-live` or `null`), `transport` (`webrtc` or `relay`) and video state. The client tells the API it supports both transports with `X-Caltra-Live-Transports: webrtc, relay`; older APIs ignore the header and keep WebRTC, and their responses without the new fields still parse.
+`runtime.live` (a `CaltraLive`) owns one tab's voice call. Its snapshot reports `model` (`gpt-live-1.1`, `gemini-4-live` or `null`), `transport` (`webrtc` or `relay`) and video state. The client tells the API it supports both transports with `X-Caltra-Live-Transports: webrtc, relay`. Browsers send that header cross-origin only when the API's CORS policy allows it, which APIs with the Live relay do; against an older API every Live request fails its preflight. Deploy the API before releasing this SDK version.
 
 ```ts
 await live.start({ video: true }); // video is ignored on GPT Live or when the runtime has video off

@@ -133,6 +133,32 @@ describe('relay transport',()=>{
   await vi.waitFor(()=>expect(live.getSnapshot().status).toBe('idle'));
   expect(live.getSnapshot().error).toContain('lost');expect(client.stopLiveConnection).toHaveBeenCalledOnce();expect(microphone.stop).toHaveBeenCalled();
  });
+ it('replaces a socket the server never accepts after 5 seconds',async()=>{
+  vi.useFakeTimers();
+  await call();
+  Socket.last.drop(1006);await vi.advanceTimersByTimeAsync(500);
+  const stalled=Socket.last;stalled.open();
+  await vi.advanceTimersByTimeAsync(4999);expect(stalled.close).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(1);expect(stalled.close).toHaveBeenCalled();
+ });
+ it('waits for a slow model open once the server accepted the socket',async()=>{
+  vi.useFakeTimers();
+  const {live}=await call();
+  Socket.last.drop(1006);await vi.advanceTimersByTimeAsync(500);
+  const opening=Socket.last;opening.open();opening.text({type:'accepted'});
+  // The server bounds a refused resume plus a fresh setup to about 14 seconds.
+  await vi.advanceTimersByTimeAsync(14_000);
+  expect(opening.close).not.toHaveBeenCalled();expect(Socket.all).toHaveLength(2);
+  opening.text({type:'ready',video:'available',resumed:false});
+  expect(live.getSnapshot()).toMatchObject({status:'active',error:null});
+ });
+ it('drops an accepted socket whose model never opens',async()=>{
+  vi.useFakeTimers();
+  await call();
+  Socket.last.drop(1006);await vi.advanceTimersByTimeAsync(500);
+  const opening=Socket.last;opening.open();opening.text({type:'accepted'});
+  await vi.advanceTimersByTimeAsync(20_000);expect(opening.close).toHaveBeenCalled();
+ });
  it('does not reconnect when the server refuses the relay',async()=>{
   vi.useFakeTimers();
   const {live}=await call();
