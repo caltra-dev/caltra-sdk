@@ -17,8 +17,8 @@ npm run build
 
 The packages are ESM-only and require Node.js 24 or newer for development.
 
-See [validation and publication](docs/workflows.md) for PR checks, silent pushes,
-and explicit manual package releases.
+See [validation and publication](docs/workflows.md) for PR checks, release modes,
+and package publication.
 
 ## Server usage
 
