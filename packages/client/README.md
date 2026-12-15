@@ -77,6 +77,21 @@ Supported servers return context-compaction notices as transcript entries with a
 
 Browser deployment prerequisite: activate the Caltra API/worker capability release before upgrading consumers. Client 0.10.0 sends `x-caltra-session-run-state`, which must be allowed by the API’s CORS policy. The runtime’s missing-field fallback applies only after transport succeeds.
 
+## Live calls (unreleased)
+
+`runtime.live` (a `CaltraLive`) owns one tab's voice call. Its snapshot reports `model` (`gpt-live-1.1`, `gemini-4-live` or `null`), `transport` (`webrtc` or `relay`) and video state. The client tells the API it supports both transports with `X-Caltra-Live-Transports: webrtc, relay`; older APIs ignore the header and keep WebRTC, and their responses without the new fields still parse.
+
+```ts
+await live.start({ video: true }); // video is ignored on GPT Live or when the runtime has video off
+await live.startVideo();           // camera on during a Gemini Live call
+live.stopVideo();
+await live.switchCamera();         // when snapshot.canSwitchCamera
+live.setMuted(true);               // independent of video
+await live.stop();
+```
+
+GPT Live keeps its WebRTC behavior. Gemini Live connects to the relay WebSocket path the API returns, sends the current client access token and the tab's control token as its first message (never in the URL), streams 16 kHz PCM16 microphone audio, plays 24 kHz PCM16 replies (stopping immediately when the caller interrupts) and, with video on, sends one JPEG of at most 640 px a second. A dropped relay reconnects with the same call after 0.5, 1, 2 and 4 second waits and ends the call after about 20 seconds; the camera keeps running, so video resumes without a new permission prompt. `snapshot.video` is `unavailable`, `off`, `starting` or `on`; `videoError` explains a refused or failed camera while voice continues, and `videoStream` is the self-preview. Pages need microphone and camera permission (see the React README for Permissions-Policy and iframe `allow`).
+
 ## Model selection for the next message (unreleased)
 
 Requires a Caltra server with the session model choices API. The catalog contains
