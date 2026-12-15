@@ -24,12 +24,25 @@ export class TestAppApiProxy {
   }
 
   toVitePlugin(): Plugin {
-    const proxy: ProxyOptions = { target: this.apiUrl, changeOrigin: true,
+    // ws carries the Live relay WebSocket; it authenticates with its first message, not headers.
+    const proxy: ProxyOptions = { target: this.apiUrl, changeOrigin: true, ws: true,
       bypass: (request, response) => {
         try { TestAppApiProxy.browserOrigin(request, this.previewHost); }
-        catch { response!.statusCode = 403; response!.end("Demo requests must come from this browser origin."); return false; }
+        catch {
+          // WebSocket upgrades have no response object; returning false makes Vite answer 404 and close the socket.
+          if (response) { response.statusCode = 403; response.end("Demo requests must come from this browser origin."); }
+          return false;
+        }
       },
-      configure: proxy => proxy.on("proxyReq", (upstream, request) => {
+      configure: proxy => { proxy.on("proxyReqWs", (upstream, request, socket) => {
+        // bypass already refused foreign origins; this keeps the upstream headers in line with HTTP requests.
+        let origin: string;
+        try { origin = TestAppApiProxy.browserOrigin(request, this.previewHost); }
+        catch { upstream.destroy();socket.destroy();return; }
+        upstream.setHeader("origin", TestAppApiProxy.upstreamOrigin(origin));
+        for (const header of ["authorization", "x-preview-authorization", "cookie", "referer"]) upstream.removeHeader(header);
+      });
+      proxy.on("proxyReq", (upstream, request) => {
         const origin = TestAppApiProxy.browserOrigin(request, this.previewHost);
         upstream.setHeader("origin", TestAppApiProxy.upstreamOrigin(origin));
         // The private Sprite edge reserves Authorization for its own authentication.
@@ -40,7 +53,7 @@ export class TestAppApiProxy {
         upstream.removeHeader("x-preview-authorization");
         upstream.removeHeader("cookie");
         upstream.removeHeader("referer");
-      }),
+      }); },
     };
     return { name: "caltra-demo-api-proxy", config: () => ({ server: { proxy: { "/client/v1": proxy, "/caltra/v1/auth/authenticate": proxy } } }) };
   }

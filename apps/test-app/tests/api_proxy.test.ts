@@ -68,3 +68,36 @@ it("forwards the client token and SSE through the proxy without cookies or edge 
     expect(seen).toHaveLength(3);
   } finally { await server.close(); await new Promise<void>(resolve => upstream.close(() => resolve())); }
 });
+
+it("proxies Live relay WebSocket upgrades with the browser origin and without credentials", async () => {
+  const { createServer: httpServer } = await import("node:http");
+  const { createServer } = await import("vite");
+  const { WebSocket, WebSocketServer } = await import("ws");
+  const seen: Array<import("node:http").IncomingHttpHeaders> = [];
+  const upstream = httpServer();
+  const relays = new WebSocketServer({ server: upstream });
+  relays.on("connection", (socket, request) => { seen.push(request.headers); socket.on("message", data => socket.send(`echo:${String(data)}`)); });
+  await new Promise<void>(resolve => upstream.listen(0, "127.0.0.1", resolve));
+  const upstreamPort = (upstream.address() as import("node:net").AddressInfo).port;
+  const server = await createServer({ configFile: false, optimizeDeps: { noDiscovery: true }, appType: "custom",
+    plugins: [new TestAppApiProxy(`http://127.0.0.1:${upstreamPort}`).toVitePlugin()], server: { host: "127.0.0.1", port: 0 } });
+  try {
+    await server.listen();
+    const base = `127.0.0.1:${(server.httpServer!.address() as import("node:net").AddressInfo).port}`;
+    const path = "/client/v1/sessions/s/live/c/relay";
+    const socket = new WebSocket(`ws://${base}${path}`, { headers: { origin: `http://${base}`, cookie: "private-cookie", authorization: "Bearer edge-secret" } });
+    const reply = await new Promise<string>((resolve, reject) => {
+      socket.on("open", () => socket.send("auth"));
+      socket.on("message", data => resolve(String(data)));
+      socket.on("error", reject);
+    });
+    socket.close();
+    expect(reply).toBe("echo:auth");
+    expect(seen[0]!.origin).toBe(`https://${base}`);
+    expect(seen[0]!.cookie).toBeUndefined();
+    expect(seen[0]!.authorization).toBeUndefined();
+    const refused = new WebSocket(`ws://${base}${path}`, { headers: { origin: "https://attacker.example" } });
+    await new Promise<void>(resolve => { refused.on("error", () => resolve()); refused.on("close", () => resolve()); });
+    expect(seen).toHaveLength(1);
+  } finally { await server.close(); relays.close(); await new Promise<void>(resolve => upstream.close(() => resolve())); }
+});

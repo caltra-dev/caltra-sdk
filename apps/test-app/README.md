@@ -71,6 +71,16 @@ Echo waits 1.5 seconds to make progress visible; failure intentionally returns a
 The seed is idempotent, grants demo tools to the development workspace audience, and keeps
 `records.update` ungranted. Do not hard-code action IDs: manifest publication versions them.
 
+## Live (GPT Live and Gemini Live)
+
+Settings → **Live model** shows the model the runtime reports and switches the hosted assistant between **GPT Live** and **Gemini Live** for new calls. In Real Caltra API mode the demo server calls the server API (`PATCH …/agents/:id/live-settings` with `live_model`, keeping the current reasoning model and choosing the voice `marin` for GPT Live or `Kore` for Gemini Live, since voices are not part of that API). Models the environment has no provider credential for are listed as not configured. **Allow camera (Gemini Live)** sets the runtime's `video_enabled`; **Start with video** passes `live={{ startWithVideo: true }}` to CaltraChat. During a Gemini Live call with video, the call bar shows **Start video / Stop video** and a self-preview. GPT Live stays voice only.
+
+Real Gemini calls need an API that has the relay and a Gemini key; production does not, so do not point this at `https://api.caltra.dev` to try it. Use the combined Caltra/SDK Sprite preview. Its gateway must forward WebSocket upgrades for `/client/v1/sessions/*/live/*/relay`; the demo's same-origin proxy forwards them with the browser's origin and strips cookies and edge credentials.
+
+In **Local stub** mode Live is simulated and labelled as such: Gemini Live goes through the real SDK relay code against a stub relay that answers about every three seconds of speech with a short tone and a transcript counting received camera frames; GPT Live (WebRTC) is not simulated and reports that when a call starts. The stub keeps its Live settings in memory.
+
+Browsers allow the microphone and camera only in secure contexts (HTTPS or `localhost`). A page that embeds the demo or CaltraChat in an iframe needs `allow="microphone; camera"`, and a restrictive `Permissions-Policy` must allow both.
+
 ## Local API stub scenarios
 
 Send `/compact` in Local stub mode to see **Summarizing earlier messages…** with a pulsing dot. After about five seconds, the row becomes an **Earlier messages summarized** divider above the reply. Send `/compact fail` to see the warning state. Reload the session to check that each outcome remains in history. These commands exercise CaltraClient's HTTP history and SSE subscriptions through the bundled CaltraChat.
