@@ -49,6 +49,33 @@ describe("TestAppAuthorizationProxy", () => {
     })).toThrow();
   });
 
+  it("provisions the configured demo owner’s Codex runtime without touching hosted capabilities", async () => {
+    const workspaceId = "20000000-0000-4000-8000-000000000001";
+    const agent = { id: "30000000-0000-4000-8000-000000000003", name: "SDK demo Codex" };
+    const fetchImplementation = vi.fn(async () => Response.json({ ...agent, internal: "server-only" }));
+    const proxy = new TestAppAuthorizationProxy(new TestAppServerConfig({
+      CALTRA_API_KEY: "csk_test",
+      CALTRA_API_URL: "http://api.caltra",
+      CALTRA_TENANT_USER_EXTERNAL_ID: "sdk-user",
+      CALTRA_WORKSPACE_ID: workspaceId,
+    }), fetchImplementation);
+
+    await expect(proxy.resolveCodexAgent()).resolves.toEqual(agent);
+    expect(fetchImplementation).toHaveBeenCalledExactlyOnceWith(
+      `http://api.caltra/server/v1/workspaces/${workspaceId}/agents/get`,
+      expect.objectContaining({
+        method: "POST",
+        headers: expect.objectContaining({ authorization: "Bearer csk_test" }),
+        body: JSON.stringify({
+          kind: "openai_agents_api",
+          external_id: "sdk-demo-codex",
+          owner: { tenant_user_external_id: "sdk-user" },
+          create_if_missing: { name: agent.name },
+        }),
+      }),
+    );
+  });
+
   it("uses npm command-line options ahead of matching environment values", () => {
     const config = new TestAppServerConfig({
       CALTRA_API_KEY: "csk_from_env",
@@ -116,6 +143,12 @@ describe("Browser tools switch", () => {
       });
       expect(response.status).toBe(200);
       expect(await (await fetch(endpoint)).json()).toEqual({ browser: true });
+      const codex = new URL(`${base}api/codex-agent`, origin);
+      expect((await fetch(codex)).status).toBe(405);
+      expect((await fetch(codex, { method: "POST", headers: { origin: "https://different.example" } })).status).toBe(403);
+      const codexResponse = await fetch(codex, { method: "POST", headers: { origin } });
+      expect(codexResponse.status).toBe(200);
+      expect(await codexResponse.json()).toEqual(await agentResponse().json());
     } finally {
       await server.close();
     }

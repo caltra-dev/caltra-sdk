@@ -1,5 +1,8 @@
 import { CaltraServerClient } from "@caltra/server";
+import { z } from "zod";
 import type { TestAppServerConfig } from "./config.js";
+
+const CodexAgentSchema = z.object({ id: z.uuid(), name: z.string().min(1) });
 
 export interface TestAppClientAuthorizationResponse {
   authorization_code: string;
@@ -19,6 +22,25 @@ export class TestAppAuthorizationProxy {
 
   browserToolsState(): boolean | null {
     return this.browserTools;
+  }
+
+  /** Resolves a separate Codex runtime for the demo user without changing the hosted assistant. */
+  async resolveCodexAgent(): Promise<z.infer<typeof CodexAgentSchema>> {
+    const workspaceId = await this.resolveWorkspace();
+    const response = await this.fetchImplementation(
+      `${this.config.apiUrl}/server/v1/workspaces/${encodeURIComponent(workspaceId)}/agents/get`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${this.config.apiKey}`, "content-type": "application/json" },
+        body: JSON.stringify({
+          kind: "openai_agents_api",
+          external_id: "sdk-demo-codex",
+          owner: { tenant_user_external_id: this.config.tenantUserExternalId },
+          create_if_missing: { name: "SDK demo Codex" },
+        }),
+      },
+    );
+    if (!response.ok) throw new Error(`Codex provisioning failed with HTTP ${response.status}.`);
+    return CodexAgentSchema.parse(await response.json());
   }
 
   /**
