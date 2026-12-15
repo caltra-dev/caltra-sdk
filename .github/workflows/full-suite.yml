@@ -49,11 +49,11 @@ jobs:
       - run: npm run typecheck --workspace=@caltra/test-app
       - run: npm test --workspace=@caltra/test-app
       - run: npm run build --workspace=@caltra/test-app
-      - run: npm run test:e2e --workspace=@caltra/test-app
       - name: Install the tarballs into a clean consumer
         run: >-
           node packages/dev-tools/src/release.ts consumer-smoke --manifest packed/manifest.json
           --directory "$RUNNER_TEMP/consumer" --import @caltra/server,@caltra/server/fastify,@caltra/client
+      - run: npm run test:e2e --workspace=@caltra/test-app
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
         with:
