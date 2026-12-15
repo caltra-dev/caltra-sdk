@@ -39,11 +39,6 @@ declaration. Both `validate` and `release-mode` should be required checks.
   publishes nothing. Use it for risky releases, such as protocol, authentication,
   or major dependency changes, or after a run of fast releases.
 
-  As of 2026-12-15, 21 of the 33 Playwright tests fail on `main` itself: they
-  were already stale before the full suite ran them in CI, and they fail the same
-  way against workspace source and against packed tarballs. Until they are fixed,
-  a full release fails before publication. Fix the tests; do not skip them.
-
 There is no default mode. `packages/dev-tools/src/release.ts` is the only parser
 of `Release-Mode:` lines, and the PR check and the publication workflow share
 it. It deliberately does not use Git trailer parsing: when the branch commits
