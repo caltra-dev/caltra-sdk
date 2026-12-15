@@ -274,8 +274,8 @@ function SelfPreview({ stream, compact, onSwitchCamera }: { stream: MediaStream;
   useEffect(() => {
     const element = video.current;
     if (!element) return;
+    // autoPlay starts the muted preview once the stream is attached.
     element.srcObject = stream;
-    void element.play?.().catch(() => undefined);
     return () => { element.srcObject = null; };
   }, [stream]);
   return (

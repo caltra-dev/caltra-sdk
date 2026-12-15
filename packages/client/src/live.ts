@@ -66,8 +66,8 @@ export class CaltraLive {
       const open = connection && ['starting','active','ending'].includes(connection.status);
       const relay=Boolean(this.client.startLiveRelay&&this.client.getLiveRelayAccess);
       this.videoAvailable=transport==='relay'&&relay&&video===true;
-      // An idle call reflects the runtime's current video setting; a running call keeps its camera unless video was turned off.
-      if(this.snapshot.status==='idle'||!this.videoAvailable)this.resetVideo();
+      // Only an idle call follows the runtime's current setting; a running call keeps the video its relay pinned at ready.
+      if(this.snapshot.status==='idle')this.resetVideo();
       this.update({enabled:(enabled??false)&&(transport!=='relay'||relay),elsewhere:Boolean(open&&connection.id!==this.owner?.connectionId),transport,model});
       if(!this.owner || connection?.id!==this.owner.connectionId) return false;
       const { status, end_code: endCode } = connection;
