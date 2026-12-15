@@ -16,6 +16,8 @@ await caltra.agents.updateLiveSettings({
 });
 ```
 
+To switch a runtime between GPT Live and Gemini Live, add `liveModel: "gpt-live-1.1"` or `liveModel: "gemini-4-live"`; omit it to keep the current model. Voices belong to the model, for example `"marin"` for GPT Live and `"Kore"` for Gemini Live. `videoEnabled: true` lets Gemini Live calls share the caller's camera; GPT Live stays voice only. The response adds `liveModel`, `videoEnabled` and `availableLiveModels` (each with `available: false` when the environment has no provider credential for it); against an API that predates them they read as `null`, `false` and `[]`.
+
 Updates require explicit `enabled`, `platformModelId` and `voice` fields. Enabling requires an eligible model and voice; disabling may retain saved choices. Disabling ends active calls through server recovery. Model and voice changes apply to new calls. These methods preserve reasoning defaults and other capabilities, and never return provider credentials. They require the API version containing the Live settings endpoints; they are not yet published in a package release.
 
 ```ts
