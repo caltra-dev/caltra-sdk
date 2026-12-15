@@ -91,6 +91,17 @@ export interface CaltraChatPresentationProps {
   /** Hide the panel without disposing its session or draft. */
   hidden?: boolean;
   submitMode?: CaltraComposerProps["submitMode"];
+  /** Live call options. Video applies only to runtimes whose Live model accepts a camera (Gemini Live). */
+  live?: CaltraChatLiveOptions;
+}
+
+export interface CaltraChatLiveOptions {
+  /**
+   * Ask for the camera when the call starts. Defaults to false; ignored on GPT Live or when the
+   * runtime has video off. A refused camera never blocks the voice call. Host pages that set a
+   * Permissions-Policy, or embed the chat in an iframe, must allow camera as well as microphone.
+   */
+  startWithVideo?: boolean;
 }
 
 export type CaltraChatProps = CaltraChatSource & CaltraChatPresentationProps;
@@ -154,7 +165,8 @@ function ChatSession(props: CaltraChatProps) {
     viewportProps={slotProps.viewport} composerInputProps={slotProps.composerInput} submitMode={submitMode} />,
   [nativeComponents, props.autoFocus, slotProps.viewport, slotProps.composerInput, submitMode]);
   const Connection = components.Connection ?? CaltraConnection;
-  const liveContext=useMemo(()=>({live:session.live,Controls:components.ComposerControls}),[session.live,components.ComposerControls]);
+  const startWithVideo=props.live?.startWithVideo===true;
+  const liveContext=useMemo(()=>({live:session.live,Controls:components.ComposerControls,startWithVideo}),[session.live,components.ComposerControls,startWithVideo]);
   return <CaltraLiveContext.Provider value={liveContext}><AssistantRuntimeProvider runtime={runtime}>
     <ThreadLocaleProvider value={props.locale ?? "en"}><ThreadTextOverrides.Provider value={textOverrides}>
     <ChatSlots.Provider value={slots}>

@@ -1,7 +1,7 @@
 "use client";
 
-import { useId, type ComponentProps } from "react";
-import { MicIcon, MicOffIcon, PhoneOffIcon } from "lucide-react";
+import { useEffect, useId, useRef, type ComponentProps } from "react";
+import { MicIcon, MicOffIcon, PhoneOffIcon, SwitchCameraIcon, VideoIcon, VideoOffIcon } from "lucide-react";
 import { cn } from "../../../lib/utils.js";
 import { ghostButton, mono, paper } from "./surfaces.js";
 import { clamp } from "../utils/range.js";
@@ -36,6 +36,10 @@ export function VoiceConversation({
   onToggleMute,
   onInterrupt,
   onEnd,
+  video,
+  onToggleVideo,
+  videoStream,
+  onSwitchCamera,
   showStatusText = true,
   layout = "card",
   className,
@@ -50,6 +54,7 @@ export function VoiceConversation({
   | "onToggleMute"
   | "onInterrupt"
   | "onEnd"
+  | "onToggleVideo"
 > & {
   mode: VoiceMode;
   amplitude: number;
@@ -58,6 +63,14 @@ export function VoiceConversation({
   onToggleMute?: () => void;
   onInterrupt?: () => void;
   onEnd?: () => void;
+  /** Camera state; omit when the call cannot carry video, which hides the video button. */
+  video?: "off" | "starting" | "on";
+  /** Omit to show the video button disabled, e.g. while the call is still connecting. */
+  onToggleVideo?: () => void;
+  /** Self-preview shown above the call controls while the camera runs. */
+  videoStream?: MediaStream | null;
+  /** Shown on the preview when the device has more than one camera. */
+  onSwitchCamera?: () => void;
   /** Keep the status accessible while allowing a dot-only visual presentation. */
   showStatusText?: boolean;
   /** The compact composer layout shares the existing chat transcript. */
@@ -68,19 +81,21 @@ export function VoiceConversation({
   const level = clamp(amplitude, 0, 1);
   const active = mode === "listening" || mode === "speaking";
   const canInterrupt = mode === "speaking" && onInterrupt !== undefined;
+  const videoActive = video === "on" || video === "starting";
 
   return (
     <div
       data-slot="voice-conversation"
       className={cn(
         compact
-          ? "flex w-full shrink-0 items-center justify-center gap-3"
+          ? cn("flex w-full shrink-0 items-center justify-center gap-3", videoStream && "flex-wrap")
           : cn(paper, "flex w-full max-w-xs flex-col items-center gap-4 rounded-[28px] px-5 py-5"),
         className,
       )}
 
       {...props}
     >
+      {videoStream && <SelfPreview stream={videoStream} compact={compact} onSwitchCamera={onSwitchCamera} />}
       {compact ? (
         <span className="caltra-voice-signal" data-mode={mode} data-muted={muted || undefined} aria-hidden="true">
           <span className="caltra-voice-signal__body" style={{ transform: `scale(${0.63 + (active ? Math.sqrt(level) * 0.37 : 0)})` }}>
@@ -219,6 +234,26 @@ export function VoiceConversation({
             <MicIcon className={compact ? "size-5" : "size-4"} />
           )}
         </button>
+        {video && <button
+          type="button"
+          aria-label={videoActive ? "Stop video" : "Start video"}
+          aria-pressed={videoActive}
+          aria-busy={video === "starting"}
+          onClick={onToggleVideo}
+          disabled={!onToggleVideo}
+          className={cn(
+            ghostButton,
+            "disabled:pointer-events-none disabled:opacity-30",
+            compact ? "size-11" : "size-10",
+            videoActive && "bg-foreground/[0.08] text-foreground/90",
+          )}
+        >
+          {videoActive ? (
+            <VideoIcon className={compact ? "size-5" : "size-4"} />
+          ) : (
+            <VideoOffIcon className={compact ? "size-5" : "size-4"} />
+          )}
+        </button>}
         <button
           type="button"
           aria-label="End the call"
@@ -229,6 +264,31 @@ export function VoiceConversation({
           <PhoneOffIcon className={compact ? "size-5" : "size-4"} />
         </button>
       </div>
+    </div>
+  );
+}
+
+/** Small muted self-view of the shared camera; the stream itself is owned by the Live call. */
+function SelfPreview({ stream, compact, onSwitchCamera }: { stream: MediaStream; compact: boolean; onSwitchCamera?: () => void }) {
+  const video = useRef<HTMLVideoElement>(null);
+  useEffect(() => {
+    const element = video.current;
+    if (!element) return;
+    element.srcObject = stream;
+    void element.play?.().catch(() => undefined);
+    return () => { element.srcObject = null; };
+  }, [stream]);
+  return (
+    <div data-slot="voice-conversation-preview" className={cn("relative overflow-hidden rounded-2xl bg-black", compact ? "order-first mx-auto h-24 basis-full sm:h-28" : "h-28 w-full")} style={compact ? { maxWidth: "10rem" } : undefined}>
+      <video ref={video} muted playsInline autoPlay aria-label="Your camera" className="size-full object-cover" />
+      {onSwitchCamera && <button
+        type="button"
+        aria-label="Switch camera"
+        onClick={onSwitchCamera}
+        className="absolute right-1.5 bottom-1.5 flex size-8 items-center justify-center rounded-full bg-black/55 text-white transition-opacity hover:opacity-90"
+      >
+        <SwitchCameraIcon className="size-4" />
+      </button>}
     </div>
   );
 }

@@ -4,7 +4,7 @@ import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { CaltraApiError, CaltraSessionRuntime, type CaltraSessionMessage, type CaltraLive, type CaltraLiveSnapshot } from "@caltra/client";
 import { createCaltraTheme } from "../src/themes/index.js";
 import { CaltraChat, CaltraConnection } from "../src/ui/chat.js";
-import { CaltraCallPanel, CaltraLiveContext } from "../src/ui/live.js";
+import { CaltraCallPanel, CaltraComposerControls, CaltraLiveContext } from "../src/ui/live.js";
 import { defaultCaltraChatLabels } from "../src/ui/labels.js";
 
 beforeAll(() => {
@@ -467,7 +467,8 @@ it('keeps the draft and viewport visible while connecting and cancels from the L
 });
 
 it('keeps the regular transcript visible through Live without duplicating speech beside its composer',()=>{
- let snapshot:CaltraLiveSnapshot={enabled:true,status:'connecting',muted:false,elsewhere:false,error:null,playbackBlocked:false,amplitude:0,speaking:false,transcript:[{id:'speech',role:'user',text:'Recorded speech'}]};
+ let snapshot:CaltraLiveSnapshot={enabled:true,status:'connecting',muted:false,elsewhere:false,error:null,playbackBlocked:false,amplitude:0,speaking:false,transcript:[{id:'speech',role:'user',text:'Recorded speech'}],
+  model:'gpt-live-1.1',transport:'webrtc',video:'unavailable',videoError:null,videoStream:null,canSwitchCamera:false};
  const listeners=new Set<()=>void>();
  const live={getSnapshot:()=>snapshot,subscribe:(listener:()=>void)=>{listeners.add(listener);return()=>listeners.delete(listener);},stop:vi.fn(),setMuted:vi.fn()} as unknown as CaltraLive;
  const update=(status:CaltraLiveSnapshot['status'])=>act(()=>{snapshot={...snapshot,status};listeners.forEach(listener=>listener());});
@@ -484,6 +485,60 @@ it('keeps the regular transcript visible through Live without duplicating speech
  update('idle');expect(screen.getByRole('textbox')).toBe(input);
  expect(screen.queryByRole('button',{name:'End the call'})).toBeNull();
  expect((input as HTMLInputElement).value).toBe('Preserved draft');
+});
+
+function fakeLive(initial:Partial<CaltraLiveSnapshot>) {
+ let snapshot:CaltraLiveSnapshot={enabled:true,status:'active',muted:false,elsewhere:false,error:null,playbackBlocked:false,amplitude:0,speaking:false,transcript:[],
+  model:'gemini-4-live',transport:'relay',video:'off',videoError:null,videoStream:null,canSwitchCamera:false,...initial};
+ const listeners=new Set<()=>void>();
+ const live={getSnapshot:()=>snapshot,subscribe:(listener:()=>void)=>{listeners.add(listener);return()=>listeners.delete(listener);},
+  start:vi.fn(async()=>undefined),stop:vi.fn(),setMuted:vi.fn(),startVideo:vi.fn(async()=>undefined),stopVideo:vi.fn(),switchCamera:vi.fn(async()=>undefined)};
+ const update=(next:Partial<CaltraLiveSnapshot>)=>act(()=>{snapshot={...snapshot,...next};listeners.forEach(listener=>listener());});
+ return {live,update};
+}
+
+describe('Live video',()=>{
+ it('places the video control between mute and end, enabled only once the call is active',()=>{
+  const {live,update}=fakeLive({status:'connecting'});
+  render(<CaltraLiveContext.Provider value={{live:live as unknown as CaltraLive}}><CaltraCallPanel/></CaltraLiveContext.Provider>);
+  const buttons=screen.getAllByRole('button').map(button=>button.getAttribute('aria-label'));
+  expect(buttons).toEqual(['Turn the microphone off','Start video','End the call']);
+  expect((screen.getByRole('button',{name:'Start video'}) as HTMLButtonElement).disabled).toBe(true);
+  update({status:'active'});
+  fireEvent.click(screen.getByRole('button',{name:'Start video'}));expect(live.startVideo).toHaveBeenCalledOnce();
+  update({video:'on',videoStream:{} as MediaStream,canSwitchCamera:true});
+  expect(screen.getByLabelText('Your camera')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button',{name:'Switch camera'}));expect(live.switchCamera).toHaveBeenCalledOnce();
+  fireEvent.click(screen.getByRole('button',{name:'Stop video'}));expect(live.stopVideo).toHaveBeenCalledOnce();
+  update({video:'off',videoStream:null,canSwitchCamera:false,videoError:'Allow camera access to share video. Voice continues.'});
+  expect(screen.queryByLabelText('Your camera')).toBeNull();
+  expect(screen.getAllByRole('status').some(status=>status.textContent?.includes('Voice continues'))).toBe(true);
+ });
+ it('shows no video control on GPT Live',()=>{
+  const {live}=fakeLive({video:'unavailable',transport:'webrtc',model:'gpt-live-1.1'});
+  render(<CaltraLiveContext.Provider value={{live:live as unknown as CaltraLive}}><CaltraCallPanel/></CaltraLiveContext.Provider>);
+  expect(screen.queryByRole('button',{name:'Start video'})).toBeNull();
+  expect(screen.getByRole('button',{name:'End the call'})).toBeTruthy();
+ });
+ it('starts with video only when the chat asks for it',()=>{
+  const {live}=fakeLive({status:'idle'});
+  const view=render(<CaltraLiveContext.Provider value={{live:live as unknown as CaltraLive,startWithVideo:true}}><CaltraComposerControls/></CaltraLiveContext.Provider>);
+  fireEvent.click(screen.getByRole('button',{name:'Start Live'}));expect(live.start).toHaveBeenLastCalledWith({video:true});
+  view.unmount();
+  render(<CaltraLiveContext.Provider value={{live:live as unknown as CaltraLive}}><CaltraComposerControls/></CaltraLiveContext.Provider>);
+  fireEvent.click(screen.getByRole('button',{name:'Start Live'}));expect(live.start).toHaveBeenLastCalledWith({video:false});
+ });
+ it('passes startWithVideo from CaltraChat to the Live call',async()=>{
+  const f=fixture();
+  const runtime=new CaltraSessionRuntime({...f.client,getLiveConnection:async()=>({enabled:true,connection:null,transport:'relay',video:true}),startLiveConnection:vi.fn(),stopLiveConnection:vi.fn(),startLiveRelay:vi.fn(),getLiveRelayAccess:vi.fn()} as never,'live-video');
+  const start=vi.spyOn(runtime.live!,'start').mockResolvedValue(undefined);
+  const view=render(<CaltraChat runtime={runtime} live={{startWithVideo:true}}/>);
+  try {
+   const starting=runtime.start();await f.resolve('Saved conversation');await starting;
+   fireEvent.click(await screen.findByRole('button',{name:'Start Live'}));
+   expect(start).toHaveBeenCalledWith({video:true});
+  } finally { view.unmount();await runtime.stop(); }
+ });
 });
 
 it('keeps automatic recovery silent but exposes retry after connection failure',async()=>{
