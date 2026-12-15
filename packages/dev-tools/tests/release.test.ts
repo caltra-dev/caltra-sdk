@@ -74,7 +74,7 @@ describe("pull request release-mode declaration", () => {
     expect(resolvePullRequest(fixture.repository, base, head, "")).toEqual({ transitions: [], releaseMode: undefined });
   });
 
-  it("reads the final-paragraph trailer after the attribution footer, with CRLF bodies", () => {
+  it("reads a Release-Mode line after the attribution footer, with CRLF bodies", () => {
     const fixture = new Fixture();
     const base = fixture.git("rev-parse", "HEAD");
     fixture.bump("client", "@caltra/client", "1.1.0");
@@ -88,12 +88,27 @@ describe("pull request release-mode declaration", () => {
   });
 
   it.each([
+    // The shape caltra-dev/caltra#93 squash-merged with: GitHub appends its co-author footer after the PR body.
+    ["followed by GitHub's squash footer", `Summary\n\nRelease-Mode: fast\n\n---------\n\nCo-authored-by: Claude <noreply@anthropic.com>`, "fast"],
+    ["in the middle of the description", "Summary\n\nRelease-Mode: full\n\nMore text\n\n- a list item", "full"],
+    ["inside the footer paragraph", `Summary\n\n${footer}\nRelease-Mode: fast`, "fast"],
+    ["the first line", "Release-Mode: fast\nSummary", "fast"],
+  ])("reads the declaration when it is %s", (_case, description, mode) => {
+    const fixture = new Fixture();
+    const base = fixture.git("rev-parse", "HEAD");
+    fixture.bump("client", "@caltra/client", "1.0.1");
+    const head = fixture.commit("Bump client");
+    expect(resolvePullRequest(fixture.repository, base, head, description).releaseMode).toBe(mode);
+  });
+
+  it.each([
     ["missing", "Summary only", /declares no release mode/u],
-    ["inside the footer paragraph", `Summary\n\n${footer}\nRelease-Mode: fast`, /declares no release mode/u],
-    ["not in the final paragraph", "Release-Mode: fast\n\nMore text", /declares no release mode/u],
+    ["only mentioned mid-line", "Summary\n\nThis PR uses Release-Mode: fast for the client.\n\n`Release-Mode: full`", /declares no release mode/u],
+    ["indented", "Summary\n\n  Release-Mode: fast", /declares no release mode/u],
     ["unknown", "Summary\n\nRelease-Mode: quick", /unknown release mode: quick/u],
     ["unknown casing", "Summary\n\nRelease-Mode: Fast", /unknown release mode: Fast/u],
     ["contradictory", "Summary\n\nRelease-Mode: fast\nRelease-Mode: full", /conflicting release modes/u],
+    ["contradictory across paragraphs", "Release-Mode: full\n\nSummary\n\nRelease-Mode: fast\n\n---------\n\nCo-authored-by: A <a@example.com>", /conflicting release modes/u],
   ])("fails closed when the declaration is %s", (_case, description, error) => {
     const fixture = new Fixture();
     const base = fixture.git("rev-parse", "HEAD");
@@ -143,7 +158,18 @@ describe("release-branch push resolution", () => {
     });
   });
 
-  it("fails before publication when any release commit lacks a valid trailer", () => {
+  it("reads a squash-merge commit whose GitHub co-author footer follows the declaration", () => {
+    const fixture = new Fixture();
+    const before = fixture.git("rev-parse", "HEAD");
+    fixture.bump("client", "@caltra/client", "1.1.0");
+    const after = fixture.commit("Release client (#93)\n\nSummary\n\nRelease-Mode: fast\n\n---------\n\nCo-authored-by: Claude <noreply@anthropic.com>");
+    expect(resolvePush(fixture.repository, before, after)).toEqual({
+      releaseMode: "fast",
+      packages: [{ name: "@caltra/client", version: "1.1.0" }],
+    });
+  });
+
+  it("fails before publication when any release commit lacks a valid declaration", () => {
     const fixture = new Fixture();
     const before = fixture.git("rev-parse", "HEAD");
     fixture.bump("client", "@caltra/client", "1.1.0");
