@@ -10,7 +10,6 @@ on:
         required: true
         type: string
   workflow_dispatch: {}
-  pull_request: {}  # TEMPORARY: exercise the full suite on this PR; reverted before review
 
 permissions:
   contents: read
