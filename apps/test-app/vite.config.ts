@@ -28,6 +28,6 @@ export default defineConfig(({ command, mode }) => {
     server: { allowedHosts: [".sprites.app", ...(previewHost ? ["relay.sprites.dev"] : [])] },
     // @caltra/react's UI entry imports CSS. A workspace link is inlined automatically, but an
     // installed package (the full suite tests the packed tarballs) must be inlined explicitly.
-    test: { server: { deps: { inline: [/^@caltra\//u] } } },
+    test: { server: { deps: { inline: [/[\\/]@caltra[\\/]/u] } } },
   };
 });
