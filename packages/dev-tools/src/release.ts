@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Typed SDK release resolver. It is the only parser of `Release-Mode` trailers.
+// Typed SDK release resolver. It is the only parser of `Release-Mode:` declaration lines.
 //
 // The module imports only Node.js built-ins, so release workflows run it with Node's type
 // stripping (`node packages/dev-tools/src/release.ts ...`) without installing dependencies.
@@ -42,7 +42,7 @@ export class ReleaseError extends Error {
   override readonly name = "ReleaseError";
 }
 
-const trailerKey = "release-mode";
+const declarationPrefix = "Release-Mode:";
 const zeroRevision = /^0+$/u;
 const versionPattern = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/u;
 
@@ -125,18 +125,6 @@ export class GitRepository {
     return this.git(["log", "-1", "--format=%B", commit]);
   }
 
-  /** Trailers of a message's final paragraph, exactly as `git interpret-trailers --parse` reads them. */
-  trailers(message: string): Array<{ key: string; value: string }> {
-    const normalized = message.replace(/\r\n?/gu, "\n");
-    return this.git(["interpret-trailers", "--parse", "--no-divider"], normalized)
-      .split("\n")
-      .filter(Boolean)
-      .map((line) => {
-        const separator = line.indexOf(":");
-        return { key: line.slice(0, separator).trim(), value: line.slice(separator + 1).trim() };
-      });
-  }
-
   publishablePackages(revision: string): Map<string, PublishablePackage> {
     const packages = new Map<string, PublishablePackage>();
     const entries = this.git(["ls-tree", "--name-only", `${revision}:packages`]).split("\n").filter(Boolean);
@@ -212,17 +200,20 @@ export function orderByDependencies<T extends { readonly name: string }>(
 }
 
 /**
- * Reads the single `Release-Mode` declaration of a PR description or commit message. Fails when it
- * is missing, unknown, or contradictory. Repeating the same value is accepted.
+ * Reads the `Release-Mode` declaration of a PR description or commit message: every line that starts
+ * with `Release-Mode:`, wherever it is. It deliberately does not use Git trailer parsing, because a
+ * squash merge can append GitHub's `---------` / `Co-authored-by:` footer after the PR body. A mention
+ * later in a line does not count. Fails when no line declares a mode, or a value is unknown or
+ * contradictory. Repeating the same value is accepted.
  */
-export function declaredReleaseMode(repository: GitRepository, message: string, source: string): ReleaseMode {
-  const values = repository.trailers(message)
-    .filter((trailer) => trailer.key.toLowerCase() === trailerKey)
-    .map((trailer) => trailer.value);
+export function declaredReleaseMode(message: string, source: string): ReleaseMode {
+  const values = message.split(/\r\n?|\n/u)
+    .filter((line) => line.startsWith(declarationPrefix))
+    .map((line) => line.slice(declarationPrefix.length).trim());
   if (values.length === 0) {
     throw new ReleaseError(
-      `${source} changes a release trigger but declares no release mode. End it with a final paragraph that is only `
-      + "`Release-Mode: fast` or `Release-Mode: full`, after any attribution footer.",
+      `${source} changes a release trigger but declares no release mode. Add a line that starts with `
+      + "`Release-Mode: fast` or `Release-Mode: full`.",
     );
   }
   const unknown = values.filter((value) => !releaseModes.includes(value as ReleaseMode));
@@ -251,7 +242,7 @@ export interface PullRequestResolution {
 export function resolvePullRequest(repository: GitRepository, base: string, head: string, description: string): PullRequestResolution {
   const transitions = versionTransitions(repository, base, head);
   if (transitions.length === 0) return { transitions, releaseMode: undefined };
-  return { transitions, releaseMode: declaredReleaseMode(repository, description, "The pull request description") };
+  return { transitions, releaseMode: declaredReleaseMode(description, "The pull request description") };
 }
 
 export interface PublicationResolution {
@@ -261,7 +252,7 @@ export interface PublicationResolution {
 
 /**
  * Release-branch push: every commit in `before..after` that changes a release trigger must carry its
- * own `Release-Mode` trailer; any `full` selects full mode. Publishes only increased versions.
+ * own `Release-Mode:` line; any `full` selects full mode. Publishes only increased versions.
  */
 export function resolvePush(repository: GitRepository, before: string, after: string): PublicationResolution {
   if (zeroRevision.test(before)) {
@@ -277,7 +268,7 @@ export function resolvePush(repository: GitRepository, before: string, after: st
     const parent = repository.firstParent(commit);
     if (parent === undefined) throw new ReleaseError(`Commit ${commit.slice(0, 12)} has no parent.`);
     if (versionTransitions(repository, parent, commit).length === 0) continue;
-    modes.push(declaredReleaseMode(repository, repository.message(commit), `Commit ${commit.slice(0, 12)}`));
+    modes.push(declaredReleaseMode(repository.message(commit), `Commit ${commit.slice(0, 12)}`));
   }
   const packages = versionTransitions(repository, base, head).map(({ name, to }) => ({ name, version: to }));
   if (packages.length === 0) return { releaseMode: modes.length > 0 ? combine(modes) : undefined, packages };
@@ -285,7 +276,7 @@ export function resolvePush(repository: GitRepository, before: string, after: st
 }
 
 function combine(modes: readonly ReleaseMode[]): ReleaseMode {
-  if (modes.length === 0) throw new ReleaseError("A version increase has no release-trigger commit with a Release-Mode trailer.");
+  if (modes.length === 0) throw new ReleaseError("A version increase has no release-trigger commit with a Release-Mode line.");
   return modes.includes("full") ? "full" : "fast";
 }
 

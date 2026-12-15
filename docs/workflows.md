@@ -15,14 +15,16 @@ end-to-end tests are not part of it: they belong to the full suite.
 `edited`, so fixing only the PR description re-runs it. It compares the PR merge
 commit with the base branch tip. A PR that changes the version of a publishable
 package (`packages/*/package.json` without `"private": true`), or adds one, must
-end its description with this final paragraph, after any attribution footer:
+declare its mode on a line of its own in the description:
 
 ```text
 Release-Mode: fast
 ```
 
-or `Release-Mode: full`. The check fails when that declaration is missing, has
-any other value (values are lowercase), or declares both. It also rejects a
+or `Release-Mode: full`. Any line that starts with `Release-Mode:` counts,
+wherever it is in the description; a mention later in a line does not. The
+check fails when no such line exists, a value is anything else (values are
+lowercase), or the lines declare both modes. It also rejects a
 version that does not increase. A PR without a version change needs no
 declaration. Both `validate` and `release-mode` should be required checks.
 
@@ -43,9 +45,11 @@ declaration. Both `validate` and `release-mode` should be required checks.
   a full release fails before publication. Fix the tests; do not skip them.
 
 There is no default mode. `packages/dev-tools/src/release.ts` is the only parser
-of `Release-Mode` trailers. It reads them with `git interpret-trailers`, so the
-declaration must be its own final paragraph: inside the same paragraph as a
-footer line, Git does not treat it as a trailer.
+of `Release-Mode:` lines, and the PR check and the publication workflow share
+it. It deliberately does not use Git trailer parsing: when the branch commits
+carry co-author trailers, a squash merge appends GitHub's `---------` and
+`Co-authored-by:` footer after the PR description, so the declaration is no
+longer the final paragraph.
 
 ## Publication
 
@@ -53,9 +57,9 @@ footer line, Git does not treat it as a trailer.
 No other push starts a workflow.
 
 1. `resolve` reads every commit in the pushed range. Each commit that changes a
-   publishable version must carry its own `Release-Mode` trailer; squash merges
+   publishable version must carry its own `Release-Mode:` line; squash merges
    copy the PR description into the commit message, so the PR declaration
-   arrives there. A missing, unknown, or conflicting trailer fails the run before
+   arrives there. A missing, unknown, or conflicting declaration fails the run before
    anything is packed. If several release commits land in one push, any `full`
    selects full mode. The run publishes the packages whose version increased over
    the push, in dependency order. A manifest edit without a version increase
@@ -82,7 +86,7 @@ A manual run of **Publish SDK packages** selects one package and requires the
 `release_mode` text input (`fast` or `full`; free text, because a choice input
 would preselect a default). It runs only from `main` and publishes the package's
 current version. Use it to retry a failed release or publish a direct commit
-without a trailer. A manual run of **Full SDK suite** packs the selected ref and
+without a `Release-Mode:` line. A manual run of **Full SDK suite** packs the selected ref and
 runs the full suite without publishing anything.
 
 | Event or input | Result |
@@ -111,7 +115,7 @@ covers the resolver and the registry verification.
 Squash merges use the PR title and description as the commit message
 (`squash_merge_commit_title=PR_TITLE`, `squash_merge_commit_message=PR_BODY`).
 Merge commits and rebase merges carry the branch commits' messages instead, so
-each release commit then needs its own trailer, or the publication fails closed.
+each release commit then needs its own `Release-Mode:` line, or the publication fails closed.
 
 On 2026-10-21, `@caltra/assistant-ui` 0.1.0 was first published interactively, then its package-specific GitHub trusted publisher was created for `caltra-dev/caltra-sdk` and `publish.yml`. Client 0.10.0 and React 0.11.0 were published through that workflow. All three registry integrities matched the prepublication artifacts.
 
