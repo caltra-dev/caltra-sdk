@@ -1,0 +1,33 @@
+name: Release policy
+
+# Checks the PR description's Release-Mode declaration. `edited` re-runs it when only the
+# description changes. It needs Git and Node.js only, so it does not install dependencies.
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  release-mode:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      # The PR merge commit and its first parent, the base branch tip.
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: "24"
+          package-manager-cache: false
+      - name: Check the Release-Mode declaration
+        env:
+          RELEASE_PR_DESCRIPTION: ${{ github.event.pull_request.body }}
+        run: node packages/dev-tools/src/release.ts pr --base HEAD^1 --head HEAD

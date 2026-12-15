@@ -1,3 +1,4 @@
+/// <reference types="vitest/config" />
 import react from "@vitejs/plugin-react";
 import { defineConfig, loadEnv } from "vite";
 import { TestAppApiProxy } from "./server/api_proxy.js";
@@ -25,5 +26,8 @@ export default defineConfig(({ command, mode }) => {
     define: { __CALTRA_API_URL__: JSON.stringify(apiUrl), __CALTRA_REAL_API_AVAILABLE__: JSON.stringify(connections.realApiAvailable), __CALTRA_DEFAULT_CONNECTION__: JSON.stringify(connections.defaultConnection) },
     plugins,
     server: { allowedHosts: [".sprites.app", ...(previewHost ? ["relay.sprites.dev"] : [])] },
+    // @caltra/react's UI entry imports CSS. A workspace link is inlined automatically, but an
+    // installed package (the full suite tests the packed tarballs) must be inlined explicitly.
+    test: { server: { deps: { inline: [/[\\/]@caltra[\\/]/u] } } },
   };
 });

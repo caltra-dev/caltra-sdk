@@ -1,6 +1,12 @@
 name: Publish SDK packages
 
+# A release-branch push that changes a publishable package version publishes the increased versions.
+# Every such commit declares Release-Mode: fast or full; the release resolver fails closed otherwise.
 on:
+  push:
+    branches: [main]
+    paths:
+      - packages/*/package.json
   workflow_dispatch:
     inputs:
       package:
@@ -12,36 +18,91 @@ on:
           - client
           - assistant-ui
           - react
+      release_mode:
+        # Free text on purpose: a choice input preselects its first option, which would be a default.
+        description: Release mode, fast or full (no default; the release resolver rejects anything else)
+        required: true
+        type: string
 
 permissions:
   contents: read
-  id-token: write
+
+concurrency:
+  group: publish-sdk
+  cancel-in-progress: false
 
 jobs:
-  publish:
+  resolve:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      publish: ${{ steps.release.outputs.publish }}
+      release_mode: ${{ steps.release.outputs.release_mode }}
+      packages: ${{ steps.release.outputs.packages }}
     steps:
-      - uses: actions/checkout@v6
-      - uses: actions/setup-node@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: "24"
+          package-manager-cache: false
+      - name: Resolve the release
+        id: release
+        env:
+          BEFORE: ${{ github.event.before }}
+          PACKAGE: ${{ inputs.package }}
+          RELEASE_MODE_INPUT: ${{ inputs.release_mode }}
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = push ]; then
+            node packages/dev-tools/src/release.ts push --before "$BEFORE" --after "$GITHUB_SHA"
+          else
+            node packages/dev-tools/src/release.ts dispatch --ref "$GITHUB_REF" --package "$PACKAGE"
+          fi
+
+  pack:
+    needs: resolve
+    if: needs.resolve.outputs.publish == 'true'
+    uses: ./.github/workflows/pack.yml
+
+  full-suite:
+    needs: [resolve, pack]
+    if: needs.resolve.outputs.publish == 'true' && needs.resolve.outputs.release_mode == 'full'
+    uses: ./.github/workflows/full-suite.yml
+    with:
+      artifact: ${{ needs.pack.outputs.artifact }}
+
+  publish:
+    needs: [resolve, pack, full-suite]
+    if: >-
+      ${{ !cancelled() && needs.resolve.outputs.publish == 'true' && needs.pack.result == 'success'
+      && (needs.full-suite.result == 'success'
+      || (needs.resolve.outputs.release_mode == 'fast' && needs.full-suite.result == 'skipped')) }}
+    runs-on: ubuntu-latest
+    # Includes up to 25 minutes waiting for the registry to serve the new versions.
+    timeout-minutes: 40
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: "24"
           registry-url: https://registry.npmjs.org
           package-manager-cache: false
       - name: Use the repository npm version
         run: npm install --global npm@11.19.0
-      - run: npm ci
-      - run: npm run typecheck
-      - run: npm test
-      - run: npm run build
-      - name: Publish server SDK
-        if: inputs.package == 'server'
-        run: npm publish --workspace=@caltra/server
-      - name: Publish client
-        if: inputs.package == 'client'
-        run: npm publish --workspace=@caltra/client
-      - name: Publish assistant-ui adapter
-        if: inputs.package == 'assistant-ui'
-        run: npm publish --workspace=@caltra/assistant-ui
-      - name: Publish React chat
-        if: inputs.package == 'react'
-        run: npm publish --workspace=@caltra/react
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ needs.pack.outputs.artifact }}
+          path: packed
+      - name: Publish the tested tarballs and wait until they are installable
+        env:
+          PACKAGES: ${{ needs.resolve.outputs.packages }}
+        run: >-
+          node packages/dev-tools/src/release.ts publish --manifest packed/manifest.json --packages "$PACKAGES"
+          --timeout-seconds 1500 --interval-seconds 15
