@@ -358,10 +358,20 @@ for (const viewport of [{ width: 360, height: 800 }, { width: 1280, height: 900 
     await expect(page.locator(messageSelector)).toHaveCount(40);
     await page.getByRole("textbox", { name: "Message input", exact: true }).fill("Keep this draft");
     const viewportElement = page.locator(viewportSelector);
-    // The native viewport scrolls smoothly; jump instantly so the position is settled before switching.
+    // The native viewport scrolls smoothly, and messages with content-visibility: auto take their real
+    // height once rendered, which moves scrollTop through scroll anchoring. Jump instantly, then record
+    // the position only after it stops moving.
     await viewportElement.evaluate(el => el.scrollTo({ top: 120, behavior: "instant" }));
-    await expect.poll(() => viewportElement.evaluate(el => el.scrollTop)).toBe(120);
-    const originalScroll = await viewportElement.evaluate(el => el.scrollTop);
+    const scrollTop = () => viewportElement.evaluate(el => el.scrollTop);
+    await expect.poll(async () => {
+      const first = await scrollTop();
+      await page.waitForTimeout(300);
+      return first === await scrollTop();
+    }).toBe(true);
+    const originalScroll = await scrollTop();
+    // Away from both ends, so a reset to the top or bottom would show.
+    expect(originalScroll).toBeGreaterThan(0);
+    expect(originalScroll).toBeLessThan(await viewportElement.evaluate(el => el.scrollHeight - el.clientHeight));
     // Compare with the settled initial load; appearance must add no history requests.
     const historyBeforeSwitching = historyRequests;
     expect(historyBeforeSwitching).toBeGreaterThan(0);
