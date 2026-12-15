@@ -31,3 +31,9 @@ it('selects the Live model and video while older fields stay explicit',async()=>
  expect(JSON.parse(String(init[1].body))).toEqual({enabled:true,platform_model_id:id,voice:'Kore',live_model:'gemini-4-live',video_enabled:true});
  expect(result).toMatchObject({liveModel:'gemini-4-live',videoEnabled:true,availableLiveModels:models});
 });
+it('reads the response the Caltra API actually sends, including its recording and configured-model fields',async()=>{
+ const fetch=vi.fn(async()=>Response.json({...wire,recording_enabled:true,configured_provider_model:'gpt-live-1',live_model:'gpt-live-1.1',video_enabled:false,
+  available_live_models:[{model:'gpt-live-1.1',name:'GPT Live 1.1',available:true}]}));
+ const client=new CaltraServerClient({apiKey:'test',fetch});
+ expect(await client.agents.getLiveSettings(target)).toMatchObject({enabled:true,voice:'marin',liveModel:'gpt-live-1.1',videoEnabled:false});
+});

@@ -35,6 +35,8 @@ export class CaltraAgentLiveSettingsClient {
     if(!response.ok)throw await CaltraServerError.fromResponse(response);
     // Strict so an unexpected (possibly credential-bearing) field is rejected; Live model fields are optional for older APIs.
     const result=z.object({enabled:z.boolean(),platform_model_id:z.uuid().nullable(),voice:z.string().nullable(),models:z.array(z.object({id:z.uuid(),name:z.string()}).strict()),
+      // The API has always also reported these two; they are accepted but not exposed.
+      recording_enabled:z.boolean().optional(),configured_provider_model:z.string().optional(),
       live_model:z.string().nullable().optional(),video_enabled:z.boolean().optional(),
       available_live_models:z.array(z.object({model:z.string(),name:z.string(),available:z.boolean()}).strict()).optional()}).strict().parse(await response.json());
     return {enabled:result.enabled,platformModelId:result.platform_model_id,voice:result.voice,models:result.models,
