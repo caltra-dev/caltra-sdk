@@ -178,9 +178,59 @@ describe('camera',()=>{
  it('keeps voice running when the camera is refused',async()=>{
   cameraAnswer=async()=>{throw new DOMException('denied','NotAllowedError');};
   const {live,socket}=await call(undefined,{video:true});
-  await vi.waitFor(()=>expect(live.getSnapshot().videoError).toContain('camera'));
+  await vi.waitFor(()=>expect(live.getSnapshot().videoError).toBe('denied'));
   expect(live.getSnapshot()).toMatchObject({status:'active',video:'off',videoStream:null});
   Context.current.speak(0.2,4800);expect(socket.frames(0x01)).toHaveLength(1);
+ });
+ it('reports a typed reason for each camera problem and clears it on the next attempt',async()=>{
+  const {live}=await call();
+  cameraAnswer=async()=>{throw new DOMException('busy','NotReadableError');};
+  await live.startVideo();expect(live.getSnapshot()).toMatchObject({video:'off',videoError:'failed'});
+  let answer!:()=>void;cameraAnswer=()=>new Promise(resolve=>{answer=()=>resolve(makeStream(camera));});
+  const starting=live.startVideo();expect(live.getSnapshot()).toMatchObject({video:'starting',videoError:null});
+  await vi.waitFor(()=>expect(answer).toBeDefined());answer();await starting;
+  expect(live.getSnapshot()).toMatchObject({video:'on',videoError:null});
+  getUserMedia.mockRejectedValueOnce(new DOMException('none','OverconstrainedError'));
+  await live.switchCamera();expect(live.getSnapshot()).toMatchObject({video:'on',videoError:'switch-failed'});
+  const ended=camera.addEventListener.mock.calls.find(([type])=>type==='ended')![1] as ()=>void;
+  ended();expect(live.getSnapshot()).toMatchObject({video:'off',videoError:'stopped'});
+ });
+ it('keeps no camera found until a camera is connected, then lets video start without a new call',async()=>{
+  const devices:{kind:string}[]=[{kind:'audioinput'}];
+  const listeners=new Set<()=>void>();
+  const mediaDevices={getUserMedia,enumerateDevices:vi.fn(async()=>devices),
+   addEventListener:vi.fn((_type:string,listener:()=>void)=>listeners.add(listener)),removeEventListener:vi.fn((_type:string,listener:()=>void)=>listeners.delete(listener))};
+  vi.stubGlobal('navigator',{mediaDevices});
+  cameraAnswer=async()=>{throw new DOMException('none','NotFoundError');};
+  const {live}=await call(undefined,{video:true});
+  // Start with video connects voice and ends in the no-camera state.
+  await vi.waitFor(()=>expect(live.getSnapshot().videoError).toBe('not-found'));
+  expect(live.getSnapshot()).toMatchObject({status:'active',video:'off'});
+  expect(mediaDevices.addEventListener).toHaveBeenCalledOnce();expect(mediaDevices.addEventListener.mock.calls[0]![0]).toBe('devicechange');
+  // A device change without a camera keeps the state.
+  await Promise.all([...listeners].map(listener=>listener()));
+  expect(live.getSnapshot().videoError).toBe('not-found');
+  devices.push({kind:'videoinput'});
+  await Promise.all([...listeners].map(listener=>listener()));
+  expect(live.getSnapshot().videoError).toBeNull();expect(listeners.size).toBe(0);
+  cameraAnswer=async()=>makeStream(camera);
+  await live.startVideo();expect(live.getSnapshot()).toMatchObject({video:'on',videoError:null});
+ });
+ it('removes the camera watch when the call ends and starts the next call clean',async()=>{
+  const listeners=new Set<()=>void>();
+  const mediaDevices={getUserMedia,enumerateDevices:vi.fn(async()=>[]),
+   addEventListener:vi.fn((_type:string,listener:()=>void)=>listeners.add(listener)),removeEventListener:vi.fn((_type:string,listener:()=>void)=>listeners.delete(listener))};
+  vi.stubGlobal('navigator',{mediaDevices});
+  cameraAnswer=async()=>{throw new DOMException('none','NotFoundError');};
+  const {live}=await call();
+  await live.startVideo();await live.startVideo();
+  expect(live.getSnapshot().videoError).toBe('not-found');expect(listeners.size).toBe(1);
+  await live.stop();
+  expect(listeners.size).toBe(0);expect(mediaDevices.removeEventListener).toHaveBeenCalledWith('devicechange',expect.any(Function));
+  expect(live.getSnapshot()).toMatchObject({status:'idle',videoError:null});
+  await live.start();
+  expect(live.getSnapshot().videoError).toBeNull();
+  await live.stop();
  });
  it('connects without waiting for the camera answer',async()=>{
   cameraAnswer=()=>new Promise(()=>undefined);

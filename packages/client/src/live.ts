@@ -13,6 +13,11 @@ export const LiveResponseSchema=z.object({enabled:z.boolean().optional(),sdp_ans
   transport:z.enum(['webrtc','relay']).nullable().optional(),video:z.boolean().optional(),model:z.string().nullable().optional(),relay_path:z.string().optional()});
 export type CaltraLiveResponse=z.infer<typeof LiveResponseSchema>;
 export type CaltraLiveOwner={connectionId:string;controlToken:string};
+/**
+ * Why the camera is not running while voice continues. `not-found` means the device has no camera
+ * and lasts until one is connected; the others describe the last attempt and allow another try.
+ */
+export type CaltraLiveVideoError='not-found'|'denied'|'stopped'|'failed'|'switch-failed'|'rejected';
 export interface CaltraLiveSnapshot {
   enabled:boolean; status:'idle'|'connecting'|'active'|'ending'; muted:boolean; elsewhere:boolean;
   error:string|null; playbackBlocked:boolean; amplitude:number; speaking:boolean;
@@ -23,7 +28,7 @@ export interface CaltraLiveSnapshot {
   transport:'webrtc'|'relay'|null;
   /** Unavailable unless the runtime allows camera input; independent of the microphone. */
   video:'unavailable'|'off'|'starting'|'on';
-  videoError:string|null;
+  videoError:CaltraLiveVideoError|null;
   /** Self-preview of the camera while video is starting or on. */
   videoStream:MediaStream|null;
   /** More than one camera is present, so front/back can be switched. */
@@ -48,11 +53,11 @@ export class CaltraLive {
   private peer?:RTCPeerConnection;private stream?:MediaStream;private audio?:HTMLAudioElement;private channel?:RTCDataChannel;
   private playbackMeter?:AnalyserNode;private audioContext?:AudioContext;private frame?:number;private abort?:AbortController;
   private pending?:Promise<void>;private stopping?:Promise<void>;private generation=0;private lastSpeakerAt=0;private readiness?:ReturnType<typeof setTimeout>;private disconnected?:ReturnType<typeof setTimeout>;
-  private relay?:CaltraLiveRelay;private pcm?:CaltraLivePcmAudio;private videoAvailable=false;private videoAttempt=0;
+  private relay?:CaltraLiveRelay;private pcm?:CaltraLivePcmAudio;private videoAvailable=false;private videoAttempt=0;private watchingCameras=false;
   private readonly camera=new CaltraLiveCamera({
     frame:jpeg=>{if(this.snapshot.video==='on'&&this.relay?.ready)this.relay.sendVideo(jpeg);},
     changed:({stream,canSwitch})=>this.update({videoStream:stream,canSwitchCamera:canSwitch}),
-    ended:()=>{this.relay?.sendJson({type:'video',enabled:false});this.update({video:this.idleVideo(),videoStream:null,canSwitchCamera:false,videoError:'The camera stopped. Voice continues.'});},
+    ended:()=>{this.relay?.sendJson({type:'video',enabled:false});this.update({video:this.idleVideo(),videoStream:null,canSwitchCamera:false,videoError:'stopped'});},
   });
   owner?:CaltraLiveOwner;
   constructor(private readonly client:Transport,private readonly sessionId:string,private readonly ownerChanged:()=>void) {}
@@ -142,7 +147,7 @@ export class CaltraLive {
   /** Gemini Live: microphone PCM over the relay WebSocket; the camera is requested only after the microphone. */
   private async connectRelay(video:boolean):Promise<void> {
     const generation=++this.generation;const abort=new AbortController();this.abort=abort;
-    this.update({status:'connecting',error:null,transcript:[],muted:false,videoError:null});
+    this.setVideoError(null);this.update({status:'connecting',error:null,transcript:[],muted:false});
     let reserved=false;
     try {
       const stream=await navigator.mediaDevices.getUserMedia({audio:true});
@@ -196,7 +201,7 @@ export class CaltraLive {
   private relayEvent(event:CaltraLiveRelayEvent):void {
     if(event.type==='interrupted')this.pcm?.flush();
     if(event.type==='transcript')this.appendTranscript(event.role,event.text,crypto.randomUUID());
-    if(event.type==='video_rejected'&&event.reason==='not_allowed'){this.videoAvailable=false;this.resetVideo();this.update({videoError:'This call does not accept video.'});}
+    if(event.type==='video_rejected'&&event.reason==='not_allowed'){this.videoAvailable=false;this.resetVideo();this.setVideoError('rejected');}
   }
   private async relayClosed(reason:CaltraLiveRelayClose):Promise<void> {
     if(reason.kind==='ended') {
@@ -222,14 +227,14 @@ export class CaltraLive {
   async startVideo():Promise<void> {
     if(this.snapshot.video!=='off'||!['connecting','active'].includes(this.snapshot.status))return;
     const attempt=++this.videoAttempt;
-    this.update({video:'starting',videoError:null});
+    this.setVideoError(null);this.update({video:'starting'});
     try {
       if(!await this.camera.start()||attempt!==this.videoAttempt)return;
       this.update({video:'on'});this.relay?.sendJson({type:'video',enabled:true});
     } catch(error) {
       if(attempt!==this.videoAttempt)return;
-      this.update({video:this.idleVideo(),videoStream:null,videoError:error instanceof DOMException&&error.name==='NotAllowedError'?'Allow camera access to share video. Voice continues.'
-        :error instanceof DOMException&&error.name==='NotFoundError'?'No camera was found. Voice continues.':'The camera could not start. Voice continues.'});
+      this.update({video:this.idleVideo(),videoStream:null});
+      this.setVideoError(error instanceof DOMException&&error.name==='NotAllowedError'?'denied':error instanceof DOMException&&error.name==='NotFoundError'?'not-found':'failed');
     }
   }
   stopVideo():void {
@@ -240,8 +245,22 @@ export class CaltraLive {
   /** Flips between front and back cameras when more than one is present. */
   async switchCamera():Promise<void> {
     if(this.snapshot.video!=='on'||!this.snapshot.canSwitchCamera)return;
-    try{await this.camera.switch();}catch{this.update({videoError:'The other camera could not start.'});}
+    try{await this.camera.switch();}catch{this.setVideoError('switch-failed');}
   }
+  /** A missing camera stays reported until the device gains one; enumerateDevices alone never reports it missing. */
+  private setVideoError(videoError:CaltraLiveVideoError|null):void {
+    const devices=typeof navigator==='undefined'?undefined:navigator.mediaDevices;
+    const watch=videoError==='not-found'&&typeof devices?.addEventListener==='function';
+    if(watch&&!this.watchingCameras)devices!.addEventListener('devicechange',this.devicesChanged);
+    if(!watch&&this.watchingCameras)devices?.removeEventListener?.('devicechange',this.devicesChanged);
+    this.watchingCameras=watch;
+    if(this.snapshot.videoError!==videoError)this.update({videoError});
+  }
+  private readonly devicesChanged=async():Promise<void>=>{
+    let found=false;
+    try{found=(await navigator.mediaDevices.enumerateDevices()).some(device=>device.kind==='videoinput');}catch{/* Keep the reported state. */}
+    if(found&&this.snapshot.videoError==='not-found')this.setVideoError(null);
+  };
   private idleVideo():'off'|'unavailable' {return this.videoAvailable?'off':'unavailable';}
   /** Releases the camera and invalidates any pending permission answer. */
   private resetVideo():void {
@@ -350,6 +369,7 @@ export class CaltraLive {
     if(this.audio){this.audio.pause();this.audio.srcObject=null;this.audio=undefined;}
     this.relay?.close();this.relay=undefined;this.pcm?.close();this.pcm=undefined;
     if(this.snapshot.video!=='unavailable'&&this.snapshot.video!=='off'||this.snapshot.videoStream)this.resetVideo();
+    this.setVideoError(null);
   }
   private update(update:Partial<CaltraLiveSnapshot>):void {this.snapshot={...this.snapshot,...update};for(const listener of this.listeners)listener();}
 }

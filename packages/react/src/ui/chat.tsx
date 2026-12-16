@@ -166,7 +166,7 @@ function ChatSession(props: CaltraChatProps) {
   [nativeComponents, props.autoFocus, slotProps.viewport, slotProps.composerInput, submitMode]);
   const Connection = components.Connection ?? CaltraConnection;
   const startWithVideo=props.live?.startWithVideo===true;
-  const liveContext=useMemo(()=>({live:session.live,Controls:components.ComposerControls,startWithVideo}),[session.live,components.ComposerControls,startWithVideo]);
+  const liveContext=useMemo(()=>({live:session.live,Controls:components.ComposerControls,startWithVideo,labels}),[session.live,components.ComposerControls,startWithVideo,labels]);
   return <CaltraLiveContext.Provider value={liveContext}><AssistantRuntimeProvider runtime={runtime}>
     <ThreadLocaleProvider value={props.locale ?? "en"}><ThreadTextOverrides.Provider value={textOverrides}>
     <ChatSlots.Provider value={slots}>

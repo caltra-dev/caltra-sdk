@@ -1,10 +1,11 @@
 "use client";
 
-import { useEffect, useId, useRef, type ComponentProps } from "react";
+import { useEffect, useId, useRef, useState, type ComponentProps, type MouseEvent, type PointerEvent } from "react";
 import { MicIcon, MicOffIcon, PhoneOffIcon, SwitchCameraIcon, VideoIcon, VideoOffIcon } from "lucide-react";
 import { cn } from "../../../lib/utils.js";
 import { ghostButton, mono, paper } from "./surfaces.js";
 import { clamp } from "../utils/range.js";
+import { Tooltip, TooltipContent, TooltipTrigger } from "../../ui/tooltip.js";
 
 export type VoiceMode = "connecting" | "listening" | "thinking" | "speaking";
 
@@ -40,6 +41,8 @@ export function VoiceConversation({
   onToggleVideo,
   videoStream,
   onSwitchCamera,
+  videoNotice,
+  videoBlocked = false,
   showStatusText = true,
   layout = "card",
   className,
@@ -71,6 +74,10 @@ export function VoiceConversation({
   videoStream?: MediaStream | null;
   /** Shown on the preview when the device has more than one camera. */
   onSwitchCamera?: () => void;
+  /** Short camera problem, shown as a brief tooltip on the video button and announced once. */
+  videoNotice?: string | null;
+  /** Greys out the video button (no camera); presses then only show `videoNotice`. */
+  videoBlocked?: boolean;
   /** Keep the status accessible while allowing a dot-only visual presentation. */
   showStatusText?: boolean;
   /** The compact composer layout shares the existing chat transcript. */
@@ -239,26 +246,13 @@ export function VoiceConversation({
             <MicIcon className={compact ? "size-5" : "size-4"} />
           )}
         </button>
-        {video && <button
-          type="button"
-          aria-label={videoActive ? "Stop video" : "Start video"}
-          aria-pressed={videoActive}
-          aria-busy={video === "starting"}
-          onClick={onToggleVideo}
-          disabled={!onToggleVideo}
-          className={cn(
-            ghostButton,
-            "disabled:pointer-events-none disabled:opacity-30",
-            compact ? "size-11" : "size-10",
-            videoActive && "bg-foreground/[0.08] text-foreground/90",
-          )}
-        >
-          {videoActive ? (
-            <VideoIcon className={compact ? "size-5" : "size-4"} />
-          ) : (
-            <VideoOffIcon className={compact ? "size-5" : "size-4"} />
-          )}
-        </button>}
+        {video && <VideoButton
+          video={video}
+          compact={compact}
+          onToggle={onToggleVideo}
+          notice={videoNotice ?? null}
+          blocked={videoBlocked}
+        />}
         <button
           type="button"
           aria-label="End the call"
@@ -270,6 +264,106 @@ export function VoiceConversation({
         </button>
       </div>
     </div>
+  );
+}
+
+/** How long a tooltip opened by a tap or by a new camera problem stays up. */
+const NOTICE_MS = 3500;
+
+/**
+ * Start/Stop video. A camera problem is a tooltip on this button rather than a notice in the
+ * chat: it opens briefly when the problem appears, on mouse hover, keyboard focus and tap, and
+ * the reason stays linked through aria-describedby. Base UI tooltips open on mouse hover and
+ * keyboard focus only, so taps and the brief automatic opening drive the open state here.
+ * A greyed button uses aria-disabled rather than `disabled`, which would block hover, focus and tap.
+ */
+function VideoButton({ video, compact, onToggle, notice, blocked }: {
+  video: "off" | "starting" | "on"; compact: boolean; onToggle?: () => void; notice: string | null; blocked: boolean;
+}) {
+  const active = video === "on" || video === "starting";
+  const unusable = blocked || !onToggle;
+  const [open, setOpen] = useState(false);
+  const button = useRef<HTMLButtonElement>(null);
+  const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  // Tracked from mouse pointer events because touch browsers keep :hover on a tapped element.
+  const mouseOver = useRef(false);
+  const pointer = useRef<string>("mouse");
+  const descriptionId = useId();
+  const triggerId = useId();
+  const show = (brief: boolean) => {
+    clearTimeout(timer.current);
+    setOpen(true);
+    if (brief) timer.current = setTimeout(() => {
+      // A mouse resting on the button or keyboard focus keeps it; leaving or blurring closes it.
+      if (!mouseOver.current && !button.current?.matches(":focus-visible")) setOpen(false);
+    }, NOTICE_MS);
+  };
+  const hide = () => { clearTimeout(timer.current); setOpen(false); };
+  // Open once each time a new problem appears, e.g. when pressing Start video finds no camera.
+  useEffect(() => {
+    if (notice) show(true); else hide();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [notice]);
+  useEffect(() => () => clearTimeout(timer.current), []);
+  const press = (event: MouseEvent<HTMLButtonElement>) => {
+    if (!unusable) { onToggle?.(); return; }
+    event.preventDefault();
+    if (notice) show(true);
+  };
+  const enter = (event: PointerEvent<HTMLButtonElement>) => { pointer.current = event.pointerType; if (event.pointerType === "mouse") mouseOver.current = true; };
+  const leave = (event: PointerEvent<HTMLButtonElement>) => { if (event.pointerType === "mouse") { mouseOver.current = false; hide(); } };
+  const label = active ? "Stop video" : "Start video";
+  const icon = active
+    ? <VideoIcon className={compact ? "size-5" : "size-4"} />
+    : <VideoOffIcon className={compact ? "size-5" : "size-4"} />;
+  return (
+    <Tooltip
+      open={open && notice !== null}
+      disabled={!notice}
+      // A controlled tooltip needs to know its trigger to position itself.
+      triggerId={triggerId}
+      onOpenChange={(next, details) => {
+        // After a tap the browser sends compatibility mouse events; their mouseleave must not close a tapped tooltip.
+        if (!next && details.reason === "trigger-hover" && pointer.current !== "mouse") return;
+        if (!next) hide();
+        else if (notice && (details.reason === "trigger-hover" || details.reason === "trigger-focus")) show(false);
+      }}
+    >
+      <TooltipTrigger
+        id={triggerId}
+        closeOnClick={false}
+        render={
+          <button
+            ref={button}
+            type="button"
+            aria-label={label}
+            aria-pressed={active}
+            aria-busy={video === "starting"}
+            aria-disabled={unusable && notice ? true : undefined}
+            aria-describedby={notice ? descriptionId : undefined}
+            data-blocked={blocked || undefined}
+            onClick={press}
+            onPointerEnter={enter}
+            onPointerDown={(event) => { pointer.current = event.pointerType; }}
+            onPointerLeave={leave}
+            onBlur={hide}
+            disabled={unusable && !notice}
+            className={cn(
+              ghostButton,
+              "disabled:pointer-events-none disabled:opacity-30",
+              // Only the icon fades so the focus ring stays visible on a greyed button.
+              "aria-disabled:cursor-default aria-disabled:hover:bg-transparent dark:aria-disabled:hover:bg-transparent aria-disabled:active:scale-100 aria-disabled:[&>svg]:opacity-30",
+              compact ? "size-11" : "size-10",
+              active && "bg-foreground/[0.08] text-foreground/90",
+            )}
+          />
+        }
+      >
+        {icon}
+      </TooltipTrigger>
+      <span id={descriptionId} role="status" className="sr-only">{notice}</span>
+      <TooltipContent side="top" sideOffset={6}>{notice}</TooltipContent>
+    </Tooltip>
   );
 }
 
