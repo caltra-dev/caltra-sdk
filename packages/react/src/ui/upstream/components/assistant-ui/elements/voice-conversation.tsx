@@ -1,10 +1,11 @@
 "use client";
 
-import { useId, type ComponentProps } from "react";
-import { MicIcon, MicOffIcon, PhoneOffIcon } from "lucide-react";
+import { useEffect, useId, useRef, useState, type ComponentProps, type MouseEvent, type PointerEvent } from "react";
+import { MicIcon, MicOffIcon, PhoneOffIcon, SwitchCameraIcon, VideoIcon, VideoOffIcon } from "lucide-react";
 import { cn } from "../../../lib/utils.js";
 import { ghostButton, mono, paper } from "./surfaces.js";
 import { clamp } from "../utils/range.js";
+import { Tooltip, TooltipContent, TooltipTrigger } from "../../ui/tooltip.js";
 
 export type VoiceMode = "connecting" | "listening" | "thinking" | "speaking";
 
@@ -36,6 +37,12 @@ export function VoiceConversation({
   onToggleMute,
   onInterrupt,
   onEnd,
+  video,
+  onToggleVideo,
+  videoStream,
+  onSwitchCamera,
+  videoNotice,
+  videoBlocked = false,
   showStatusText = true,
   layout = "card",
   className,
@@ -50,6 +57,7 @@ export function VoiceConversation({
   | "onToggleMute"
   | "onInterrupt"
   | "onEnd"
+  | "onToggleVideo"
 > & {
   mode: VoiceMode;
   amplitude: number;
@@ -58,6 +66,18 @@ export function VoiceConversation({
   onToggleMute?: () => void;
   onInterrupt?: () => void;
   onEnd?: () => void;
+  /** Camera state; omit when the call cannot carry video, which hides the video button. */
+  video?: "off" | "starting" | "on";
+  /** Omit to show the video button disabled, e.g. while the call is still connecting. */
+  onToggleVideo?: () => void;
+  /** Self-preview shown above the call controls while the camera runs. */
+  videoStream?: MediaStream | null;
+  /** Shown on the preview when the device has more than one camera. */
+  onSwitchCamera?: () => void;
+  /** Short camera problem, shown as a brief tooltip on the video button and announced once. */
+  videoNotice?: string | null;
+  /** Greys out the video button (no camera); presses then only show `videoNotice`. */
+  videoBlocked?: boolean;
   /** Keep the status accessible while allowing a dot-only visual presentation. */
   showStatusText?: boolean;
   /** The compact composer layout shares the existing chat transcript. */
@@ -68,19 +88,26 @@ export function VoiceConversation({
   const level = clamp(amplitude, 0, 1);
   const active = mode === "listening" || mode === "speaking";
   const canInterrupt = mode === "speaking" && onInterrupt !== undefined;
+  const videoActive = video === "on" || video === "starting";
 
   return (
     <div
       data-slot="voice-conversation"
       className={cn(
         compact
-          ? "flex w-full shrink-0 items-center justify-center gap-3"
+          ? cn("flex w-full shrink-0 items-center justify-center gap-3", videoStream && "flex-wrap")
           : cn(paper, "flex w-full max-w-xs flex-col items-center gap-4 rounded-[28px] px-5 py-5"),
         className,
       )}
 
       {...props}
     >
+      {videoStream && (compact
+        // A full-width row of its own keeps the preview above the call bar at every width.
+        ? <div data-slot="voice-conversation-preview-row" className="flex basis-full justify-center">
+            <SelfPreview stream={videoStream} compact onSwitchCamera={onSwitchCamera} />
+          </div>
+        : <SelfPreview stream={videoStream} compact={false} onSwitchCamera={onSwitchCamera} />)}
       {compact ? (
         <span className="caltra-voice-signal" data-mode={mode} data-muted={muted || undefined} aria-hidden="true">
           <span className="caltra-voice-signal__body" style={{ transform: `scale(${0.63 + (active ? Math.sqrt(level) * 0.37 : 0)})` }}>
@@ -219,6 +246,13 @@ export function VoiceConversation({
             <MicIcon className={compact ? "size-5" : "size-4"} />
           )}
         </button>
+        {video && <VideoButton
+          video={video}
+          compact={compact}
+          onToggle={onToggleVideo}
+          notice={videoNotice ?? null}
+          blocked={videoBlocked}
+        />}
         <button
           type="button"
           aria-label="End the call"
@@ -229,6 +263,131 @@ export function VoiceConversation({
           <PhoneOffIcon className={compact ? "size-5" : "size-4"} />
         </button>
       </div>
+    </div>
+  );
+}
+
+/** How long a tooltip opened by a tap or by a new camera problem stays up. */
+const NOTICE_MS = 3500;
+
+/**
+ * Start/Stop video. A camera problem is a tooltip on this button rather than a notice in the
+ * chat: it opens briefly when the problem appears, on mouse hover, keyboard focus and tap, and
+ * the reason stays linked through aria-describedby. Base UI tooltips open on mouse hover and
+ * keyboard focus only, so taps and the brief automatic opening drive the open state here.
+ * A greyed button uses aria-disabled rather than `disabled`, which would block hover, focus and tap.
+ */
+function VideoButton({ video, compact, onToggle, notice, blocked }: {
+  video: "off" | "starting" | "on"; compact: boolean; onToggle?: () => void; notice: string | null; blocked: boolean;
+}) {
+  const active = video === "on" || video === "starting";
+  const unusable = blocked || !onToggle;
+  const [open, setOpen] = useState(false);
+  const button = useRef<HTMLButtonElement>(null);
+  const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  // Tracked from mouse pointer events because touch browsers keep :hover on a tapped element.
+  const mouseOver = useRef(false);
+  const pointer = useRef<string>("mouse");
+  const descriptionId = useId();
+  const triggerId = useId();
+  const show = (brief: boolean) => {
+    clearTimeout(timer.current);
+    setOpen(true);
+    if (brief) timer.current = setTimeout(() => {
+      // A mouse resting on the button or keyboard focus keeps it; leaving or blurring closes it.
+      if (!mouseOver.current && !button.current?.matches(":focus-visible")) setOpen(false);
+    }, NOTICE_MS);
+  };
+  const hide = () => { clearTimeout(timer.current); setOpen(false); };
+  // Open once each time a new problem appears, e.g. when pressing Start video finds no camera.
+  useEffect(() => {
+    if (notice) show(true); else hide();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [notice]);
+  useEffect(() => () => clearTimeout(timer.current), []);
+  const press = (event: MouseEvent<HTMLButtonElement>) => {
+    if (!unusable) { onToggle?.(); return; }
+    event.preventDefault();
+    if (notice) show(true);
+  };
+  const enter = (event: PointerEvent<HTMLButtonElement>) => { pointer.current = event.pointerType; if (event.pointerType === "mouse") mouseOver.current = true; };
+  const leave = (event: PointerEvent<HTMLButtonElement>) => { if (event.pointerType === "mouse") { mouseOver.current = false; hide(); } };
+  const label = active ? "Stop video" : "Start video";
+  const icon = active
+    ? <VideoIcon className={compact ? "size-5" : "size-4"} />
+    : <VideoOffIcon className={compact ? "size-5" : "size-4"} />;
+  return (
+    <Tooltip
+      open={open && notice !== null}
+      disabled={!notice}
+      // A controlled tooltip needs to know its trigger to position itself.
+      triggerId={triggerId}
+      onOpenChange={(next, details) => {
+        // After a tap the browser sends compatibility mouse events; their mouseleave must not close a tapped tooltip.
+        if (!next && details.reason === "trigger-hover" && pointer.current !== "mouse") return;
+        if (!next) hide();
+        else if (notice && (details.reason === "trigger-hover" || details.reason === "trigger-focus")) show(false);
+      }}
+    >
+      <TooltipTrigger
+        id={triggerId}
+        closeOnClick={false}
+        render={
+          <button
+            ref={button}
+            type="button"
+            aria-label={label}
+            aria-pressed={active}
+            aria-busy={video === "starting"}
+            aria-disabled={unusable && notice ? true : undefined}
+            aria-describedby={notice ? descriptionId : undefined}
+            data-blocked={blocked || undefined}
+            onClick={press}
+            onPointerEnter={enter}
+            onPointerDown={(event) => { pointer.current = event.pointerType; }}
+            onPointerLeave={leave}
+            onBlur={hide}
+            disabled={unusable && !notice}
+            className={cn(
+              ghostButton,
+              "disabled:pointer-events-none disabled:opacity-30",
+              // Only the icon fades so the focus ring stays visible on a greyed button.
+              "aria-disabled:cursor-default aria-disabled:hover:bg-transparent dark:aria-disabled:hover:bg-transparent aria-disabled:active:scale-100 aria-disabled:[&>svg]:opacity-30",
+              compact ? "size-11" : "size-10",
+              active && "bg-foreground/[0.08] text-foreground/90",
+            )}
+          />
+        }
+      >
+        {icon}
+      </TooltipTrigger>
+      <span id={descriptionId} role="status" className="sr-only">{notice}</span>
+      <TooltipContent side="top" sideOffset={6}>{notice}</TooltipContent>
+    </Tooltip>
+  );
+}
+
+/** Small muted self-view of the shared camera; the stream itself is owned by the Live call. */
+function SelfPreview({ stream, compact, onSwitchCamera }: { stream: MediaStream; compact: boolean; onSwitchCamera?: () => void }) {
+  const video = useRef<HTMLVideoElement>(null);
+  useEffect(() => {
+    const element = video.current;
+    if (!element) return;
+    // autoPlay starts the muted preview once the stream is attached.
+    element.srcObject = stream;
+    return () => { element.srcObject = null; };
+  }, [stream]);
+  return (
+    <div data-slot="voice-conversation-preview" className={cn("relative shrink-0 overflow-hidden rounded-2xl bg-black", compact ? "h-24 sm:h-28" : "h-28 w-full")} style={compact ? { width: "10rem" } : undefined}>
+      <video ref={video} muted playsInline autoPlay aria-label="Your camera" className="size-full object-cover" />
+      {onSwitchCamera && <button
+        type="button"
+        aria-label="Switch camera"
+        onClick={onSwitchCamera}
+        className="absolute right-1.5 bottom-1.5 flex size-8 items-center justify-center rounded-full bg-black/55 text-white transition-opacity hover:opacity-90"
+      >
+        <SwitchCameraIcon className="size-4" />
+      </button>}
     </div>
   );
 }

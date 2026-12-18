@@ -3,22 +3,35 @@ import { CaltraServerError } from "./error.js";
 
 const speechEagerness = z.enum(["low", "medium", "high"]);
 export type CaltraLiveSpeechEagerness = z.infer<typeof speechEagerness>;
+export type CaltraLiveModel = "gpt-live-1.2" | "gemini-4-live";
 export interface CaltraAgentLiveSettingsTarget { workspaceId: string; agentId: string }
 export interface CaltraAgentLiveSettings {
   enabled: boolean;
   platformModelId: string | null;
   voice: string | null;
+  /** Omit to keep the runtime's current Live model. */
+  liveModel?: CaltraLiveModel;
+  /** Allows callers to share their camera on new Live calls. */
+  videoEnabled?: boolean;
   speechEagerness?: CaltraLiveSpeechEagerness;
 }
-export interface CaltraAgentLiveConfiguration extends CaltraAgentLiveSettings {
+export interface CaltraAgentLiveConfiguration extends Omit<CaltraAgentLiveSettings, "liveModel"> {
   models: Array<{ id: string; name: string }>;
+  /** Null when the API predates Live model selection. */
+  liveModel: string | null;
+  videoEnabled: boolean;
+  /** Models the environment offers. Unavailable models have no configured provider. */
+  availableLiveModels: Array<{ model: string; name: string; available: boolean }>;
   recordingEnabled?: boolean;
   configuredProviderModel?: string;
 }
 
-type TimingUpdate = { speechEagerness: CaltraLiveSpeechEagerness; enabled?: never; platformModelId?: never; voice?: never };
+type LiveInputUpdate =
+  & { enabled?: never; platformModelId?: never; voice?: never; liveModel?: never }
+  & ({ speechEagerness: CaltraLiveSpeechEagerness; videoEnabled?: boolean }
+    | { speechEagerness?: CaltraLiveSpeechEagerness; videoEnabled: boolean });
 export interface CaltraAgentLiveSettingsUpdate extends CaltraAgentLiveSettingsTarget {
-  settings: CaltraAgentLiveSettings | TimingUpdate;
+  settings: CaltraAgentLiveSettings | LiveInputUpdate;
 }
 
 /** Manages server-only voice configuration while leaving the reasoning model independent. */
@@ -32,6 +45,9 @@ export class CaltraAgentLiveSettingsClient {
     speech_eagerness: speechEagerness.optional(),
     recording_enabled: z.boolean().optional(),
     configured_provider_model: z.string().optional(),
+    live_model: z.string().nullable().optional(),
+    video_enabled: z.boolean().optional(),
+    available_live_models: z.array(z.object({ model: z.string(), name: z.string(), available: z.boolean() }).strict()).optional(),
   }).strict();
 
   constructor(private readonly apiKey: string, private readonly apiUrl: string, private readonly fetchImplementation: typeof fetch) {}
@@ -43,12 +59,15 @@ export class CaltraAgentLiveSettingsClient {
       ...(settings ? { body: JSON.stringify({
         enabled: settings.enabled, platform_model_id: settings.platformModelId,
         voice: settings.voice, speech_eagerness: settings.speechEagerness,
+        live_model: settings.liveModel, video_enabled: settings.videoEnabled,
       }) } : {}),
     });
     if (!response.ok) throw await CaltraServerError.fromResponse(response);
     const result = CaltraAgentLiveSettingsClient.response.parse(await response.json());
     return {
       enabled: result.enabled, platformModelId: result.platform_model_id, voice: result.voice, models: result.models,
+      liveModel: result.live_model ?? null, videoEnabled: result.video_enabled ?? false,
+      availableLiveModels: result.available_live_models ?? [],
       ...(result.speech_eagerness !== undefined ? { speechEagerness: result.speech_eagerness } : {}),
       ...(result.recording_enabled !== undefined ? { recordingEnabled: result.recording_enabled } : {}),
       ...(result.configured_provider_model !== undefined ? { configuredProviderModel: result.configured_provider_model } : {}),

@@ -65,6 +65,18 @@ customizes the fallback button, `olderLoading` the accessible loading announceme
 Keep the same client instance for the same authenticated identity. Keep the component mounted
 and use `hidden` when collapsing a panel to retain its draft and connection.
 
+## Live calls and video (unreleased)
+
+When the session's runtime has Live enabled, CaltraChat shows a Start Live button in the composer. GPT Live (`gpt-live-1.2`) uses WebRTC and Gemini Live (`gemini-4-live`) uses Caltra's relay. Both models can see the caller's camera when the runtime allows video and the caller opts in. Camera images are input to the Live model only.
+
+```tsx
+<CaltraChat runtime={runtime} live={{ startWithVideo: true }} />
+```
+
+`startWithVideo` defaults to `false`. Set it to ask for the camera when a video-enabled call starts. During the call, **Start video** and **Stop video** sit between Mute and End. The self-preview includes a front and back camera switch on devices with multiple cameras. Camera permission and errors are independent of voice. A short tooltip on the video button describes camera problems and supports mouse, keyboard and touch. If there is no camera, the button stays disabled until one is connected. If the call rejects video, the panel shows a notice. Stopping video or ending the call releases the camera.
+
+Host pages need microphone and, for video, camera permission. A page that sends a `Permissions-Policy` header must allow both, for example `Permissions-Policy: microphone=(self), camera=(self)`, and an embedding iframe needs `allow="microphone; camera"`. The relay is a WebSocket to the configured `apiUrl` (`wss://…/client/v1/sessions/:id/live/:connection/relay`); a `Content-Security-Policy` must allow it in `connect-src`.
+
 ## Themes and color mode
 
 `CaltraChat` defaults to `theme="assistant-ui"` and `colorMode="system"`. The assistant-ui

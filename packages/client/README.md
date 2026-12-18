@@ -77,6 +77,27 @@ Supported servers return context-compaction notices as transcript entries with a
 
 Browser deployment prerequisite: activate the Caltra API/worker capability release before upgrading consumers. Client 0.10.0 sends `x-caltra-session-run-state`, which must be allowed by the API’s CORS policy. The runtime’s missing-field fallback applies only after transport succeeds.
 
+## Live calls (unreleased)
+
+`runtime.live` (a `CaltraLive`) owns one tab's voice call. Its snapshot reports `model` (`gpt-live-1.2`, `gemini-4-live` or `null`), `transport` (`webrtc` or `relay`) and video state. The SDK advertises both transports with `X-Caltra-Live-Transports: webrtc, relay`. Deploy the API with this header in its CORS allowlist before upgrading browser clients.
+
+```ts
+await live.start({ video: true }); // optional camera on a video-enabled call
+await live.startVideo();           // share the camera during the call
+live.stopVideo();
+await live.switchCamera();         // when snapshot.canSwitchCamera
+live.setMuted(true);               // independent of video
+await live.stop();
+```
+
+On either provider, camera sharing requires an opt-in when starting the call or turning video on during it. Camera images are input to the Live model only.
+
+GPT Live sends the browser's camera track over WebRTC once the provider session starts. The SDK estimates transmission time from changes in outbound video counters and reports cumulative milliseconds about every five seconds and at the end of sharing. Caltra uses these best effort estimates for reconciliation. Wallet charges are calculated independently.
+
+Gemini Live sends the current client access token and the tab's control token in the first relay WebSocket message, then streams 16 kHz PCM16 microphone audio and plays 24 kHz PCM16 replies. With video on, it sends one JPEG of at most 640 px per second to the Live model. Gemini camera frames are exempt from Caltra wallet charges. A dropped relay retries after 0.5, 1, 2 and 4 seconds and ends the call after about 20 seconds. The camera stays on during retries so it can resume without a permission prompt.
+
+`snapshot.video` can be `unavailable`, `off`, `starting` or `on`. The `videoStream` is the self-preview. Camera errors leave voice running and appear as `not-found`, `denied`, `stopped`, `failed`, `switch-failed` or `rejected`. A `devicechange` event clears `not-found` when a camera becomes available. For browser microphone and camera permissions, see the React README.
+
 ## Model selection for the next message (unreleased)
 
 Requires a Caltra server with the session model choices API. The catalog contains
