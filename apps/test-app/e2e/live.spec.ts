@@ -1,0 +1,235 @@
+import { expect, test, type Page } from "@playwright/test";
+
+// Chromium's fake devices give a real microphone (a beep) and camera, so the SDK's AudioWorklet,
+// relay WebSocket and JPEG capture run for real against the local stub relay.
+test.use({
+  launchOptions: { args: ["--use-fake-ui-for-media-stream", "--use-fake-device-for-media-stream", "--autoplay-policy=no-user-gesture-required"] },
+  permissions: ["microphone", "camera"],
+});
+
+const session = "/?session=70000000-0000-4000-8000-000000000001";
+
+test("runs a stub Gemini Live call with camera and keeps voice controls independent", async ({ page }) => {
+  test.skip(process.env.CALTRA_DEMO_MODE === "real", "Uses the local stub relay.");
+  const relayFrames: number[] = [];
+  page.on("websocket", socket => {
+    if (!socket.url().endsWith("/relay")) return;
+    socket.on("framesent", frame => { if (typeof frame.payload !== "string") relayFrames.push(frame.payload[0]!); });
+  });
+  await page.goto(session);
+  const composer = page.locator(".aui-composer-root");
+  await composer.getByRole("button", { name: "Start Live", exact: true }).click();
+  const video = page.getByRole("button", { name: "Start video" });
+  await expect(video).toBeEnabled({ timeout: 15_000 });
+  await expect(page.getByRole("button", { name: "Turn the microphone off" })).toBeEnabled();
+  await video.click();
+  await expect(page.getByLabel("Your camera")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Stop video" })).toHaveAttribute("aria-pressed", "true");
+  // Audio (0x01) and at least one camera frame (0x02) reach the relay.
+  await expect.poll(() => relayFrames.includes(0x02), { timeout: 5_000 }).toBe(true);
+  expect(relayFrames).toContain(0x01);
+  await page.getByRole("button", { name: "Turn the microphone off" }).click();
+  await expect(page.getByRole("button", { name: "Stop video" })).toBeVisible();
+  await page.getByRole("button", { name: "Stop video" }).click();
+  await expect(page.getByLabel("Your camera")).toBeHidden();
+  await page.getByRole("button", { name: "End the call" }).click();
+  await expect(composer.getByRole("button", { name: "Start Live", exact: true })).toBeEnabled();
+});
+
+test("updates camera and speech settings for GPT Live in the demo", async ({ page }) => {
+  test.skip(process.env.CALTRA_DEMO_MODE === "real", "Uses the local stub relay.");
+  try {
+    await page.goto(session);
+    await page.getByRole("button", { name: "Settings" }).click();
+    const model = page.getByRole("combobox", { name: "Live model" });
+    await expect(model).toHaveValue("gemini-4-live");
+    const runtime = page.getByText("Runtime reports:");
+    await expect(runtime).toContainText("gemini-4-live");
+    await model.selectOption("gpt-live-1.2");
+    await expect(runtime).toContainText("gpt-live-1.2");
+    const camera = page.getByRole("checkbox", { name: "Allow camera" });
+    // The checkbox reflects the server's acknowledgement of each settings update.
+    await camera.click();
+    await expect(camera).not.toBeChecked();
+    await expect(runtime).toContainText("voice only");
+    await camera.click();
+    await expect(camera).toBeChecked();
+    await expect(runtime).toContainText("camera available");
+    const eagerness = page.getByRole("combobox", { name: "Speech eagerness" });
+    await eagerness.selectOption("low");
+    await expect(eagerness).toHaveValue("low");
+    await expect(eagerness).toBeEnabled();
+    await page.getByRole("button", { name: "Close settings" }).click();
+    await page.locator(".aui-composer-root").getByRole("button", { name: "Start Live", exact: true }).click();
+    // The stub refuses WebRTC; WebRTC's own close handling may replace the stub's message with "connection was lost".
+    await expect(page.getByRole("alert")).toBeVisible({ timeout: 15_000 });
+    await expect(page.getByRole("button", { name: "Start video" })).toHaveCount(0);
+    await page.getByRole("button", { name: "Settings" }).click();
+    await model.selectOption("gemini-4-live");
+    await expect(runtime).toContainText("gemini-4-live");
+    await expect(camera).toBeEnabled();
+  } finally {
+    const reset = await page.request.put("/demo/stub/api/live-settings", {
+      data: { liveModel: "gemini-4-live", videoEnabled: true, speechEagerness: "medium" },
+    });
+    expect(reset.ok()).toBe(true);
+  }
+});
+
+for (const viewport of [{ width: 1280, height: 800 }, { width: 375, height: 812 }]) {
+  test(`shows the camera preview above the call bar at ${viewport.width} px`, async ({ page }) => {
+    test.skip(process.env.CALTRA_DEMO_MODE === "real", "Uses the local stub relay.");
+    await page.setViewportSize(viewport);
+    await page.goto(session);
+    await page.locator(".aui-composer-root").getByRole("button", { name: "Start Live", exact: true }).click();
+    const video = page.getByRole("button", { name: "Start video" });
+    await expect(video).toBeEnabled({ timeout: 15_000 });
+    await video.click();
+    const preview = page.getByLabel("Your camera");
+    await expect(preview).toBeVisible();
+    const box = (await preview.boundingBox())!;
+    const bar = await Promise.all(["Turn the microphone off", "Stop video", "End the call"].map(async name => (await page.getByRole("button", { name }).boundingBox())!));
+    // Every control sits below the preview, and the preview stays small and centred over them.
+    for (const control of bar) expect(control.y).toBeGreaterThanOrEqual(box.y + box.height);
+    expect(box.width).toBeLessThanOrEqual(161);
+    const barCentre = (Math.min(...bar.map(control => control.x)) + Math.max(...bar.map(control => control.x + control.width))) / 2;
+    expect(Math.abs(box.x + box.width / 2 - barCentre)).toBeLessThan(box.width / 2);
+    await page.screenshot({ path: test.info().outputPath(`preview-${viewport.width}.png`) });
+    await page.getByRole("button", { name: "End the call" }).click();
+  });
+}
+
+/** Makes getUserMedia find no camera until `window.__camera` is set, like a laptop without one. */
+async function withoutCamera(page: Page) {
+  await page.addInitScript(() => {
+    const w = window as unknown as { __camera: boolean; __videoRequests: number };
+    w.__camera = false; w.__videoRequests = 0;
+    const devices = navigator.mediaDevices;
+    const getUserMedia = devices.getUserMedia.bind(devices);
+    const enumerate = devices.enumerateDevices.bind(devices);
+    devices.getUserMedia = async constraints => {
+      if (constraints?.video) {
+        w.__videoRequests++;
+        if (!w.__camera) throw new DOMException("Requested device not found", "NotFoundError");
+      }
+      return getUserMedia(constraints);
+    };
+    devices.enumerateDevices = async () => (await enumerate()).filter(device => w.__camera || device.kind !== "videoinput");
+  });
+}
+const videoRequests = (page: Page) => page.evaluate(() => (window as unknown as { __videoRequests: number }).__videoRequests);
+const tooltip = (page: Page) => page.locator('[data-slot="tooltip-content"][data-open]');
+const shots = process.env.CAMERA_SHOTS;
+/** Waits until a closing tooltip has finished its exit animation and left the page. */
+const tooltipGone = (page: Page) => expect(page.locator('[data-slot="tooltip-content"]')).toHaveCount(0, { timeout: 6_000 });
+const shot = (page: Page, name: string) => page.screenshot({ path: shots ? `${shots}/${name}.png` : test.info().outputPath(`${name}.png`) });
+
+/** The tooltip sits fully inside the viewport and nothing, such as the composer, covers it. */
+async function expectFullyVisible(page: Page) {
+  const box = (await tooltip(page).boundingBox())!;
+  const viewport = page.viewportSize()!;
+  expect(box.x).toBeGreaterThanOrEqual(0); expect(box.y).toBeGreaterThanOrEqual(0);
+  expect(box.x + box.width).toBeLessThanOrEqual(viewport.width); expect(box.y + box.height).toBeLessThanOrEqual(viewport.height);
+  const covered = await tooltip(page).evaluate(async element => {
+    await Promise.all(element.getAnimations().map(animation => animation.finished));
+    const rect = element.getBoundingClientRect();
+    // Edge midpoints and the centre; the rounded corners are not hit-testable.
+    const x = rect.left + rect.width / 2, y = rect.top + rect.height / 2;
+    return [[rect.left + 3, y], [rect.right - 3, y], [x, rect.top + 3], [x, rect.bottom - 3], [x, y]]
+      .some(([px, py]) => { const hit = document.elementFromPoint(px!, py!); return !hit || !element.contains(hit); });
+  });
+  expect(covered).toBe(false);
+}
+
+test.describe("no camera", () => {
+  test.skip(process.env.CALTRA_DEMO_MODE === "real", "Uses the local stub relay.");
+  // The stub keeps one call per session, so a failed test must not leave it running for the next.
+  test.afterEach(async ({ page }) => {
+    const end = page.getByRole("button", { name: "End the call" });
+    if (await end.isVisible().catch(() => false)) await end.click().catch(() => undefined);
+  });
+
+  for (const colorScheme of ["light", "dark"] as const) {
+    test(`greys the video button with a hover tooltip at 1280 px (${colorScheme})`, async ({ page }) => {
+      await page.emulateMedia({ colorScheme });
+      await page.setViewportSize({ width: 1280, height: 800 });
+      await withoutCamera(page);
+      await page.goto(session);
+      await page.locator(".aui-composer-root").getByRole("button", { name: "Start Live", exact: true }).click();
+      const video = page.getByRole("button", { name: "Start video" });
+      await expect(video).toBeEnabled({ timeout: 15_000 });
+      await video.click();
+      // The click that finds no camera gets visible feedback, then the tooltip goes away.
+      await expect(tooltip(page)).toHaveText("No camera found");
+      await expect(video).toHaveAttribute("aria-disabled", "true");
+      await expect(page.getByText(/No camera was found/)).toHaveCount(0);
+      await expect(page.locator(".caltra-chat__connection")).toHaveCount(0);
+      await page.mouse.move(640, 200);
+      await tooltipGone(page);
+      await shot(page, `desktop-${colorScheme}-closed`);
+      // Hover explains it; leaving hides it. A press does not ask for the camera again.
+      await video.hover();
+      await expect(tooltip(page)).toBeVisible();
+      await expectFullyVisible(page);
+      await shot(page, `desktop-${colorScheme}-open`);
+      // Playwright treats aria-disabled as not actionable; a person can still press it.
+      await video.click({ force: true });
+      expect(await videoRequests(page)).toBe(1);
+      await page.mouse.move(640, 200);
+      await expect(tooltip(page)).toBeHidden();
+      // Keyboard focus shows it too, with the button's focus ring.
+      await page.getByRole("button", { name: "Turn the microphone off" }).focus();
+      await page.keyboard.press("Tab");
+      await expect(video).toBeFocused();
+      await expect(tooltip(page)).toBeVisible();
+      await tooltip(page).evaluate(element => Promise.all(element.getAnimations().map(animation => animation.finished)));
+      await shot(page, `desktop-${colorScheme}-focus`);
+      await page.keyboard.press("Escape");
+      await expect(tooltip(page)).toBeHidden();
+      // Voice is untouched.
+      await expect(page.getByRole("button", { name: "End the call" })).toBeEnabled();
+      // Plugging a camera in re-enables the button without restarting the call.
+      await page.evaluate(() => { (window as unknown as { __camera: boolean }).__camera = true; navigator.mediaDevices.dispatchEvent(new Event("devicechange")); });
+      await expect(video).not.toHaveAttribute("aria-disabled");
+      await video.click();
+      await expect(page.getByLabel("Your camera")).toBeVisible();
+      await page.getByRole("button", { name: "End the call" }).click();
+    });
+  }
+
+  test.describe("on a phone", () => {
+    test.use({ viewport: { width: 375, height: 812 }, hasTouch: true, isMobile: true });
+    for (const colorScheme of ["light", "dark"] as const) {
+      test(`start with video connects voice and a tap explains the greyed button (${colorScheme})`, async ({ page }) => {
+        await page.emulateMedia({ colorScheme });
+        await withoutCamera(page);
+        await page.goto(session);
+        await page.getByRole("button", { name: "Settings" }).click();
+        await page.getByLabel("Start with video").check();
+        await page.getByRole("button", { name: "Close settings" }).click();
+        await page.locator(".aui-composer-root").getByRole("button", { name: "Start Live", exact: true }).tap();
+        await expect(page.getByRole("button", { name: "Turn the microphone off" })).toBeEnabled({ timeout: 15_000 });
+        const video = page.getByRole("button", { name: "Start video" });
+        await expect(video).toHaveAttribute("aria-disabled", "true");
+        await expect(page.locator(".caltra-chat__connection")).toHaveCount(0);
+        await tooltipGone(page);
+        await shot(page, `mobile-${colorScheme}-closed`);
+        await video.tap({ force: true });
+        await expect(tooltip(page)).toHaveText("No camera found");
+        await expectFullyVisible(page);
+        await shot(page, `mobile-${colorScheme}-open`);
+        expect(await videoRequests(page)).toBe(1);
+        // It goes away by itself after a few seconds.
+        await expect(tooltip(page)).toBeHidden({ timeout: 6_000 });
+        // And on a tap elsewhere.
+        await video.tap({ force: true });
+        await expect(tooltip(page)).toBeVisible();
+        await page.touchscreen.tap(187, 120);
+        await expect(tooltip(page)).toBeHidden({ timeout: 1_000 });
+        expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+        await page.getByRole("button", { name: "End the call" }).tap();
+        await expect(page.locator(".aui-composer-root").getByRole("button", { name: "Start Live", exact: true })).toBeEnabled();
+      });
+    }
+  });
+});

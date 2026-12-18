@@ -4,16 +4,19 @@ import { Readable } from "node:stream";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Plugin } from "vite";
 import { DemoClient, demoSessionId } from "../src/demo/client.js";
+import { LocalStubLive } from "./local_stub_live.js";
 
 /** In-process HTTP API simulator. The browser still uses the unmodified Caltra SDK transport. */
 export class LocalStub {
   private readonly sessions = new Map([[demoQuestionSessionId, new DemoClient(demoQuestionSessionId)], [demoSessionId, new DemoClient()]]);
+  private readonly live = new LocalStubLive();
   toVitePlugin(mountPath = "/"): Plugin {
     return { name: "caltra-local-stub", configureServer: server => {
       server.httpServer?.once("close", () => { for (const client of this.sessions.values()) client.disposeTimers(); });
+      server.httpServer?.on("upgrade", (request, socket, head) => { this.live.upgrade(mountPath, request, socket, head); });
       server.middlewares.use(mountPath, (request, response, next) => {
         const path = new URL(request.url ?? "/", "http://stub.local").pathname;
-        if (!["/client/v1/", "/caltra/v1/", "/api/client-authorization"].some(prefix => path.startsWith(prefix))) return next();
+        if (!["/client/v1/", "/caltra/v1/", "/api/client-authorization", "/api/live-settings"].some(prefix => path.startsWith(prefix))) return next();
         void this.respond(request, response).catch(() => {
           if (!response.headersSent) { response.statusCode = 400; response.end(JSON.stringify({ error: "Invalid local stub request." })); }
           else response.end();
@@ -28,11 +31,14 @@ export class LocalStub {
     response.setHeader("cache-control", "no-store");
     const json = (body: unknown, status = 200) => { response.statusCode = status; response.setHeader("content-type", "application/json"); response.end(JSON.stringify(body)); };
     if (path === "/api/client-authorization" && request.method === "POST") return json({ authorization_code: "local-stub-code", expires_at: new Date(Date.now() + 60_000).toISOString() }, 201);
-    const body = request.method === "POST" && match?.[2] !== "/dictation" ? await this.body(request) : {};
+    const body = (request.method === "POST" || request.method === "PUT") && match?.[2] !== "/dictation" ? await this.body(request) : {};
     if (path === "/caltra/v1/auth/authenticate" && request.method === "POST") {
       if (body.authorization_code !== "local-stub-code") return json({ error: "Invalid stub code" }, 401);
       return json({ client_token: "local-stub-token", refresh_after: new Date(Date.now() + 1800_000).toISOString(), expires_at: new Date(Date.now() + 3600_000).toISOString() });
     }
+    // Demo-server control, like the real demo's /api/live-settings: no client token involved.
+    if (path === "/api/live-settings" && request.method === "GET") return json(this.live.liveSettings());
+    if (path === "/api/live-settings" && request.method === "PUT") return json(this.live.updateLiveSettings(LocalStubLive.UpdateSchema.parse(body)));
     if ((request.headers.authorization ?? request.headers["x-preview-authorization"]) !== "Bearer local-stub-token") return json({ error: "Missing stub token" }, 401);
     if (path === "/client/v1/agents/get" && request.method === "POST") return json({ id: demoSessionId, name: "Local demo assistant" });
     if (path === "/client/v1/sessions" && request.method === "GET") return json({ data: await Promise.all([...this.sessions].reverse().map(([id, client]) => client.getSessionById(id))), next_cursor: null });
@@ -43,6 +49,8 @@ export class LocalStub {
     const client = match && this.sessions.get(match[1]!);
     if (!match || !client) return json({ error: "Unknown stub route or session" }, 404);
     const id = match[1]!; const suffix = match[2];
+    const live = this.live.respond(id, suffix!, request.method ?? "GET", request.headers, body);
+    if (live) return json(live.body, live.status);
     if (suffix === "/dictation" && request.method === "GET") return json({ enabled: true });
     if (suffix === "/dictation" && request.method === "POST") {
       // The local demo consumes audio without storing it or requesting a transcription.

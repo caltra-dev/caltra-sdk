@@ -7,6 +7,7 @@ import { LocalStub } from "./server/local_stub.js";
 import { TestAppServerConfig } from "./server/config.js";
 import { TestAppAuthorizationPlugin } from "./server/authorization_plugin.js";
 import { TestAppAuthorizationProxy } from "./server/authorization_proxy.js";
+import { TestAppLiveSettingsPlugin } from "./server/live_settings_plugin.js";
 
 export default defineConfig(({ command, mode }) => {
   const plugins = [...react()];
@@ -20,7 +21,9 @@ export default defineConfig(({ command, mode }) => {
     const config = new TestAppServerConfig(environment);
     apiUrl = config.browserApiUrl;
     plugins.push(new TestAppApiProxy(config.apiUrl, previewHost).toVitePlugin());
-    plugins.push(new TestAppAuthorizationPlugin(new TestAppAuthorizationProxy(config), previewHost).toVitePlugin());
+    const authorization = new TestAppAuthorizationProxy(config);
+    plugins.push(new TestAppAuthorizationPlugin(authorization, previewHost).toVitePlugin());
+    plugins.push(new TestAppLiveSettingsPlugin(authorization, previewHost).toVitePlugin());
   }
   return {
     define: { __CALTRA_API_URL__: JSON.stringify(apiUrl), __CALTRA_REAL_API_AVAILABLE__: JSON.stringify(connections.realApiAvailable), __CALTRA_DEFAULT_CONNECTION__: JSON.stringify(connections.defaultConnection) },

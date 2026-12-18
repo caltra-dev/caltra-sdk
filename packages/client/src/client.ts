@@ -26,6 +26,11 @@ import type {
 const messagePartsAccept = "application/json, application/vnd.caltra.message-parts+json";
 const transcriptAccept = `${messagePartsAccept}, application/vnd.caltra.compaction-status+json`;
 const queuedMessageAccept = "application/vnd.caltra.queued-message+json";
+// Declares the Live transports this SDK supports. Cross-origin, the header is allowed only by
+// APIs whose CORS allow-list names it, which is every API that has the relay; an older API fails
+// the preflight of every Live request, so the API must be deployed before this SDK is released.
+const liveTransportsHeader = "x-caltra-live-transports";
+const liveTransports = "webrtc, relay";
 const PageSchema = <T extends z.ZodType>(item: T) => z.object({
   data: z.array(item),
   next_cursor: z.string().nullable(),
@@ -257,15 +262,40 @@ export class CaltraClient {
   }
 
   async getLiveConnection(sessionId: string) {
-    return this.request(`/sessions/${encodeURIComponent(sessionId)}/live`,LiveResponseSchema,{signal:AbortSignal.timeout(10000)});
+    return this.request(`/sessions/${encodeURIComponent(sessionId)}/live`,LiveResponseSchema,{signal:AbortSignal.timeout(10000),headers:{[liveTransportsHeader]:liveTransports}});
   }
   async startLiveConnection(sessionId: string, owner: CaltraLiveOwner, sdp: string, signal?: AbortSignal) {
     return this.request(`/sessions/${encodeURIComponent(sessionId)}/live`,LiveResponseSchema,{method:'POST',signal:signal?AbortSignal.any([signal,AbortSignal.timeout(25000)]):AbortSignal.timeout(25000),
-      headers:{'content-type':'application/json','x-caltra-live-control-token':owner.controlToken},body:JSON.stringify({connection_id:owner.connectionId,sdp_offer:sdp})});
+      headers:{'content-type':'application/json','x-caltra-live-control-token':owner.controlToken,[liveTransportsHeader]:liveTransports},body:JSON.stringify({connection_id:owner.connectionId,sdp_offer:sdp})});
+  }
+  /** Reserves a relay call (Gemini Live). The response names the relay WebSocket path to attach to. */
+  async startLiveRelay(sessionId: string, owner: CaltraLiveOwner, signal?: AbortSignal) {
+    return this.request(`/sessions/${encodeURIComponent(sessionId)}/live`,LiveResponseSchema,{method:'POST',signal:signal?AbortSignal.any([signal,AbortSignal.timeout(25000)]):AbortSignal.timeout(25000),
+      headers:{'content-type':'application/json','x-caltra-live-control-token':owner.controlToken,[liveTransportsHeader]:liveTransports},body:JSON.stringify({connection_id:owner.connectionId,transport:'relay'})});
+  }
+  /**
+   * Resolves the relay WebSocket URL and a current access token for its first (auth) message.
+   * Browsers cannot attach headers to a WebSocket, and secrets never go in its URL.
+   */
+  async getLiveRelayAccess(relayPath: string): Promise<{ url: string; token: string }> {
+    if (!/^\/client\/v1\/sessions\/[^/?#]+\/live\/[^/?#]+\/relay$/u.test(relayPath)) throw new Error('Caltra returned an invalid Live relay path.');
+    const url = new URL(`${this.apiUrl}${relayPath}`);
+    url.protocol = url.protocol === 'http:' ? 'ws:' : 'wss:';
+    return { url: url.toString(), token: await this.tokenProvider.getToken() };
   }
   async stopLiveConnection(sessionId: string, owner: CaltraLiveOwner) {
     return this.request(`/sessions/${encodeURIComponent(sessionId)}/live/${encodeURIComponent(owner.connectionId)}/stop`,LiveResponseSchema,{method:'POST',signal:AbortSignal.timeout(15000),
       headers:{'content-type':'application/json','x-caltra-live-control-token':owner.controlToken},body:'{}'});
+  }
+  /** Reports the browser's cumulative estimate for video sent on one WebRTC call. */
+  async reportLiveVideoUsage(sessionId: string, owner: CaltraLiveOwner, milliseconds: number): Promise<void> {
+    await this.requestNoContent(`/sessions/${encodeURIComponent(sessionId)}/live/${encodeURIComponent(owner.connectionId)}/video-usage`, {
+      method: "POST",
+      signal: AbortSignal.timeout(2000),
+      keepalive: true,
+      headers: { "content-type": "application/json", "x-caltra-live-control-token": owner.controlToken },
+      body: JSON.stringify({ video_milliseconds: milliseconds }),
+    });
   }
   async openSessionEvents(
     sessionId: string,

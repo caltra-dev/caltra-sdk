@@ -59,7 +59,7 @@ export class TestAppAuthorizationPlugin {
     }
   }
 
-  private static async readBody(request: IncomingMessage): Promise<string> {
+  static async readBody(request: IncomingMessage): Promise<string> {
     const chunks: Buffer[] = [];
     let size = 0;
     for await (const chunk of request) {

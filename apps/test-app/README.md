@@ -71,6 +71,16 @@ Echo waits 1.5 seconds to make progress visible; failure intentionally returns a
 The seed is idempotent, grants demo tools to the development workspace audience, and keeps
 `records.update` ungranted. Do not hard-code action IDs: manifest publication versions them.
 
+## Live (GPT Live and Gemini Live)
+
+Settings → **Live model** switches the hosted assistant between **GPT Live 1.2** and **Gemini Live** for new calls. The demo server uses `marin` for GPT Live and `Kore` for Gemini Live. **Speech eagerness** controls GPT Live's reply timing. **Allow camera** sets the runtime policy for both models. **Start with video** passes `live={{ startWithVideo: true }}` to CaltraChat. A video-enabled call shows **Start video** and **Stop video**, with a self-preview while sharing. On a device without a camera, the button greys out until one is connected.
+
+Real calls require a Caltra API with the chosen provider configured. Gemini Live also requires the gateway to forward WebSocket upgrades for `/client/v1/sessions/*/live/*/relay`. The demo's same-origin proxy forwards upgrades with the browser's origin and strips cookies and edge credentials.
+
+In **Local stub** mode Live is simulated and labelled as such: Gemini Live goes through the real SDK relay code against a stub relay that answers about every three seconds of speech with a short tone and a transcript counting received camera frames; GPT Live (WebRTC) is not simulated and reports that when a call starts. The stub keeps its Live settings in memory.
+
+Browsers allow the microphone and camera only in secure contexts (HTTPS or `localhost`). A page that embeds the demo or CaltraChat in an iframe needs `allow="microphone; camera"`, and a restrictive `Permissions-Policy` must allow both.
+
 ## Local API stub scenarios
 
 Send `/compact` in Local stub mode to see **Summarizing earlier messages…** with a pulsing dot. After about five seconds, the row becomes an **Earlier messages summarized** divider above the reply. Send `/compact fail` to see the warning state. Reload the session to check that each outcome remains in history. These commands exercise CaltraClient's HTTP history and SSE subscriptions through the bundled CaltraChat.

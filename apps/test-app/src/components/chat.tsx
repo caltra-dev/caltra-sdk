@@ -5,6 +5,7 @@ import { CaltraChat, CaltraDictation, type CaltraReasoningDisplay } from "@caltr
 import { createCaltraTheme, type CaltraColorMode, type CaltraThemeName } from "@caltra/react/themes";
 import { type ReactNode, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { DemoSettingsDialog } from "./ui/demo_settings.js";
+import { LiveControls } from "../demo/live-controls.js";
 
 const brandTheme = createCaltraTheme({
   name: "brand", radius: "0.75rem",
@@ -29,6 +30,8 @@ export function Chat({ client, session, localStub, connectionSettings }: {
   const [theme, setTheme] = useState<CaltraThemeName | "brand">("assistant-ui");
   const [colorMode, setColorMode] = useState<CaltraColorMode>("system");
   const [language, setLanguage] = useState<ThreadLocale>("en");
+  const [startWithVideo, setStartWithVideo] = useState(false);
+  const live = useMemo(() => ({ startWithVideo }), [startWithVideo]);
   const streamThinking = () => {
     if (localStub) void runtime.send("/think Thinking demo complete").catch(() => undefined);
   };
@@ -55,6 +58,8 @@ export function Chat({ client, session, localStub, connectionSettings }: {
           <option value="en">English</option><option value="it">Italiano</option>
         </select>
       </label>
+      <LiveControls live={runtime.live} startWithVideo={startWithVideo} onStartWithVideoChange={setStartWithVideo}
+        settingsUrl={localStub ? `${window.location.origin}/demo/stub/api/live-settings` : `${import.meta.env.BASE_URL}api/live-settings`} />
       {localStub && <div className="demo-thinking-settings">
         <button className="demo-thinking-button" type="button"
           disabled={snapshot.isRunning || snapshot.connection !== "connected"}
@@ -68,7 +73,7 @@ export function Chat({ client, session, localStub, connectionSettings }: {
       <CaltraDictation.Access.Provider value={{ client, sessionId: session.id, locale: language }}>
       <CaltraChat runtime={runtime} initializing={initializing} autoFocus={false} reasoningDisplay={reasoningDisplay} locale={language}
         components={nativeComponents} labels={language === "it" ? italian : undefined}
-        theme={theme === "brand" ? brandTheme : theme} colorMode={colorMode} />
+        theme={theme === "brand" ? brandTheme : theme} colorMode={colorMode} live={live} />
       </CaltraDictation.Access.Provider>
     </main>
   </>}</ModelControlsProvider>;
