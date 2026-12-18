@@ -332,8 +332,8 @@ Version 0.13.0 adds a `reasoningDisplay` presentation prop:
 <CaltraChat client={client} sessionId={sessionId} reasoningDisplay="auto" />
 ```
 
-- `hidden` (default): no disclosure and no reasoning-text requests.
-- `auto`: opens while thinking streams, then collapses at the end of thinking. Users can reopen it.
+- `hidden`: no disclosure and no reasoning-text requests.
+- `auto` (default since 0.22.0): opens while thinking streams, then collapses at the end of thinking. Users can reopen it.
 - `collapsed`: stays closed until expanded manually.
 - `expanded`: remains open.
 

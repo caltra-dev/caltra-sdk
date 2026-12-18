@@ -74,7 +74,7 @@ export interface CaltraChatPresentationProps {
   getContext?: () => CaltraMessageContext | undefined;
   /** Normalize JPEG and HEIC photos before staging their upload. */
   photoUpload?: CaltraPhotoUploadOptions;
-  /** Fetching is disclosure-owned. Hidden opens no reasoning stream. */
+  /** Defaults to `auto`. Fetching is disclosure-owned; `hidden` opens no reasoning stream. */
   reasoningDisplay?: CaltraReasoningDisplay;
   /** Load only tool counts in history and resolve summaries when a group is opened. */
   toolHistory?: "count" | "summary";
@@ -159,7 +159,7 @@ function ChatSession(props: CaltraChatProps) {
   const textOverrides = useMemo(() => nativeLabels(props.labels), [props.labels]);
   const slots = useMemo(() => ({ labels, components, submitMode, inputProps: slotProps.composerInput }), [labels, components, submitMode, slotProps.composerInput]);
   const toolSettings = useMemo(() => ({ labels, session, Tool: components.Tool, Question: components.Question, locale: props.locale,
-    reasoningDisplay: hidden ? "hidden" as const : (props.reasoningDisplay ?? "hidden"), Reasoning: components.Reasoning }),
+    reasoningDisplay: hidden ? "hidden" as const : (props.reasoningDisplay ?? "auto"), Reasoning: components.Reasoning }),
   [labels, session, components.Tool, components.Question, components.Reasoning, hidden, props.reasoningDisplay, props.locale]);
   const thread = useMemo(() => <Thread components={nativeComponents} autoFocus={props.autoFocus} rootStyle={threadStyle}
     viewportProps={slotProps.viewport} composerInputProps={slotProps.composerInput} submitMode={submitMode} />,
