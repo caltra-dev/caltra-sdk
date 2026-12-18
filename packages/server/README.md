@@ -16,7 +16,15 @@ await caltra.agents.updateLiveSettings({
 });
 ```
 
-Updates require explicit `enabled`, `platformModelId` and `voice` fields. Enabling requires an eligible model and voice; disabling may retain saved choices. Disabling ends active calls through server recovery. Model and voice changes apply to new calls. These methods preserve reasoning defaults and other capabilities, and never return provider credentials. They require the API version containing the Live settings endpoints; they are not yet published in a package release.
+To change when the agent replies during a pause, send only the timing setting. This requires a server that supports speech eagerness.
+
+```ts
+await caltra.agents.updateLiveSettings({ ...target, settings: { speechEagerness: "low" } });
+```
+
+Choose `low` for more time to finish, `medium` for the default or `high` for earlier replies. Changes apply to new calls. Older servers may omit `live.speechEagerness` on reads.
+
+Full updates require explicit `enabled`, `platformModelId` and `voice` fields. Enabling requires an eligible model and voice; disabling may retain saved choices. Disabling ends active calls through server recovery. Model and voice changes apply to new calls. These methods preserve reasoning defaults and other capabilities, and never return provider credentials. They require the API version containing the Live settings endpoints; they are not yet published in a package release.
 
 ```ts
 import { CaltraServerClient } from "@caltra/server";

@@ -22,3 +22,21 @@ it('rejects credential-bearing or malformed configuration responses',async()=>{
  const client=new CaltraServerClient({apiKey:'test',fetch:async()=>Response.json({...wire,secret:'must-not-be-accepted'})});
  await expect(client.agents.getLiveSettings(target)).rejects.toThrow();
 });
+
+it.each(["low", "medium", "high"] as const)("changes only speech eagerness to %s on a configured project", async speechEagerness => {
+  const fetch = vi.fn(async (_url: string | URL | Request, _init?: RequestInit) => Response.json({
+    ...wire, platform_model_id: null, models: [], speech_eagerness: speechEagerness,
+    configured_provider_model: "gpt-live-1.2", recording_enabled: false,
+  }));
+  const client = new CaltraServerClient({ apiKey: "test", fetch });
+  const result = await client.agents.updateLiveSettings({ ...target, settings: { speechEagerness } });
+  expect(JSON.parse(String(fetch.mock.calls[0]![1]?.body))).toEqual({ speech_eagerness: speechEagerness });
+  expect(result).toEqual({ enabled: true, voice: "marin", platformModelId: null, models: [], speechEagerness,
+    recordingEnabled: false, configuredProviderModel: "gpt-live-1.2" });
+  expect(await client.agents.getLiveSettings(target)).toEqual(result);
+});
+
+it("rejects unknown reply timing from the server", async () => {
+  const client = new CaltraServerClient({ apiKey: "test", fetch: async () => Response.json({ ...wire, speech_eagerness: "fast" }) });
+  await expect(client.agents.getLiveSettings(target)).rejects.toThrow();
+});
