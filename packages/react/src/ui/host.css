@@ -163,3 +163,20 @@
 .caltra-chat__connection button { text-decoration: underline; margin-inline-start: .5rem; }
 .caltra-chat .caltra-details-spinner { width: .75rem; height: .75rem; animation: spin 1s linear infinite; }
 @media (prefers-reduced-motion: reduce) { .caltra-chat .caltra-details-spinner { animation: none; } }
+
+/* Only the controls intercept touches, leaving the rest of the camera available for pinching. */
+.caltra-chat .caltra-camera-overlay {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  height: 100%;
+  gap: 1rem;
+  padding: calc(env(safe-area-inset-top, 0px) + 1rem)
+           calc(env(safe-area-inset-right, 0px) + 1rem)
+           calc(env(safe-area-inset-bottom, 0px) + 1.5rem)
+           calc(env(safe-area-inset-left, 0px) + 1rem);
+  background: linear-gradient(transparent 65%, rgb(0 0 0 / 45%));
+  pointer-events: none;
+}
+.caltra-chat .caltra-camera-overlay button { pointer-events: auto; }

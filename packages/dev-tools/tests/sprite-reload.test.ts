@@ -13,9 +13,10 @@ describe("Sprite reload decisions", () => {
       .toEqual(["@caltra/client", "@caltra/assistant-ui", "@caltra/server", "@caltra/react"]);
   });
 
-  it("restarts Vite only for the server SDK its config loads", () => {
-    expect(SpriteReload.restartsWeb(["@caltra/client", "@caltra/react"])).toBe(false);
-    expect(SpriteReload.restartsWeb(["@caltra/server"])).toBe(true);
+  it("reloads the cached diagnostic schema while leaving browser-only changes on hot reload", () => {
+    expect(SpriteReload.restartsWeb(["@caltra/client", "@caltra/react"], ["packages/client/src/live.ts"])).toBe(false);
+    expect(SpriteReload.restartsWeb(["@caltra/client"], ["packages/client/src/live_disconnect.ts"])).toBe(true);
+    expect(SpriteReload.restartsWeb(["@caltra/server"], ["packages/server/src/index.ts"])).toBe(true);
   });
 
   it("skips prebuild hooks so unchanged dependencies are not rebuilt", () => {

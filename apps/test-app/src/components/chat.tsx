@@ -22,8 +22,17 @@ export function Chat({ client, session, localStub, connectionSettings }: {
 }) {
   const runtime = useMemo(() => client.createSessionRuntime({ sessionId: session.id, toolHistory: localStub ? "count" : "summary" }), [client, session.id, localStub]);
   useEffect(() => {
+    // Older servers only receive a summary via the demo. Avoid duplicating native API reports.
+    const unsubscribe = runtime.live?.onDisconnect(report => {
+      if (runtime.live?.reportsDisconnect) return;
+      console.warn("caltra.live.disconnect", report);
+      if (import.meta.env.DEV) void fetch(`${import.meta.env.BASE_URL}api/live-diagnostics`, {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(report), keepalive: true, mode: "same-origin", referrerPolicy: "origin",
+      }).catch(() => undefined);
+    });
     void runtime.start().catch(() => undefined);
-    return () => { void runtime.stop(); };
+    return () => { unsubscribe?.(); void runtime.stop(); };
   }, [runtime]);
   const snapshot = useSyncExternalStore(runtime.subscribe, runtime.getSnapshot, runtime.getSnapshot);
   const [reasoningDisplay, setReasoningDisplay] = useState<CaltraReasoningDisplay>("auto");

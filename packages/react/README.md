@@ -73,7 +73,13 @@ When the session's runtime has Live enabled, CaltraChat shows a Start Live butto
 <CaltraChat runtime={runtime} live={{ startWithVideo: true }} />
 ```
 
-`startWithVideo` defaults to `false`. Set it to ask for the camera when a video-enabled call starts. During the call, **Start video** and **Stop video** sit between Mute and End. The self-preview includes a front and back camera switch on devices with multiple cameras. Camera permission and errors are independent of voice. A short tooltip on the video button describes camera problems and supports mouse, keyboard and touch. If there is no camera, the button stays disabled until one is connected. If the call rejects video, the panel shows a notice. Stopping video or ending the call releases the camera.
+`startWithVideo` defaults to `false`. Set it to ask for the camera when a video-enabled call starts. During the call, choose **Start video** to share your camera.
+
+On phones, the camera opens in a full screen view and prefers the rear camera. Pinch the feed to change what the Live model sees. Tap the zoom indicator to return to 1×. Cameras that support 0.5× can zoom out past 1×. The browser controls physical lens selection. The SDK can crop the outgoing video when native zoom is unavailable.
+
+**Minimize video** or Escape returns to chat and keeps sharing at the same zoom. Tap the thumbnail to expand. The bottom controls mute the microphone, switch cameras when available, stop video or end the call. Switching cameras resets zoom. Desktop calls retain the compact preview above the call controls.
+
+Camera permission and errors are independent of voice. A short tooltip on the video button describes camera problems and supports mouse, keyboard and touch. If there is no camera, the button stays disabled until one is connected. If the call rejects video, the panel shows a notice. Stopping video or ending the call releases the camera.
 
 Host pages need microphone and, for video, camera permission. A page that sends a `Permissions-Policy` header must allow both, for example `Permissions-Policy: microphone=(self), camera=(self)`, and an embedding iframe needs `allow="microphone; camera"`. The relay is a WebSocket to the configured `apiUrl` (`wss://…/client/v1/sessions/:id/live/:connection/relay`); a `Content-Security-Policy` must allow it in `connect-src`.
 

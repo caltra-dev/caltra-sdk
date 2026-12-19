@@ -1,5 +1,6 @@
 import { OpenSessionQuestionsSchema, QuestionAnswersPartSchema, SessionQuestionBatchSchema, SessionQuestionHistorySchema, type CaltraSessionQuestionAnswer } from "./session_questions.js";
 import { LiveResponseSchema, type CaltraLiveOwner } from "./live.js";
+import { LiveDiagnosticReportSchema, type CaltraLiveDiagnosticReport } from "./live_diagnostics.js";
 import type { CaltraModelChoice } from "./types.js";
 import { CaltraSessionRuntime, type CaltraSessionRuntimeOptions } from "./session_runtime.js";
 import { CaltraAgentsClient } from "./agents.js";
@@ -297,6 +298,18 @@ export class CaltraClient {
       body: JSON.stringify({ video_milliseconds: milliseconds }),
     });
   }
+  /** Authenticated and bound to the owning tab, like final video usage. Never retry a dropped call report. */
+  async reportLiveDisconnect(sessionId: string, owner: CaltraLiveOwner, report: CaltraLiveDiagnosticReport): Promise<void> {
+    if (owner.connectionId !== report.connectionId) throw new Error("Live connection mismatch.");
+    await this.requestNoContent(`/sessions/${encodeURIComponent(sessionId)}/live/${encodeURIComponent(owner.connectionId)}/diagnostics`, {
+      method: "POST",
+      signal: AbortSignal.timeout(2000),
+      keepalive: true,
+      headers: { "content-type": "application/json", "x-caltra-live-control-token": owner.controlToken },
+      body: JSON.stringify(LiveDiagnosticReportSchema.parse(report)),
+    });
+  }
+
   async openSessionEvents(
     sessionId: string,
     options: { signal?: AbortSignal; liveOwner?: CaltraLiveOwner } = {},

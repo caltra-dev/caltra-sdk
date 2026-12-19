@@ -37,9 +37,11 @@ export function App() {
     <p id="demo-connection-help" className="demo-settings-hint">{__CALTRA_REAL_API_AVAILABLE__ ? "Switching connection clears the current draft and opens that connection’s sessions."
       : "Launch with CALTRA_API_KEY or --caltra-api-key to enable Real Caltra API."}</p>
   </div>;
-  return <DemoSettingsRoot open={settingsOpen} onOpenChange={setSettingsOpen}>
+  // Reset the dialog together with its portal and trigger when switching connections.
+  // Otherwise the old close transition can leave a new popup covering the Live controls.
+  return <DemoSettingsRoot key={connection} open={settingsOpen} onOpenChange={setSettingsOpen}>
     <div className="demo-app">
-      <ConnectedApp key={connection} connection={connection} connectionSettings={connectionSettings} />
+      <ConnectedApp connection={connection} connectionSettings={connectionSettings} />
     </div>
   </DemoSettingsRoot>;
 }

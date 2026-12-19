@@ -243,7 +243,7 @@ export async function syncPreview(input: {
       timeout: 180_000,
     });
   }
-  if (SpriteReload.restartsWeb(built)) {
+  if (SpriteReload.restartsWeb(built, changed)) {
     await drain(await sprite.stopService("web", "10s"));
     await drain(await sprite.startService("web", "2s"));
     await execChecked(sprite, "/bin/bash", ["-c", SpriteReload.webReadyScript(input.config.application.webPort)], { timeout: 90_000 });
