@@ -14,7 +14,7 @@ export const LiveResponseSchema=z.object({enabled:z.boolean().optional(),sdp_ans
   created_at:z.string(),connected_at:z.string().nullable(),ended_at:z.string().nullable(),end_code:z.string().nullable(),
 }).nullable(),
   // Only a successful start can authorize reporting. Invalid or missing hints never block calls.
-  diagnostics:z.object({enhanced_until:z.iso.datetime({offset:true}).nullable()}).optional().catch(undefined),
+  diagnostics:z.object({enhanced_until:z.iso.datetime({offset:true}).nullable(),grant_id:z.uuidv4().nullish().catch(undefined)}).optional().catch(undefined),
   // Optional so responses from servers that predate relay calls still parse.
   transport:z.enum(['webrtc','relay']).nullable().optional(),video:z.boolean().optional(),model:z.string().nullable().optional(),relay_path:z.string().optional()});
 export type CaltraLiveResponse=z.infer<typeof LiveResponseSchema>;
@@ -300,7 +300,7 @@ export class CaltraLive {
   private configureDiagnostics(result:CaltraLiveResponse):void {
     if(!result.diagnostics||!this.client.reportLiveDisconnect||result.connection?.id!==this.owner?.connectionId)return;
     this.reporting=true;
-    this.diagnostics=CaltraLiveDiagnostics.start(result.diagnostics.enhanced_until,this.getSnapshot,this.peer,this.channel);
+    this.diagnostics=CaltraLiveDiagnostics.start(result.diagnostics,this.getSnapshot,this.peer,this.channel);
   }
   private captureLoss(signal:CaltraLiveDisconnect['signal']):void {
     if(this.loss||!this.owner)return;
@@ -331,8 +331,7 @@ export class CaltraLive {
   }
   private async uploadLoss(owner:CaltraLiveOwner,loss:CaltraLiveDisconnect):Promise<void> {
     try {
-      const events=this.diagnostics?.events();
-      await this.client.reportLiveDisconnect?.(this.sessionId,owner,{...loss,...(events?{events}:{})});
+      await this.client.reportLiveDisconnect?.(this.sessionId,owner,{...loss,...this.diagnostics?.enhancement()});
     } catch { /* Even a synchronous failure from a custom transport must not interrupt cleanup. */ }
   }
   private async lost(generation:number,signal:CaltraLiveDisconnect['signal']):Promise<void> {

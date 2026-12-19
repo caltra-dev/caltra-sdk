@@ -14,8 +14,9 @@ const eventSchema = state.extend({
 });
 type LiveEvent = z.infer<typeof eventSchema>;
 export const LiveDiagnosticReportSchema = CaltraLiveDisconnectSchema.extend({
+  grantId: z.uuidv4().optional(),
   events: z.array(eventSchema).max(30).optional(),
-});
+}).refine(report => !report.events || !!report.grantId, { message: "Enhanced events require a grant." });
 export type CaltraLiveDiagnosticReport = z.infer<typeof LiveDiagnosticReportSchema>;
 
 /** One call's temporary, memory-only history. No listeners or counters run without an unexpired grant. */
@@ -27,14 +28,17 @@ export class CaltraLiveDiagnostics {
   private frozenAt?: number;
   private sampling = false;
 
-  static start(until: string | null, snapshot: () => CaltraLiveSnapshot, peer?: RTCPeerConnection, channel?: RTCDataChannel) {
-    if (!until) return;
+  static start(policy: { enhanced_until: string | null; grant_id?: string | null }, snapshot: () => CaltraLiveSnapshot,
+    peer?: RTCPeerConnection, channel?: RTCDataChannel) {
+    const { enhanced_until: until, grant_id: grantId } = policy;
+    if (!until || !grantId || !z.uuidv4().safeParse(grantId).success) return;
     const expires = Date.parse(until);
     if (!Number.isFinite(expires) || expires <= Date.now()) return;
-    return new CaltraLiveDiagnostics(expires, snapshot, peer, channel);
+    return new CaltraLiveDiagnostics(grantId, expires, snapshot, peer, channel);
   }
 
   private constructor(
+    private readonly grantId: string,
     private readonly expires: number,
     private readonly snapshot: () => CaltraLiveSnapshot,
     private readonly peer?: RTCPeerConnection,
@@ -75,11 +79,13 @@ export class CaltraLiveDiagnostics {
     clearInterval(this.timer);
   }
 
-  events(): LiveEvent[] | undefined {
+  /** Bind the history to the grant from admission. A new override cannot authorize the previous grant's events. */
+  enhancement(): { grantId: string; events: LiveEvent[] } | undefined {
     const end = this.frozenAt;
-    if (end === undefined || Date.now() >= this.expires || !this.history.length) return;
-    return this.history.filter(({ at }) => end - at <= 30_000)
+    if (end === undefined || Date.now() >= this.expires) return;
+    const events = this.history.filter(({ at }) => end - at <= 30_000)
       .map(({ at, event }) => ({ ...event, ageMs: Math.round(end - at) }));
+    return { grantId: this.grantId, events };
   }
 
   close(): void {

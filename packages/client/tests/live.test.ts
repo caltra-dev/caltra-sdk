@@ -414,8 +414,9 @@ it('uploads only approved call states and aggregated counters once, before losin
   const client={...transport(),reportLiveDisconnect:upload};
   const live=new CaltraLive(client,sessionId,()=>{});
   const until=new Date(Date.now()+60_000).toISOString();
+  const grantId=crypto.randomUUID();
   client.startLiveConnection.mockImplementation(async(_session,owner)=>({
-    connection:connection(owner),sdp_answer:'answer',diagnostics:{enhanced_until:until},
+    connection:connection(owner),sdp_answer:'answer',diagnostics:{enhanced_until:until,grant_id:grantId},
   }));
   const local=vi.fn();live.onDisconnect(local);
   await live.start();
@@ -441,12 +442,15 @@ it('uploads only approved call states and aggregated counters once, before losin
   expect(upload.mock.invocationCallOrder[0]).toBeLessThan(client.stopLiveConnection.mock.invocationCallOrder[0]!);
   expect(upload).toHaveBeenCalledWith(sessionId,owner,expect.objectContaining({connectionId:owner.connectionId}));
   const report=LiveDiagnosticReportSchema.parse(upload.mock.calls[0]![2]);
+  expect(report.grantId).toBe(grantId);
   expect(report.events!.map(event=>event.kind)).toEqual(['start','active','microphone','visibility','network','peer','ice','stats','disconnect']);
   expect(report.events!.at(-2)).toMatchObject({packetsLost:12,rttMs:115,muted:true,visibility:'hidden',peer:'disconnected'});
   expect(report.events![0]!.ageMs).toBe(5000);
   expect(JSON.stringify(report)).not.toContain('private');
   expect(JSON.stringify(report)).not.toContain(owner.controlToken);
   expect(local.mock.calls[0]![0]).not.toHaveProperty('events');
+  expect(JSON.stringify(local.mock.calls)).not.toContain(grantId);
+  expect(JSON.stringify(live.getSnapshot())).not.toContain(grantId);
   await vi.advanceTimersByTimeAsync(30_000);
   expect(peer.getStats).toHaveBeenCalledOnce();
   expect(vi.getTimerCount()).toBe(0);
@@ -458,7 +462,7 @@ it('keeps only the last 30 events from the preceding 30 seconds',async()=>{
   const client={...transport(),reportLiveDisconnect:upload};
   const live=new CaltraLive(client,sessionId,()=>{});
   client.startLiveConnection.mockImplementation(async(_session,owner)=>({
-    connection:connection(owner),sdp_answer:'answer',diagnostics:{enhanced_until:new Date(Date.now()+90_000).toISOString()},
+    connection:connection(owner),sdp_answer:'answer',diagnostics:{enhanced_until:new Date(Date.now()+90_000).toISOString(),grant_id:crypto.randomUUID()},
   }));
   await live.start();Peer.current.event('session.started');
   await vi.advanceTimersByTimeAsync(31_000);
@@ -471,24 +475,46 @@ it('keeps only the last 30 events from the preceding 30 seconds',async()=>{
   Peer.current.event('session.closed');
   await vi.advanceTimersByTimeAsync(0);
   const second=LiveDiagnosticReportSchema.parse(upload.mock.calls[1]![2]);
+  expect(second.grantId).not.toBe(first.grantId);
   expect(second.events).toHaveLength(30);
   expect(second.events!.at(-1)?.kind).toBe('disconnect');
   expect(JSON.stringify(second).length).toBeLessThan(12*1024);
 });
 
-it.each(['legacy','summary','expired','mid-reconciliation','normal-stop','normal-timeout'])('respects %s policy without leaking history into the next call',async scenario=>{
+it('retains the original grant through reconciliation after the server replaces the override',async()=>{
+  const upload=vi.fn<CaltraClient['reportLiveDisconnect']>(async()=>{});
+  const client={...transport(),reportLiveDisconnect:upload};
+  const live=new CaltraLive(client,sessionId,()=>{});
+  const enhanced_until=new Date(Date.now()+60_000).toISOString();
+  const old=crypto.randomUUID(),replacement=crypto.randomUUID();
+  client.startLiveConnection.mockImplementationOnce(async(_session,owner)=>({
+    connection:connection(owner),sdp_answer:'answer',diagnostics:{enhanced_until,grant_id:old},
+  }));
+  await live.start();Peer.current.event('session.started');
+  client.getLiveConnection.mockResolvedValue({
+    connection:connection(live.owner!),diagnostics:{enhanced_until,grant_id:replacement},
+  });
+  await live.refresh();
+  Peer.current.event('session.closed');
+  await vi.waitFor(()=>expect(live.getSnapshot().status).toBe('idle'));
+  expect(upload.mock.calls[0]![2]).toMatchObject({grantId:old,events:expect.any(Array)});
+  expect(JSON.stringify(upload.mock.calls[0]![2])).not.toContain(replacement);
+});
+
+it.each(['legacy','summary','missing-id','invalid-id','expired','mid-reconciliation','normal-stop','normal-timeout'])('respects %s policy without leaking history into the next call',async scenario=>{
   vi.useFakeTimers();
   const upload=vi.fn<CaltraClient['reportLiveDisconnect']>(async()=>{});
   const client={...transport(),reportLiveDisconnect:upload};
   const live=new CaltraLive(client,sessionId,()=>{});
   const enhanced_until=scenario==='summary'?null:new Date(Date.now()+6000).toISOString();
+  const grant_id=scenario==='missing-id'?undefined:scenario==='invalid-id'?'invalid':crypto.randomUUID();
   client.startLiveConnection.mockImplementationOnce(async(_session,owner)=>({
-    connection:connection(owner),sdp_answer:'answer',...(scenario==='legacy'?{}:{diagnostics:{enhanced_until}}),
+    connection:connection(owner),sdp_answer:'answer',...(scenario==='legacy'?{}:{diagnostics:{enhanced_until,grant_id}}),
   }));
   await live.start();Peer.current.event('session.started');
   const peer=Peer.current;
   await vi.advanceTimersByTimeAsync(scenario==='expired'?16_000:5500);
-  expect(peer.getStats).toHaveBeenCalledTimes(['legacy','summary'].includes(scenario)?0:1);
+  expect(peer.getStats).toHaveBeenCalledTimes(['legacy','summary','missing-id','invalid-id'].includes(scenario)?0:1);
   if(scenario==='normal-timeout')client.getLiveConnection.mockResolvedValueOnce({
     connection:{...connection(live.owner!),status:'ended',end_code:'silence_timeout'},
   });
@@ -499,9 +525,12 @@ it.each(['legacy','summary','expired','mid-reconciliation','normal-stop','normal
   else peer.event('session.closed');
   await vi.advanceTimersByTimeAsync(2000);
   expect(live.getSnapshot().status).toBe('idle');
-  const expected=['summary','expired','mid-reconciliation'].includes(scenario)?1:0;
+  const expected=['summary','missing-id','invalid-id','expired','mid-reconciliation'].includes(scenario)?1:0;
   expect(upload).toHaveBeenCalledTimes(expected);
-  if(expected)expect(upload.mock.calls[0]![2]).not.toHaveProperty('events');
+  if(expected){
+    expect(upload.mock.calls[0]![2]).not.toHaveProperty('events');
+    expect(upload.mock.calls[0]![2]).not.toHaveProperty('grantId');
+  }
   expect(vi.getTimerCount()).toBe(0);
   await live.start();Peer.current.event('session.started');Peer.current.event('session.closed');
   await vi.advanceTimersByTimeAsync(0);
@@ -531,7 +560,11 @@ it('uses the authenticated owner for a bounded diagnostic POST and rejects unexp
   await expect(client.reportLiveDisconnect('session',owner,{...report,connectionId:crypto.randomUUID()})).rejects.toThrow();
   const bad={...report,sdp:'private'};
   await expect(client.reportLiveDisconnect('session',owner,bad)).rejects.toThrow();
+  await expect(client.reportLiveDisconnect('session',owner,{...report,events:[]})).rejects.toThrow();
   expect(request).toHaveBeenCalledTimes(2);
+  const grantId=crypto.randomUUID();
+  await client.reportLiveDisconnect('session',owner,{...report,events:[],grantId});
+  expect(JSON.parse(String((request.mock.lastCall as unknown as [URL,RequestInit])[1].body))).toMatchObject({grantId,events:[]});
 });
 
 it('sends authenticated cumulative WebRTC video usage and accepts 204',async()=>{

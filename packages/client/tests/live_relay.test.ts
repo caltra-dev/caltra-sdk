@@ -79,8 +79,9 @@ describe('relay transport',()=>{
  it('reports the relay lifecycle without WebRTC counters when the start authorizes enhanced diagnostics',async()=>{
   const client=transport();
   const start=client.startLiveRelay.getMockImplementation()!;
+  const grantId=crypto.randomUUID();
   client.startLiveRelay.mockImplementationOnce(async(...args)=>({
-    ...await start(...args),diagnostics:{enhanced_until:new Date(Date.now()+60_000).toISOString()},
+    ...await start(...args),diagnostics:{enhanced_until:new Date(Date.now()+60_000).toISOString(),grant_id:grantId},
   }));
   const upload=vi.fn(async()=>{});
   const transportWithReports={...client,reportLiveDisconnect:upload};
@@ -89,7 +90,7 @@ describe('relay transport',()=>{
   await live.startVideo();
   socket.text({type:'ended',end_code:'provider_error'});
   expect(upload).toHaveBeenCalledWith(sessionId,owner,expect.objectContaining({
-    signal:'relay-ended',transport:'relay',video:'on',
+    signal:'relay-ended',transport:'relay',video:'on',grantId,
     events:expect.arrayContaining([expect.objectContaining({kind:'camera',video:'on',rttMs:null,peer:null})]),
   }));
  });

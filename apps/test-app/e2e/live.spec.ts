@@ -47,6 +47,7 @@ for (const native of [true, false]) test(`reports a provider disconnect once via
   test.skip(process.env.CALTRA_DEMO_MODE === "real", "Uses a loopback WebRTC peer.");
   await page.setViewportSize({ width: 375, height: 812 });
   let connectionId = "";
+  const grantId = crypto.randomUUID();
   let reports = 0;
   const settings = { enabled: true, model: "gpt-live-1.2", transport: "webrtc", video: true };
   page.on("request", request => { if (/\/(?:api\/live-diagnostics|live\/[^/]+\/diagnostics)$/u.test(request.url())) reports++; });
@@ -64,7 +65,7 @@ for (const native of [true, false]) test(`reports a provider disconnect once via
       });
       return remote.pc.localDescription!.sdp;
     }, sdp_offer);
-    const diagnostics = native ? { enhanced_until: new Date(Date.now() + 60_000).toISOString() } : undefined;
+    const diagnostics = native ? { enhanced_until: new Date(Date.now() + 60_000).toISOString(), grant_id: grantId } : undefined;
     await route.fulfill({ json: { ...settings, diagnostics, sdp_answer: answer, connection: {
       id: connectionId, session_id: session.split("=")[1], status: "active", state_revision: 1,
       created_at: new Date().toISOString(), connected_at: new Date().toISOString(), ended_at: null, end_code: null,
@@ -96,6 +97,7 @@ for (const native of [true, false]) test(`reports a provider disconnect once via
   });
   expect(response.request().postData()).not.toContain("private");
   if (native) {
+    expect(response.request().postDataJSON().grantId).toBe(grantId);
     expect(response.request().postDataJSON().events).toEqual(expect.arrayContaining([
       expect.objectContaining({ kind: "active" }), expect.objectContaining({ kind: "camera", video: "on" }),
       expect.objectContaining({ kind: "disconnect", peer: "connected" }),
