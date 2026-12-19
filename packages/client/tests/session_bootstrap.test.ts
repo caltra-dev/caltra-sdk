@@ -128,7 +128,7 @@ describe("session bootstrap", () => {
     try {
       await runtime.start();
       expect(runtime.getSnapshot()).toMatchObject({ connection: "connected", historyLoaded: true, messages: [message] });
-      expect(fixture.paths.slice(1)).toEqual([`${path}/events`, `${path}/bootstrap`, `${path}/live`]);
+      await vi.waitFor(() => expect(fixture.paths.slice(1)).toEqual([`${path}/events`, `${path}/bootstrap`, `${path}/live`]));
       await runtime.send("Chat during recovery");
       expect(fixture.send).toHaveBeenCalledOnce();
       pending.resolve(Response.json(live));
