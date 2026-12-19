@@ -22,8 +22,17 @@ export function Chat({ client, session, localStub, connectionSettings }: {
 }) {
   const runtime = useMemo(() => client.createSessionRuntime({ sessionId: session.id, toolHistory: localStub ? "count" : "summary" }), [client, session.id, localStub]);
   useEffect(() => {
+    // Only this demo opts into server logging. Keep the first signal available
+    // in the browser console even if the disconnect also took the network down.
+    const unsubscribe = runtime.live?.onDisconnect(report => {
+      console.warn("caltra.live.disconnect", report);
+      if (import.meta.env.DEV) void fetch(`${import.meta.env.BASE_URL}api/live-diagnostics`, {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(report), keepalive: true, mode: "same-origin", referrerPolicy: "origin",
+      }).catch(() => undefined);
+    });
     void runtime.start().catch(() => undefined);
-    return () => { void runtime.stop(); };
+    return () => { unsubscribe?.(); void runtime.stop(); };
   }, [runtime]);
   const snapshot = useSyncExternalStore(runtime.subscribe, runtime.getSnapshot, runtime.getSnapshot);
   const [reasoningDisplay, setReasoningDisplay] = useState<CaltraReasoningDisplay>("auto");

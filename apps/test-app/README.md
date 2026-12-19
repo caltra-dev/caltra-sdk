@@ -77,6 +77,8 @@ Settings → **Live model** switches the hosted assistant between **GPT Live 1.2
 
 Real calls require a Caltra API with the chosen provider configured. Gemini Live also requires the gateway to forward WebSocket upgrades for `/client/v1/sessions/*/live/*/relay`. The demo's same-origin proxy forwards upgrades with the browser's origin and strips cookies and edge credentials.
 
+If a call drops, match the reference shown in chat to the beginning of `connectionId` in a `caltra.live.disconnect` entry. The demo logs this diagnostic in the browser console and sends it to the same-origin Vite development server at `POST /api/live-diagnostics`. The server validates the fields before writing to its web service log. Reports exclude media, transcripts, credentials and raw provider messages. Delivery is best effort if the device loses connectivity or the browser closes.
+
 In **Local stub** mode Live is simulated and labelled as such: Gemini Live goes through the real SDK relay code against a stub relay that answers about every three seconds of speech with a short tone and a transcript counting received camera frames; GPT Live (WebRTC) is not simulated and reports that when a call starts. The stub keeps its Live settings in memory.
 
 Browsers allow the microphone and camera only in secure contexts (HTTPS or `localhost`). A page that embeds the demo or CaltraChat in an iframe needs `allow="microphone; camera"`, and a restrictive `Permissions-Policy` must allow both.

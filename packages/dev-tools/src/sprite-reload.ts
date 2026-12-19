@@ -2,8 +2,8 @@
  * Decides what a synced change needs beyond the file copy. The preview runs one Vite dev server for the test app,
  * which reloads the app's own files and restarts itself when `vite.config.ts` or the `server/` modules it imports
  * change. The SDK packages have no watcher: the test app imports them from their compiled `dist`, so their source
- * must be rebuilt on the Sprite. `@caltra/server` is loaded only by the Vite config's Node side, which keeps the
- * module it first imported, so a server rebuild also restarts the web service.
+ * must be rebuilt on the Sprite. The Vite config caches the server SDK and the Live diagnostic schema from
+ * the client SDK. Restart after those inputs change so the preview validates the same format as the browser.
  */
 export class SpriteReload {
   /** SDK workspaces the test app reads from `dist`, in dependency order so a dependency builds first. */
@@ -23,8 +23,8 @@ export class SpriteReload {
   }
 
   /** Whether the running Vite process must restart to load the rebuilt workspaces. */
-  static restartsWeb(builds: readonly string[]): boolean {
-    return builds.includes("@caltra/server");
+  static restartsWeb(builds: readonly string[], paths: readonly string[]): boolean {
+    return builds.includes("@caltra/server") || paths.includes("packages/client/src/live_disconnect.ts");
   }
 
   /**

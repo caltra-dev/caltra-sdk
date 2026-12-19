@@ -93,6 +93,8 @@ await live.stop();
 
 On either provider, camera sharing requires an opt-in when starting the call or turning video on during it. Camera images are input to the Live model only.
 
+Use `const unsubscribe = live.onDisconnect(report => { /* handle locally */ })` to observe unexpected disconnects. Call `unsubscribe()` when leaving the session. The SDK sets `snapshot.error` with a reference matching the first eight characters of `report.connectionId`. The report captures the first signal observed by the tab, the media and network states before cleanup, and the server status and end code when available. `elapsedMs` measures time since the start attempt. A provider close signal alone does not establish the cause. The SDK leaves reporting to your application.
+
 On mobile, the SDK prefers a rear camera that supports both 0.5× and 1× when the browser exposes that information. The device decides which physical lens to use. `snapshot.cameraZoom` exposes the current `value`, `min` and `max` when zoom is available. The SDK requests native zoom first. When canvas capture is supported, the SDK centers the feed on the mobile viewport and applies any remaining digital zoom up to 4× total. Digital zoom cannot widen the camera's field of view. Both providers receive the preview framing. Switching cameras resets zoom to 1×.
 
 GPT Live sends the outgoing camera track over WebRTC once the provider session starts. The SDK estimates transmission time from changes in outbound video counters and reports cumulative milliseconds about every five seconds and at the end of sharing. Caltra uses these best effort estimates for reconciliation. Wallet charges are calculated independently.

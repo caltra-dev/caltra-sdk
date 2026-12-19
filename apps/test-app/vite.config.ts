@@ -7,6 +7,7 @@ import { LocalStub } from "./server/local_stub.js";
 import { TestAppServerConfig } from "./server/config.js";
 import { TestAppAuthorizationPlugin } from "./server/authorization_plugin.js";
 import { TestAppAuthorizationProxy } from "./server/authorization_proxy.js";
+import { TestAppLiveDiagnosticsPlugin } from "./server/live_diagnostics_plugin.js";
 import { TestAppLiveSettingsPlugin } from "./server/live_settings_plugin.js";
 
 export default defineConfig(({ command, mode }) => {
@@ -16,7 +17,10 @@ export default defineConfig(({ command, mode }) => {
   const connections = demoConnectionSettings(environment);
   const configuredHost = environment.__VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS;
   const previewHost = configuredHost?.endsWith(".sprites.app") ? configuredHost : undefined;
-  if (command === "serve" && mode !== "test") plugins.push(new LocalStub().toVitePlugin("/demo/stub"));
+  if (command === "serve" && mode !== "test") {
+    plugins.push(new LocalStub().toVitePlugin("/demo/stub"));
+    plugins.push(new TestAppLiveDiagnosticsPlugin(previewHost).toVitePlugin());
+  }
   if (command === "serve" && mode !== "test" && connections.realApiAvailable) {
     const config = new TestAppServerConfig(environment);
     apiUrl = config.browserApiUrl;

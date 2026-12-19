@@ -6,6 +6,7 @@ import type { CameraZoom } from './camera/zoom.js';
 import { CaltraLivePcmAudio } from './live_audio.js';
 import { CaltraLiveRelay, type CaltraLiveRelayClose, type CaltraLiveRelayEvent } from './live_relay.js';
 import { CaltraLiveVideoUsage } from './live_video_usage.js';
+import { LiveDisconnectCode, type CaltraLiveDisconnect } from './live_disconnect.js';
 
 export const LiveResponseSchema=z.object({enabled:z.boolean().optional(),sdp_answer:z.string().nullable().optional(),connection:z.object({
   id:z.string().uuid(),session_id:z.string().uuid(),status:z.enum(['starting','active','ending','ended','failed']),state_revision:z.number(),
@@ -44,7 +45,7 @@ export interface CaltraLiveStartOptions {
   /** Ask for the camera as the call starts when the runtime allows video. */
   video?:boolean;
 }
-const expectedEndCodes=new Set(['user_stopped','silence_timeout','call_time_limit']);
+const expectedEndCodes=new Set(['user_stopped','silence_timeout','call_time_limit','caller_ended']);
 
 /**
  * Owns one tab's Live call; server ownership remains authoritative. GPT Live uses native
@@ -57,6 +58,9 @@ export class CaltraLive {
   private snapshot:CaltraLiveSnapshot={enabled:false,status:'idle',muted:false,elsewhere:false,error:null,playbackBlocked:false,amplitude:0,speaking:false,transcript:[],
     model:null,transport:null,video:'unavailable',videoError:null,videoStream:null,canSwitchCamera:false};
   private readonly listeners=new Set<()=>void>();
+  private readonly disconnectListeners=new Set<(event:CaltraLiveDisconnect)=>void>();
+  private loss?:CaltraLiveDisconnect;
+  private startedAt=0;
   private peer?:RTCPeerConnection;private stream?:MediaStream;private audio?:HTMLAudioElement;private channel?:RTCDataChannel;
   private playbackMeter?:AnalyserNode;private audioContext?:AudioContext;private frame?:number;private abort?:AbortController;
   private pending?:Promise<void>;private stopping?:Promise<void>;private generation=0;private lastSpeakerAt=0;private readiness?:ReturnType<typeof setTimeout>;private disconnected?:ReturnType<typeof setTimeout>;
@@ -73,11 +77,18 @@ export class CaltraLive {
   constructor(private readonly client:Transport,private readonly sessionId:string,private readonly ownerChanged:()=>void) {}
   readonly subscribe=(listener:()=>void)=>{this.listeners.add(listener);return()=>this.listeners.delete(listener);};
   readonly getSnapshot=()=>this.snapshot;
+  /** Listen for unexpected call loss only. The SDK never uploads diagnostics itself. */
+  onDisconnect(listener:(event:CaltraLiveDisconnect)=>void):()=>void {
+    this.disconnectListeners.add(listener);
+    return ()=>{this.disconnectListeners.delete(listener);};
+  }
   async refresh():Promise<void> { await this.refreshConnection(); }
 
   private async refreshConnection(finishing=false):Promise<boolean> {
+    const generation=this.generation;
     try {
       const { connection, enabled, transport = null, video, model = null } = await this.client.getLiveConnection(this.sessionId);
+      if(generation!==this.generation)return false;
       const open = connection && ['starting','active','ending'].includes(connection.status);
       const relay=Boolean(this.client.startLiveRelay&&this.client.getLiveRelayAccess);
       const available=video===true&&(transport==='webrtc'||(transport==='relay'&&relay));
@@ -91,11 +102,15 @@ export class CaltraLive {
         ...(idle?{transport,model}:{})});
       if(!this.owner || connection?.id!==this.owner.connectionId) return false;
       const { status, end_code: endCode } = connection;
-      const expectedClose = status !== 'failed' && (endCode === 'user_stopped' || endCode === 'silence_timeout' || endCode === 'call_time_limit');
-      if(!open&&this.snapshot.status!=='idle'&&this.snapshot.status!=='ending') {
+      const expectedClose = status !== 'failed' && endCode!==null && expectedEndCodes.has(endCode);
+      const terminal=!open&&this.snapshot.status!=='idle'&&this.snapshot.status!=='ending';
+      if(terminal&&!expectedClose)this.captureLoss('server-ended');
+      if(this.loss)this.recordServerState(status,endCode);
+      if(terminal) {
+        if(!expectedClose)this.reportLoss();
         this.videoAvailable=available;
         this.generation++;this.cleanup();this.owner=undefined;this.ownerChanged();
-        this.update({status:'idle',transport,model,error:expectedClose?null:'The live connection ended. You can start a new call.'});
+        this.update({status:'idle',transport,model});
       }
       return expectedClose;
     } catch {/* Older APIs have no Live surface; ordinary chat stays usable. */}
@@ -104,6 +119,8 @@ export class CaltraLive {
   start(options:CaltraLiveStartOptions={}):Promise<void> {
     if(this.pending)return this.pending;
     if(this.stopping||this.snapshot.status!=='idle')return Promise.resolve();
+    this.loss=undefined;
+    this.startedAt=performance.now();
     const operation=this.snapshot.transport==='relay'&&this.client.startLiveRelay&&this.client.getLiveRelayAccess?this.connectRelay(options.video===true):this.connect(options.video===true);const pending=operation.finally(()=>{if(this.pending===pending)this.pending=undefined;});this.pending=pending;return pending;
   }
   private async connect(video:boolean):Promise<void> {
@@ -119,25 +136,12 @@ export class CaltraLive {
         this.audio!.srcObject = playback;
         if (this.audioContext) this.playbackMeter = this.createAnalyser(this.audioContext, playback);
         void this.play();};
-      let reconcilingLoss = false;
-      const lost=async()=>{
-        if(generation!==this.generation||reconcilingLoss)return;
-        reconcilingLoss = true;
-        this.videoNegotiated=false;
-        this.videoAvailable=false;
-        this.stopVideo();
-        // The peer can close before the server's final SSE event reaches this tab.
-        const expectedClose = this.snapshot.status === 'active' && await this.refreshConnection();
-        if(generation!==this.generation)return;
-        if(!expectedClose)this.update({error:'The voice connection was lost. You can start a new call.'});
-        void this.stop();
-      };
       peer.onconnectionstatechange=()=>{
         if(generation!==this.generation)return;
         clearTimeout(this.disconnected);
-        if(['failed','closed'].includes(peer.connectionState))lost();
+        if(peer.connectionState==='failed'||peer.connectionState==='closed')void this.lost(generation,peer.connectionState==='failed'?'peer-failed':'peer-closed');
         // WebRTC may recover a brief network interruption without a new provider session.
-        else if(peer.connectionState==='disconnected')this.disconnected=setTimeout(lost,10000);
+        else if(peer.connectionState==='disconnected')this.disconnected=setTimeout(()=>void this.lost(generation,'peer-disconnected'),10000);
       };
       stream.getTracks().forEach(track=>{track.enabled=false;peer.addTrack(track,stream);});
       let videoTransceiver:RTCRtpTransceiver|undefined;
@@ -151,7 +155,8 @@ export class CaltraLive {
         catch { this.videoAvailable=false;this.resetVideo(); }
       }
       const channel=peer.createDataChannel('oai-events');this.channel=channel;
-      channel.onclose=lost;channel.onerror=lost;
+      channel.onclose=()=>void this.lost(generation,'channel-closed');
+      channel.onerror=()=>void this.lost(generation,'channel-error');
       channel.onmessage=event=>{if(generation===this.generation)this.receive(event.data);};
       await peer.setLocalDescription(await peer.createOffer());
       await this.gather(peer,abort.signal);
@@ -266,9 +271,13 @@ export class CaltraLive {
   private async relayClosed(reason:CaltraLiveRelayClose):Promise<void> {
     if(reason.kind==='ended') {
       // The server already ended the call, so only local media needs releasing.
+      if(reason.endCode!==null&&!expectedEndCodes.has(reason.endCode)){
+        this.captureLoss('relay-ended');
+        this.recordServerState('ended',reason.endCode);
+        this.reportLoss();
+      }
       this.generation++;this.cleanup();this.owner=undefined;this.ownerChanged();
-      this.update({status:'idle',amplitude:0,speaking:false,playbackBlocked:false,
-        error:reason.endCode===null||expectedEndCodes.has(reason.endCode)?null:'The live connection ended. You can start a new call.'});
+      this.update({status:'idle',amplitude:0,speaking:false,playbackBlocked:false});
       await this.refresh();return;
     }
     if(reason.kind==='refused'&&reason.code===4000) {
@@ -277,12 +286,49 @@ export class CaltraLive {
       this.update({status:'idle',amplitude:0,speaking:false,error:'Live continued in another connection.'});
       await this.refresh();return;
     }
-    const generation=this.generation;
+    await this.lost(this.generation,reason.kind==='refused'?'relay-refused':'relay-lost');
+  }
+  private captureLoss(signal:CaltraLiveDisconnect['signal']):void {
+    if(this.loss||!this.owner)return;
+    this.loss={
+      connectionId:this.owner.connectionId,signal,transport:this.snapshot.transport??'webrtc',
+      video:this.snapshot.video,peer:this.peer?.connectionState??null,ice:this.peer?.iceConnectionState??null,
+      channel:this.channel?.readyState??null,visibility:globalThis.document?.visibilityState??null,
+      online:globalThis.navigator?.onLine??null,elapsedMs:Math.round(performance.now()-this.startedAt),
+      serverStatus:null,endCode:null,
+    };
+  }
+  private recordServerState(status:CaltraLiveDisconnect['serverStatus'],code:string|null):void {
+    if(!this.loss)return;
+    this.loss.serverStatus=status;
+    this.loss.endCode=code===null?null:LiveDisconnectCode.safeParse(code).data??'unknown';
+  }
+  private reportLoss():void {
+    const reference=this.loss?' Reference '+this.loss.connectionId.slice(0,8)+'.':'';
+    const message=this.loss?.signal==='server-ended'||this.loss?.signal==='relay-ended'
+      ?'The Live call ended unexpectedly.':'The Live connection was lost.';
+    this.update({error:message+' Start Live again to reconnect.'+reference});
+    if(!this.loss)return;
+    for(const listener of this.disconnectListeners){
+      try { listener({...this.loss}); } catch { /* Reporting must never block media cleanup. */ }
+    }
+  }
+  private async lost(generation:number,signal:CaltraLiveDisconnect['signal']):Promise<void> {
+    if(generation!==this.generation||this.loss)return;
+    this.captureLoss(signal);
+    this.videoNegotiated=false;
     this.videoAvailable=false;
     this.stopVideo();
-    const expectedClose=await this.refreshConnection();
+    this.stream?.getAudioTracks().forEach(track=>{track.enabled=false;});
+    // A normal server timeout can arrive after the media closes. Bound the wait
+    // so going offline cannot hide the error or leave the microphone running.
+    let timeout:ReturnType<typeof setTimeout>|undefined;
+    const expectedClose=this.snapshot.status==='active'&&await Promise.race([
+      this.refreshConnection(),new Promise<false>(resolve=>{timeout=setTimeout(()=>resolve(false),1500);}),
+    ]);
+    clearTimeout(timeout);
     if(generation!==this.generation)return;
-    if(!expectedClose)this.update({error:'The voice connection was lost. You can start a new call.'});
+    if(!expectedClose)this.reportLoss();
     await this.stop();
   }
   /** Turns the camera on without interrupting voice if permission is refused. */
@@ -376,7 +422,7 @@ export class CaltraLive {
         }
         if(owner)await this.client.stopLiveConnection(this.sessionId,owner);
       }
-      catch {this.update({error:'The call is closing. Server recovery will release it if the connection was lost.'});}
+      catch {if(!this.snapshot.error)this.update({error:'The call is closing. Server recovery will release it if the connection was lost.'});}
       finally {
         this.owner=undefined;this.ownerChanged();
         await this.refreshConnection(true);
@@ -405,8 +451,8 @@ export class CaltraLive {
     if(event.type==='session.started'){
       clearTimeout(this.readiness);this.update({status:'active'});void this.attachVideoTrack();
     }
-    if(event.type==='error'){this.update({error:'The voice provider reported an error. Please try again.'});void this.stop();}
-    if(event.type==='session.closed')void this.stop();
+    if(event.type==='error')void this.lost(this.generation,'provider-error');
+    if(event.type==='session.closed')void this.lost(this.generation,'provider-closed');
     if((event.type==='session.input_transcript.delta'||event.type==='session.output_transcript.delta')&&typeof event.delta==='string')
       this.appendTranscript(event.type==='session.input_transcript.delta'?'user':'assistant',event.delta,String(event.event_id));
   }

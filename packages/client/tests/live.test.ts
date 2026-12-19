@@ -1,6 +1,7 @@
 import {afterEach,beforeEach,expect,it,vi} from 'vitest';
 import {CaltraLive,type CaltraLiveOwner,type CaltraLiveResponse} from '../src/live.js';
 import {CaltraClient} from '../src/client.js';
+import {CaltraLiveDisconnectSchema} from '../src/live_disconnect.js';
 const sessionId='40000000-0000-4000-8000-000000000001';
 class Peer {
  static current:Peer; constructor(){Peer.current=this;}
@@ -115,26 +116,32 @@ it('allows brief disconnection but ends a persistent one',async()=>{
  expect(client.stopLiveConnection).toHaveBeenCalledOnce();expect(live.getSnapshot().status).toBe('idle');
 });
 
-it('keeps playing the goodbye and closes quietly when the media event arrives before the terminal server state',async()=>{
+it.each(['session.closed','channel-close'])('keeps playing the goodbye and closes quietly when %s arrives before the terminal server state',async signal=>{
  const client=transport(),live=new CaltraLive(client,sessionId,()=>{});
+ const report=vi.fn();live.onDisconnect(report);
  await live.start();Peer.current.event('session.started');
  client.getLiveConnection.mockResolvedValue({enabled:true,
   connection:{...connection(live.owner!),status:'ending',end_code:'silence_timeout'}});
  await live.refresh();
  expect(live.getSnapshot()).toMatchObject({status:'active',error:null});
  expect(track.stop).not.toHaveBeenCalled();
- Peer.current.channel.onclose?.();
+ if(signal==='session.closed')Peer.current.event(signal);
+ else Peer.current.channel.onclose?.();
  await vi.waitFor(()=>expect(live.getSnapshot()).toMatchObject({status:'idle',error:null}));
+ expect(report).not.toHaveBeenCalled();
  expect(track.stop).toHaveBeenCalledOnce();
 });
 
 it.each(['silence_timeout','provider_error'])('shows an alert only for an unexpected terminal server state: %s',async endCode=>{
  const client=transport(),live=new CaltraLive(client,sessionId,()=>{});
+ const report=vi.fn();live.onDisconnect(report);
  await live.start();Peer.current.event('session.started');
  client.getLiveConnection.mockResolvedValue({enabled:true,connection:{...connection(live.owner!),
   status:endCode==='silence_timeout'?'ended':'failed',end_code:endCode,ended_at:'now'}});
  await live.refresh();
  expect(live.getSnapshot()).toMatchObject({status:'idle',error:endCode==='silence_timeout'?null:expect.stringContaining('ended')});
+ if(endCode==='silence_timeout')expect(report).not.toHaveBeenCalled();
+ else expect(report).toHaveBeenCalledWith(expect.objectContaining({signal:'server-ended',serverStatus:'failed',endCode}));
  expect(track.stop).toHaveBeenCalledOnce();
 });
 
@@ -183,6 +190,72 @@ function videoTransport(video=true) {
   client.startLiveConnection.mockImplementation(async(_session,owner)=>({connection:connection(owner),sdp_answer:'answer',video}));
   return client;
 }
+
+it('preserves the first WebRTC signal and camera state across a racing server failure and cleanup',async()=>{
+  const camera=new CameraTrack(),client=videoTransport(),report=vi.fn();
+  vi.stubGlobal('navigator',{onLine:true,mediaDevices:{getUserMedia:async(c:MediaStreamConstraints)=>c.video?camera.stream:stream}});
+  const live=new CaltraLive(client,sessionId,()=>{});
+  live.onDisconnect(()=>{throw new Error('unavailable logger');});
+  const unsubscribe=live.onDisconnect(report);
+  await live.refresh();await live.start({video:true});Peer.current.event('session.started');
+  await vi.waitFor(()=>expect(live.getSnapshot().video).toBe('on'));
+  const owner=live.owner!;
+  client.getLiveConnection.mockResolvedValueOnce({enabled:true,connection:{
+    ...connection(owner),status:'failed',end_code:'provider_error',
+  }});
+  Object.assign(Peer.current,{connectionState:'connected',iceConnectionState:'completed'});
+  Peer.current.event('session.closed');
+  Peer.current.channel.onclose?.();
+  Peer.current.connectionState='failed';Peer.current.onconnectionstatechange?.();
+  expect(camera.stop).toHaveBeenCalledOnce();
+  await vi.waitFor(()=>expect(live.getSnapshot().status).toBe('idle'));
+  expect(report).toHaveBeenCalledOnce();
+  expect(CaltraLiveDisconnectSchema.parse(report.mock.calls[0]![0])).toMatchObject({
+    connectionId:owner.connectionId,signal:'provider-closed',transport:'webrtc',video:'on',
+    peer:'connected',ice:'completed',channel:'open',online:true,serverStatus:'failed',endCode:'provider_error',
+  });
+  expect(client.stopLiveConnection).not.toHaveBeenCalled();
+  await live.refresh();
+  expect(live.getSnapshot().error).toContain(owner.connectionId.slice(0,8));
+  unsubscribe();
+  await live.start();expect(live.getSnapshot().error).toBeNull();
+  await live.stop();
+});
+
+it('redacts arbitrary provider data and preserves the reference if the server stop fails',async()=>{
+  const client=transport(),live=new CaltraLive(client,sessionId,()=>{}),report=vi.fn();
+  live.onDisconnect(report);
+  await live.start();Peer.current.event('session.started');
+  const owner=live.owner!;
+  client.getLiveConnection.mockResolvedValueOnce({connection:{...connection(owner),end_code:'private server message'}});
+  client.stopLiveConnection.mockRejectedValueOnce(new Error('stop failed'));
+  Peer.current.channel.onmessage?.({data:JSON.stringify({type:'error',message:'private provider message',token:owner.controlToken})});
+  await vi.waitFor(()=>expect(live.getSnapshot().status).toBe('idle'));
+  expect(report).toHaveBeenCalledWith(expect.objectContaining({signal:'provider-error',endCode:'unknown'}));
+  expect(JSON.stringify(report.mock.calls)).not.toContain('private');
+  expect(JSON.stringify(report.mock.calls)).not.toContain(owner.controlToken);
+  expect(live.getSnapshot().error).toContain(owner.connectionId.slice(0,8));
+});
+
+it('reports a lost channel even when the status lookup hangs and ignores its late answer',async()=>{
+  vi.useFakeTimers();
+  const client=transport(),live=new CaltraLive(client,sessionId,()=>{}),report=vi.fn();
+  live.onDisconnect(report);
+  await live.start();Peer.current.event('session.started');
+  const owner=live.owner!;
+  let release!:(response:CaltraLiveResponse)=>void;
+  client.getLiveConnection.mockImplementationOnce(()=>new Promise(resolve=>{release=resolve;}));
+  Peer.current.channel.onerror?.();
+  await vi.advanceTimersByTimeAsync(1501);
+  expect(report).toHaveBeenCalledWith(expect.objectContaining({signal:'channel-error',serverStatus:null}));
+  expect(track.stop).toHaveBeenCalledOnce();
+  await live.start();Peer.current.event('session.started');
+  release({enabled:true,connection:connection(owner)});
+  await vi.advanceTimersByTimeAsync(0);
+  expect(live.getSnapshot()).toMatchObject({elsewhere:false,status:'active',error:null});
+  await live.stop();
+  expect(report).toHaveBeenCalledOnce();
+});
 
 it('offers native video before negotiation, attaches only once ready, and switches cameras',async()=>{
   const front=new CameraTrack(),back=new CameraTrack();

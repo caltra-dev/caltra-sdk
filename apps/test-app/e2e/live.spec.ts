@@ -43,6 +43,65 @@ test("runs a stub Gemini Live call with camera and keeps voice controls independ
   await expect(composer.getByRole("button", { name: "Start Live", exact: true })).toBeEnabled();
 });
 
+test("reports a provider disconnect once and leaves a visible reference after full-screen video closes", async ({ page }) => {
+  test.skip(process.env.CALTRA_DEMO_MODE === "real", "Uses a loopback WebRTC peer.");
+  await page.setViewportSize({ width: 375, height: 812 });
+  let connectionId = "";
+  let reports = 0;
+  const settings = { enabled: true, model: "gpt-live-1.2", transport: "webrtc", video: true };
+  page.on("request", request => { if (request.url().endsWith("/api/live-diagnostics")) reports++; });
+  // The stub only implements the relay. Answer the SDK's offer in this browser so
+  // the actual WebRTC data channel and camera track exercise the GPT Live path.
+  await page.route("**/sessions/*/live", async route => {
+    if (route.request().method() === "GET") return route.fulfill({ json: { ...settings, connection: null } });
+    const { connection_id, sdp_offer } = route.request().postDataJSON();
+    connectionId = connection_id;
+    const answer = await peer.evaluate(async (remote, sdp: string) => {
+      await remote.pc.setRemoteDescription({ type: "offer", sdp });
+      await remote.pc.setLocalDescription(await remote.pc.createAnswer());
+      if (remote.pc.iceGatheringState !== "complete") await new Promise<void>(resolve => {
+        remote.pc.onicegatheringstatechange = () => { if (remote.pc.iceGatheringState === "complete") resolve(); };
+      });
+      return remote.pc.localDescription!.sdp;
+    }, sdp_offer);
+    await route.fulfill({ json: { ...settings, sdp_answer: answer, connection: {
+      id: connectionId, session_id: session.split("=")[1], status: "active", state_revision: 1,
+      created_at: new Date().toISOString(), connected_at: new Date().toISOString(), ended_at: null, end_code: null,
+    } } });
+  });
+  await page.route("**/live/*/stop", route => route.fulfill({ json: { ...settings, connection: null } }));
+  await page.route("**/live/*/video-usage", route => route.fulfill({ status: 204 }));
+  await page.goto(session);
+  const peer = await page.evaluateHandle(() => {
+    const remote = { pc: new RTCPeerConnection(), channel: null as RTCDataChannel | null };
+    remote.pc.ondatachannel = ({ channel }) => {
+      remote.channel = channel;
+      channel.send(JSON.stringify({ type: "session.started" }));
+    };
+    return remote;
+  });
+  const start = page.locator(".aui-composer-root").getByRole("button", { name: "Start Live", exact: true });
+  await start.click();
+  await page.getByRole("button", { name: "Start video" }).click({ timeout: 15_000 });
+  const camera = page.getByRole("dialog", { name: "Live camera" });
+  await expect(camera).toBeVisible();
+  const logged = page.waitForResponse("**/api/live-diagnostics", { timeout: 10_000 });
+  await peer.evaluate(remote => remote.channel!.send(JSON.stringify({ type: "session.closed", detail: "private" })));
+  const response = await logged;
+  expect(response.status()).toBe(204);
+  expect(response.request().postDataJSON()).toMatchObject({
+    connectionId, signal: "provider-closed", video: "on", transport: "webrtc", channel: "open",
+  });
+  expect(response.request().postData()).not.toContain("private");
+  await expect(camera).toBeHidden();
+  await expect(start).toBeEnabled();
+  const alert = page.getByRole("alert");
+  await expect(alert).toBeInViewport({ ratio: 1 });
+  await expect(alert).toContainText(connectionId.slice(0, 8));
+  expect(reports).toBe(1);
+  await peer.evaluate(remote => remote.pc.close());
+});
+
 test("updates camera and speech settings for GPT Live in the demo", async ({ page }) => {
   test.skip(process.env.CALTRA_DEMO_MODE === "real", "Uses the local stub relay.");
   try {

@@ -40,6 +40,7 @@ export type { CaltraReasoningSnapshot, CaltraReasoningEvent, CaltraReasoningMeta
 export type { CaltraModelSelection, CaltraModelChoice } from "./types.js";
 
 export { CaltraLive } from "./live.js";
+export { CaltraLiveDisconnectSchema, type CaltraLiveDisconnect } from "./live_disconnect.js";
 export type { CaltraLiveSnapshot, CaltraLiveOwner, CaltraLiveResponse, CaltraLiveStartOptions, CaltraLiveVideoError } from "./live.js";
 
 export { CaltraBrowserProfilesClient } from "./browser_profiles.js";

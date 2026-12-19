@@ -165,6 +165,16 @@ describe('relay transport',()=>{
   Socket.last.drop(4403);await vi.advanceTimersByTimeAsync(5000);
   expect(Socket.all).toHaveLength(1);expect(live.getSnapshot().status).toBe('idle');
  });
+ it('reports the final relay error without exposing provider text or requesting a second stop',async()=>{
+  const {live,client,socket}=await call();
+  const report=vi.fn();live.onDisconnect(report);
+  socket.text({type:'ended',end_code:'provider_error',message:'private'});
+  await vi.waitFor(()=>expect(live.getSnapshot().status).toBe('idle'));
+  expect(report).toHaveBeenCalledOnce();
+  expect(report).toHaveBeenCalledWith(expect.objectContaining({signal:'relay-ended',transport:'relay',endCode:'provider_error',peer:null}));
+  expect(JSON.stringify(report.mock.calls)).not.toContain('private');
+  expect(client.stopLiveConnection).not.toHaveBeenCalled();
+ });
  it('stops locally when the server ends the call',async()=>{
   const {live,client,socket}=await call();
   socket.text({type:'ended',end_code:'silence_timeout'});
