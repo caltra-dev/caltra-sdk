@@ -1,3 +1,4 @@
+import { createTestAppServer } from "./test_server.js";
 import { describe, expect, it } from "vitest";
 import type { IncomingMessage } from "node:http";
 import { TestAppApiProxy } from "../server/api_proxy.js";
@@ -28,7 +29,6 @@ describe("Demo origin boundary", () => {
 
 it("forwards the client token and SSE through the proxy without cookies or edge credentials", async () => {
   const { createServer: httpServer, get } = await import("node:http");
-  const { createServer } = await import("vite");
   const seen: Array<import("node:http").IncomingHttpHeaders> = [];
   const upstream = httpServer((request, response) => {
     seen.push(request.headers);
@@ -38,11 +38,13 @@ it("forwards the client token and SSE through the proxy without cookies or edge 
   await new Promise<void>(resolve => upstream.listen(0, "127.0.0.1", resolve));
   const upstreamPort = (upstream.address() as import("node:net").AddressInfo).port;
   const previewHost = "preview.sprites.app";
-  const server = await createServer({ configFile: false, optimizeDeps: { noDiscovery: true }, appType: "custom",
-    plugins: [new TestAppApiProxy(`http://127.0.0.1:${upstreamPort}`, previewHost).toVitePlugin()],
-    server: { host: "127.0.0.1", port: 0, allowedHosts: ["relay.sprites.dev"] } });
+  const proxy = new TestAppApiProxy(`http://127.0.0.1:${upstreamPort}`, previewHost);
+  const server = await createTestAppServer({
+    allowedHosts: ["relay.sprites.dev"],
+    proxy: proxy.options(),
+    setup: ({ action, server }) => { if (action === "dev") proxy.register(server); },
+  });
   try {
-    await server.listen();
     const base = `http://127.0.0.1:${(server.httpServer!.address() as import("node:net").AddressInfo).port}`;
     const response = await fetch(`${base}/client/v1/sessions/example/events`, { headers: { origin: base, cookie: "private-cookie", authorization: "Bearer edge-secret", "x-preview-authorization": "Bearer client-token" } });
     expect(await response.text()).toContain("event: ready");
@@ -71,7 +73,6 @@ it("forwards the client token and SSE through the proxy without cookies or edge 
 
 it("proxies Live relay WebSocket upgrades with the browser origin and without credentials", async () => {
   const { createServer: httpServer } = await import("node:http");
-  const { createServer } = await import("vite");
   const { WebSocket, WebSocketServer } = await import("ws");
   const seen: Array<import("node:http").IncomingHttpHeaders> = [];
   const upstream = httpServer();
@@ -79,10 +80,12 @@ it("proxies Live relay WebSocket upgrades with the browser origin and without cr
   relays.on("connection", (socket, request) => { seen.push(request.headers); socket.on("message", data => socket.send(`echo:${String(data)}`)); });
   await new Promise<void>(resolve => upstream.listen(0, "127.0.0.1", resolve));
   const upstreamPort = (upstream.address() as import("node:net").AddressInfo).port;
-  const server = await createServer({ configFile: false, optimizeDeps: { noDiscovery: true }, appType: "custom",
-    plugins: [new TestAppApiProxy(`http://127.0.0.1:${upstreamPort}`).toVitePlugin()], server: { host: "127.0.0.1", port: 0 } });
+  const proxy = new TestAppApiProxy(`http://127.0.0.1:${upstreamPort}`);
+  const server = await createTestAppServer({
+    proxy: proxy.options(),
+    setup: ({ action, server }) => { if (action === "dev") proxy.register(server); },
+  });
   try {
-    await server.listen();
     const base = `127.0.0.1:${(server.httpServer!.address() as import("node:net").AddressInfo).port}`;
     const path = "/client/v1/sessions/s/live/c/relay";
     const socket = new WebSocket(`ws://${base}${path}`, { headers: { origin: `http://${base}`, cookie: "private-cookie", authorization: "Bearer edge-secret" } });

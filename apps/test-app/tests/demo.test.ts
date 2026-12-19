@@ -3,13 +3,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createServer, type ViteDevServer } from "vite";
+import type { RsbuildDevServer } from "@rsbuild/core";
+import { createTestAppServer } from "./test_server.js";
 import { CaltraClient } from "@caltra/client";
 import { LocalStub } from "../server/local_stub.js";
 import { demoReasoningModelId, demoFastModelId } from "../src/demo/client.js";
 import { DemoConfig } from "../../../scripts/demo/config.ts";
 
-let server: ViteDevServer | undefined;
+let server: RsbuildDevServer | undefined;
 afterEach(async () => { await server?.close(); });
 
 describe("Demo launcher", () => {
@@ -27,8 +28,9 @@ describe("Demo launcher", () => {
 });
 
 it("exercises auth, paginated history, tools, session creation, send, SSE and cancel through the real SDK", async () => {
-  server = await createServer({ configFile: false, optimizeDeps: { noDiscovery: true, include: [] }, plugins: [new LocalStub().toVitePlugin()], server: { host: "127.0.0.1", port: 0 }, appType: "custom" });
-  await server.listen();
+  server = await createTestAppServer({
+    setup: ({ action, server }) => { if (action === "dev") new LocalStub().register(server); },
+  });
   const address = server.httpServer!.address() as import("node:net").AddressInfo;
   const apiUrl = `http://127.0.0.1:${address.port}`;
   const client = new CaltraClient({ apiUrl, authorizationCodeProvider: async () => {
@@ -102,8 +104,9 @@ it("exercises auth, paginated history, tools, session creation, send, SSE and ca
 
 
 it("reconciles a compaction notice from SSE and restores the settled status on reconnect", async () => {
-  server = await createServer({ configFile: false, optimizeDeps: { noDiscovery: true, include: [] }, plugins: [new LocalStub().toVitePlugin()], server: { host: "127.0.0.1", port: 0 }, appType: "custom" });
-  await server.listen();
+  server = await createTestAppServer({
+    setup: ({ action, server }) => { if (action === "dev") new LocalStub().register(server); },
+  });
   const address = server.httpServer!.address() as import("node:net").AddressInfo;
   const apiUrl = `http://127.0.0.1:${address.port}`;
   const client = new CaltraClient({ apiUrl, authorizationCodeProvider: async () => "local-stub-code" });

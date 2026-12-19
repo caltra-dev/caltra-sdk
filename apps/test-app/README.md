@@ -14,17 +14,17 @@ npm run demo -- --local-stub         # explicitly ignore any inherited API key
 npm run demo -- --caltra-api-key=<key>
 ```
 
-`CALTRA_API_KEY` in the launch environment also enables and initially selects **Real Caltra API**. Open the gear at the top left to change **Connection**. The selector always offers **Local stub** and adds **Real Caltra API** when a key is supplied. Without a key (or with the explicit `--local-stub` isolation override), only Local stub is available. Switching connection remounts the client and session, clears drafts and the session deep link, and closes the previous event subscription. Server-side runs continue independently. The selector stays usable during loading or authentication errors. Use environment injection for a saved credential. Locally, Vite also reads the key from the untracked `apps/test-app/.env.local`; `npm run sprite-dev` previews take it from the GitVaulty-encrypted `.env.dev-tools`. Both hold the Caltra `demo` environment key named “SDK Sprite previews”. CLI keys are optional and may remain in shell history. Use the `--` separator to pass CLI flags.
+`CALTRA_API_KEY` in the launch environment also enables and initially selects **Real Caltra API**. Open the gear at the top left to change **Connection**. The selector always offers **Local stub** and adds **Real Caltra API** when a key is supplied. Without a key (or with the explicit `--local-stub` isolation override), only Local stub is available. Switching connection remounts the client and session, clears drafts and the session deep link, and closes the previous event subscription. Server-side runs continue independently. The selector stays usable during loading or authentication errors. Use environment injection for a saved credential. Locally, the demo server reads the key from the untracked `apps/test-app/.env.local`; `npm run sprite-dev` previews take it from the GitVaulty-encrypted `.env.dev-tools`. Both hold the Caltra `demo` environment key named “SDK Sprite previews”. CLI keys are optional and may remain in shell history. Use the `--` separator to pass CLI flags.
 
 The launcher builds the local workspace packages and opens Signal Room at `/`. It renders the packaged CaltraChat, a thin wrapper around native assistant-ui Thread. Both connection modes use the normal CaltraClient authorization exchange, REST schemas, and SSE parser.
 
 The stub implements the demo's authorization, agent lookup, session creation/listing, paginated messages, tool details, sending, cancellation and SSE routes. It is an in-memory simulator of this API subset, not a complete Caltra backend. It starts with 60 deterministic messages and tool success/failure examples. Sending produces eight streamed steps; `/think` produces a simulated reasoning summary on the separate reasoning endpoint and SSE stream. New conversations are empty; state resets when the server restarts.
 
-Real mode defaults to `https://api.caltra.dev`. Its environment key stays in the Vite server. With only a key, the server resolves/creates workspace `sdk-demo` and the hosted assistant for `sdk-test-user`; the key needs `agents:provision` and `client_tokens:create`. `CALTRA_TENANT_USER_EXTERNAL_ID` overrides that user. If `CALTRA_WORKSPACE_ID` is provided, the workspace and user's hosted agent must already exist. `CALTRA_API_URL` or `--caltra-api-url` selects another backend.
+Real mode defaults to `https://api.caltra.dev`. Its environment key stays in the Rsbuild server. With only a key, the server resolves/creates workspace `sdk-demo` and the hosted assistant for `sdk-test-user`; the key needs `agents:provision` and `client_tokens:create`. `CALTRA_TENANT_USER_EXTERNAL_ID` overrides that user. If `CALTRA_WORKSPACE_ID` is provided, the workspace and user's hosted agent must already exist. `CALTRA_API_URL` or `--caltra-api-url` selects another backend.
 
 Stub browser requests are isolated under `/demo/stub`; real browser requests use the existing origin-root routes and a same-origin server proxy. It validates Origin/Referer against the request host, strips browser cookies before forwarding, and maps loopback HTTP origins to HTTPS for Caltra's production origin policy. The launcher binds to loopback. On private Sprites the actual HTTPS preview origin is preserved and `X-Preview-Authorization` is restored upstream. One-time codes and scoped client tokens reach the browser; the environment API key never does. Keep hosted demos behind authentication.
 
-`npm run dev -w @caltra/test-app` remains available for direct Vite development, with the same environment selection.
+`npm run dev -w @caltra/test-app` runs Rsbuild on port 5173 with the same connection selection. It reads local dotenv settings on the server only. `npm run build -w @caltra/test-app` writes the static bundle to `apps/test-app/dist`. The development server provides the demo API routes.
 
 ## Chats and browser
 
@@ -45,7 +45,7 @@ Private Sprite gateways must restore `X-Preview-Authorization` to `Authorization
 the exact browser Origin (including for GET requests without an Origin header). The demo's
 fetch adapter uses that header only for its same-origin `.sprites.app` gateway. Production API
 requests retain the standard Authorization header. Keep the Sprite private. The managed Sprite
-Vite process also allows the relay hostname because private preview HTTP
+Rsbuild process also allows the relay hostname because private preview HTTP
 requests can arrive with `Host: relay.sprites.dev`. The proxy accepts that
 relay host with the exact configured HTTPS preview origin.
 
@@ -53,9 +53,9 @@ For the combined Caltra/SDK branch preview, run this demo beside the isolated Ca
 its seeded local `dogfood_assistant.server_api_key`, workspace
 `40000000-0000-4000-8000-000000000001` and tenant external ID
 `10000000-0000-4000-8000-000000000001`. Route the demo's server authorization call to local
-port 4001 with `CALTRA_API_URL=http://127.0.0.1:4001` and set `CALTRA_BROWSER_API_URL`
+port 4001 with `CALTRA_API_URL=http://127.0.0.1:4001`. Set `CALTRA_DEMO_BASE=/sdk-demo/`, `CALTRA_DEMO_ALLOWED_HOST` to the exact preview hostname, and `CALTRA_BROWSER_API_URL`
 to the private Sprite URL for browser API calls through the same-origin gateway. Route
-`/api/client-authorization` to this demo's Vite server. The existing dogfood seed
+`/api/client-authorization` to this demo's Rsbuild server. The existing dogfood seed
 provides saved session `90000000-0000-4000-8000-000000000001` and empty conversations.
 The Caltra development stack now seeds a `Local deterministic model` and starts its loopback
 provider. Try `/help`, `/echo Hello`, `/capabilities records`, `/tool <capability-id>`, and
@@ -77,7 +77,7 @@ Settings → **Live model** switches the hosted assistant between **GPT Live 1.2
 
 Real calls require a Caltra API with the chosen provider configured. Gemini Live also requires the gateway to forward WebSocket upgrades for `/client/v1/sessions/*/live/*/relay`. The demo's same-origin proxy forwards upgrades with the browser's origin and strips cookies and edge credentials.
 
-If a call drops, match the reference shown in chat to the beginning of `connectionId` in the Live diagnostics. The SDK reports directly to supported Caltra servers. For older servers the demo logs a compact `caltra.live.disconnect` summary in the browser console and sends it to the same-origin Vite development server at `POST /api/live-diagnostics`. This fallback never includes enhanced event history. Reports exclude media, transcripts, credentials and raw provider messages. Delivery is best effort if the device loses connectivity or the browser closes.
+If a call drops, match the reference shown in chat to the beginning of `connectionId` in the Live diagnostics. The SDK reports directly to supported Caltra servers. For older servers the demo logs a compact `caltra.live.disconnect` summary in the browser console and sends it to the same-origin Rsbuild development server at `POST /api/live-diagnostics`. This fallback never includes enhanced event history. Reports exclude media, transcripts, credentials and raw provider messages. Delivery is best effort if the device loses connectivity or the browser closes.
 
 In **Local stub** mode Live is simulated and labelled as such: Gemini Live goes through the real SDK relay code against a stub relay that answers about every three seconds of speech with a short tone and a transcript counting received camera frames; GPT Live (WebRTC) is not simulated and reports that when a call starts. The stub keeps its Live settings in memory.
 

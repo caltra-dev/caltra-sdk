@@ -1,6 +1,7 @@
 import type { AddressInfo } from "node:net";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { createServer, type ViteDevServer } from "vite";
+import type { RsbuildDevServer } from "@rsbuild/core";
+import { createTestAppServer } from "./test_server.js";
 import { TestAppLiveDiagnosticsPlugin } from "../server/live_diagnostics_plugin.js";
 
 const diagnostic = {
@@ -9,20 +10,18 @@ const diagnostic = {
   elapsedMs: 15000, serverStatus: "active", endCode: null,
 };
 const warn = vi.fn<(message: string) => void>();
-let server: ViteDevServer;
+let server: RsbuildDevServer;
 let origin: string;
 let endpoint: string;
 
 beforeEach(async () => {
-  server = await createServer({
-    configFile: false, base: "/sdk/", appType: "custom", optimizeDeps: { noDiscovery: true },
-    plugins: [new TestAppLiveDiagnosticsPlugin().toVitePlugin()], server: { host: "127.0.0.1", port: 0 },
+  server = await createTestAppServer({
+    base: "/sdk/",
+    setup: ({ action, server }) => { if (action === "dev") new TestAppLiveDiagnosticsPlugin().register(server, "/sdk/", { warn }); },
   });
-  await server.listen();
   origin = `http://127.0.0.1:${(server.httpServer!.address() as AddressInfo).port}`;
   endpoint = `${origin}/sdk/api/live-diagnostics`;
   warn.mockClear();
-  vi.spyOn(server.config.logger, "warn").mockImplementation(warn);
 });
 
 afterEach(async () => { await server.close(); });
