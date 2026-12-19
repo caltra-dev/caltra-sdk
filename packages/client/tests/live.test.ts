@@ -5,6 +5,10 @@ import {CaltraLiveDisconnectSchema} from '../src/live_disconnect.js';
 import {LiveDiagnosticReportSchema} from '../src/live_diagnostics.js';
 import type {CaltraLiveStartupReport} from '../src/live_startup.js';
 const sessionId='40000000-0000-4000-8000-000000000001';
+class Sender {
+ replaceTrack=vi.fn(async(_track:unknown)=>{});
+ getStats=vi.fn(async()=>new Map<string,unknown>());
+}
 class Peer extends EventTarget {
  static current:Peer; constructor(){super();Peer.current=this;}
  getStats=vi.fn(async()=>new Map<string,unknown>());
@@ -12,8 +16,11 @@ class Peer extends EventTarget {
  channel={onmessage:undefined as undefined|((event:{data:string})=>void),onclose:undefined as undefined|(()=>void),onerror:undefined as undefined|(()=>void),readyState:'open',send:vi.fn(),close:vi.fn()};
  ontrack?:unknown;onconnectionstatechange?:()=>void;
  createDataChannel(){return this.channel;}addTrack=vi.fn();createOffer=async()=>({type:'offer',sdp:'offer'});
- sender={replaceTrack:vi.fn(async(_track:unknown)=>{}),getStats:vi.fn(async()=>new Map<string,unknown>())};
- addTransceiver=vi.fn(()=>({sender:this.sender,currentDirection:'sendonly'}));
+ audioSender=new Sender();
+ sender=new Sender();
+ addTransceiver=vi.fn((kind:string,_options:RTCRtpTransceiverInit)=>kind==='audio'
+   ?{sender:this.audioSender,currentDirection:'sendrecv'}
+   :{sender:this.sender,currentDirection:'sendonly'});
  setLocalDescription=vi.fn(async()=>{});setRemoteDescription=vi.fn(async()=>{});close=vi.fn();
  event(type:string){this.channel.onmessage?.({data:JSON.stringify({type})});}
 }
@@ -21,7 +28,12 @@ class AudioStub {autoplay=false;srcObject=null;play=vi.fn(async()=>{});pause=vi.
 const track={enabled:true,stop:vi.fn()};const stream={getTracks:()=>[track],getAudioTracks:()=>[track]};
 const connection=(owner:CaltraLiveOwner)=>({id:owner.connectionId,session_id:sessionId,status:'active' as const,state_revision:1,created_at:'now',connected_at:'now',ended_at:null,end_code:null});
 const transport=()=>({getLiveConnection:vi.fn<()=>Promise<CaltraLiveResponse>>(async()=>({enabled:true,connection:null})),startLiveConnection:vi.fn<CaltraClient['startLiveConnection']>(async(_session,owner)=>({connection:connection(owner),sdp_answer:'answer'})),stopLiveConnection:vi.fn(async()=>({connection:null}))});
-beforeEach(()=>{vi.stubGlobal('RTCPeerConnection',Peer);vi.stubGlobal('Audio',AudioStub);vi.stubGlobal('navigator',{mediaDevices:{getUserMedia:vi.fn(async()=>stream)}});track.enabled=true;track.stop.mockClear();});
+beforeEach(()=>{
+ vi.stubGlobal('RTCPeerConnection',Peer);vi.stubGlobal('RTCRtpSender',{prototype:{replaceTrack:vi.fn()}});
+ vi.stubGlobal('MediaStream',class {});
+ vi.stubGlobal('Audio',AudioStub);vi.stubGlobal('navigator',{mediaDevices:{getUserMedia:vi.fn(async()=>stream)}});
+ track.enabled=true;track.stop.mockClear();
+});
 afterEach(()=>{vi.unstubAllGlobals();vi.useRealTimers();});
 it('creates one owner, waits for provider readiness, mutes, and releases every media resource',async()=>{
  const client=transport(),changed=vi.fn(),live=new CaltraLive(client,sessionId,changed);
@@ -35,6 +47,104 @@ it('cancels while microphone permission is pending without reserving a connectio
  let release!:(value:typeof stream)=>void;vi.stubGlobal('navigator',{mediaDevices:{getUserMedia:()=>new Promise(resolve=>{release=resolve;})}});
  const client=transport(),live=new CaltraLive(client,sessionId,()=>{});const start=live.start();await live.stop();release(stream);await start;
  expect(track.stop).toHaveBeenCalledOnce();expect(client.startLiveConnection).not.toHaveBeenCalled();expect(live.getSnapshot().status).toBe('idle');
+});
+it.each(['microphone','ICE'])('prepares WebRTC in parallel and waits for %s and attachment before POST',async last=>{
+ let grant!:(value:typeof stream)=>void;
+ let attach!:()=>void;
+ vi.stubGlobal('navigator',{mediaDevices:{getUserMedia:()=>new Promise(resolve=>{grant=resolve;})}});
+ const client=transport(),live=new CaltraLive(client,sessionId,()=>{});
+ const start=live.start();
+ const peer=Peer.current;
+ peer.iceGatheringState='gathering';
+ const listen=vi.spyOn(peer,'addEventListener');
+ peer.audioSender.replaceTrack.mockImplementation(audioTrack=>{
+   expect(audioTrack).toBe(track);
+   expect(track.enabled).toBe(false);
+   return new Promise<void>(resolve=>{attach=resolve;});
+ });
+ await vi.waitFor(()=>expect(listen).toHaveBeenCalledWith('icegatheringstatechange',expect.any(Function)));
+ expect(peer.addTransceiver).toHaveBeenCalledWith('audio',{direction:'sendrecv',streams:[expect.any(MediaStream)]});
+ expect(peer.setLocalDescription).toHaveBeenCalledOnce();
+ expect(peer.addTrack).not.toHaveBeenCalled();
+ const finishIce=()=>{
+   peer.iceGatheringState='complete';
+   peer.dispatchEvent(new Event('icegatheringstatechange'));
+ };
+ if(last==='ICE')grant(stream);else finishIce();
+ await Promise.resolve();
+ expect(peer.audioSender.replaceTrack).not.toHaveBeenCalled();
+ expect(client.startLiveConnection).not.toHaveBeenCalled();
+ if(last==='ICE')finishIce();else grant(stream);
+ await vi.waitFor(()=>expect(attach).toBeDefined());
+ live.setMuted(false);
+ expect(track.enabled).toBe(false);
+ expect(client.startLiveConnection).not.toHaveBeenCalled();
+ attach();
+ await start;
+ expect(client.startLiveConnection).toHaveBeenCalledOnce();
+ expect(track.enabled).toBe(true);
+ await live.stop();
+});
+
+it('falls back to the microphone stream association when the browser lacks transceiver track replacement',async()=>{
+ let grant!:(value:typeof stream)=>void;
+ vi.stubGlobal('RTCRtpSender',undefined);
+ vi.stubGlobal('navigator',{mediaDevices:{getUserMedia:()=>new Promise(resolve=>{grant=resolve;})}});
+ const client=transport(),live=new CaltraLive(client,sessionId,()=>{});
+ const start=live.start();
+ const peer=Peer.current;
+ expect(peer.setLocalDescription).not.toHaveBeenCalled();
+ grant(stream);
+ await start;
+ expect(peer.addTrack).toHaveBeenCalledWith(track,stream);
+ expect(peer.addTransceiver).not.toHaveBeenCalled();
+ expect(client.startLiveConnection).toHaveBeenCalledOnce();
+ await live.stop();
+});
+
+it('cancels pending ICE and closes the peer when the microphone is denied',async()=>{
+ let deny!:(error:Error)=>void;
+ vi.stubGlobal('navigator',{mediaDevices:{getUserMedia:()=>new Promise((_resolve,reject)=>{deny=reject;})}});
+ const client=transport(),live=new CaltraLive(client,sessionId,()=>{});
+ const start=live.start();
+ const peer=Peer.current;
+ peer.iceGatheringState='gathering';
+ const listen=vi.spyOn(peer,'addEventListener');
+ const remove=vi.spyOn(peer,'removeEventListener');
+ await vi.waitFor(()=>expect(listen).toHaveBeenCalledWith('icegatheringstatechange',expect.any(Function)));
+ deny(new DOMException('Denied','NotAllowedError'));
+ await start;
+ expect(remove).toHaveBeenCalledWith('icegatheringstatechange',expect.any(Function));
+ expect(peer.close).toHaveBeenCalledOnce();
+ expect(client.startLiveConnection).not.toHaveBeenCalled();
+ expect(live.getSnapshot().error).toBe('Allow microphone access to start Live.');
+});
+
+it('stops a late microphone stream after synchronous peer construction failure',async()=>{
+ let grant!:(value:typeof stream)=>void;
+ vi.stubGlobal('navigator',{mediaDevices:{getUserMedia:()=>new Promise(resolve=>{grant=resolve;})}});
+ vi.stubGlobal('RTCPeerConnection',class { constructor(){throw new Error('Peer unavailable');} });
+ const client=transport(),live=new CaltraLive(client,sessionId,()=>{});
+ await live.start();
+ expect(live.getSnapshot().error).toBe('Peer unavailable');
+ grant(stream);
+ await vi.waitFor(()=>expect(track.stop).toHaveBeenCalledOnce());
+ expect(client.startLiveConnection).not.toHaveBeenCalled();
+});
+
+it('does not POST when stopped during microphone track replacement',async()=>{
+ let attach!:()=>void;
+ const client=transport(),live=new CaltraLive(client,sessionId,()=>{});
+ const start=live.start();
+ const peer=Peer.current;
+ peer.audioSender.replaceTrack.mockImplementation(()=>new Promise<void>(resolve=>{attach=resolve;}));
+ await vi.waitFor(()=>expect(attach).toBeDefined());
+ await live.stop();
+ attach();
+ await start;
+ expect(track.stop).toHaveBeenCalledOnce();
+ expect(peer.close).toHaveBeenCalledOnce();
+ expect(client.startLiveConnection).not.toHaveBeenCalled();
 });
 it('cleans up a rejected start and reports ownership in another tab',async()=>{
  const client=transport();client.startLiveConnection.mockRejectedValue(new Error('Live already active'));
@@ -386,7 +496,7 @@ it('offers native video before negotiation, attaches only once ready, and switch
   expect(live.getSnapshot()).toMatchObject({model:'gpt-live-1.2',video:'off'});
   await live.start({video:true});
   expect(Peer.current.addTransceiver).toHaveBeenCalledWith('video',{direction:'sendonly'});
-  expect(Peer.current.addTransceiver.mock.invocationCallOrder[0]).toBeLessThan(Peer.current.setLocalDescription.mock.invocationCallOrder[0]!);
+  expect(Peer.current.addTransceiver.mock.invocationCallOrder.at(-1)).toBeLessThan(Peer.current.setLocalDescription.mock.invocationCallOrder[0]!);
   expect(Peer.current.sender.replaceTrack).not.toHaveBeenCalled();
   Peer.current.event('session.started');
   await vi.waitFor(()=>expect(Peer.current.sender.replaceTrack).toHaveBeenCalledWith(front));

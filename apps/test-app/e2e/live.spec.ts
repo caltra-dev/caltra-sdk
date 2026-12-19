@@ -93,7 +93,13 @@ for (const native of [true, false]) test(`reports a provider disconnect once via
   await page.route("**/live/*/video-usage", route => route.fulfill({ status: 204 }));
   await page.goto(session);
   const peer = await page.evaluateHandle(() => {
-    const remote = { pc: new RTCPeerConnection(), channel: null as RTCDataChannel | null };
+    const remote = { pc: new RTCPeerConnection(), channel: null as RTCDataChannel | null, audio: new Audio() };
+    // Chromium only decodes the received samples when a sink consumes the stream.
+    remote.pc.ontrack = ({ track }) => {
+      if (track.kind !== "audio") return;
+      remote.audio.srcObject = new MediaStream([track]);
+      void remote.audio.play();
+    };
     remote.pc.ondatachannel = ({ channel }) => {
       remote.channel = channel;
       channel.send(JSON.stringify({ type: "session.started" }));
@@ -112,7 +118,20 @@ for (const native of [true, false]) test(`reports a provider disconnect once via
         readyMs: expect.any(Number), firstOutboundMs: expect.any(Number) },
     });
     expect(report.timings.readyMs).toBeGreaterThanOrEqual(report.timings.responseMs);
+    expect(report.timings.fetchMs).toBeGreaterThanOrEqual(Math.max(report.timings.microphoneMs, report.timings.iceMs));
   }
+  // A trackless offer can negotiate successfully even if the microphone was never
+  // attached. Check that the other peer actually receives the fake microphone tone.
+  await expect.poll(() => peer.evaluate(async remote => {
+    const audio = remote.pc.getReceivers().find(receiver => receiver.track.kind === "audio");
+    if (!audio) return false;
+    const stats = await audio.getStats();
+    let heard = false;
+    stats.forEach(sample => {
+      if (sample.type === "inbound-rtp" && sample.packetsReceived > 0 && sample.totalAudioEnergy > 0) heard = true;
+    });
+    return heard;
+  }), { timeout: 5000 }).toBe(true);
   await page.getByRole("button", { name: "Start video" }).click({ timeout: 15_000 });
   const camera = page.getByRole("dialog", { name: "Live camera" });
   await expect(camera).toBeVisible();
@@ -137,7 +156,7 @@ for (const native of [true, false]) test(`reports a provider disconnect once via
   await expect(alert).toBeInViewport({ ratio: 1 });
   await expect(alert).toContainText(connectionId.slice(0, 8));
   expect(reports).toBe(native ? 2 : 1);
-  await peer.evaluate(remote => remote.pc.close());
+  await peer.evaluate(remote => { remote.audio.pause(); remote.audio.srcObject = null; remote.pc.close(); });
 });
 
 test("updates camera and speech settings for GPT Live in the demo", async ({ page }) => {
