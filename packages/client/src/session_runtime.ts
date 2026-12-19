@@ -37,7 +37,7 @@ export interface CaltraSessionRuntimeOptions {
 
 /** Minimal transport contract; useful for deterministic fixtures and custom transports. */
 export type CaltraSessionTransport = Pick<CaltraClient,
-  "openSessionEvents" | "listSessionMessages" | "getSessionById" | "sendMessage" | "cancelSession" | "invalidateToken"> & Partial<Pick<CaltraClient, "downloadAttachment" | "getAttachmentSettings" | "stageAttachment" | "finalizeAttachment" | "removeAttachment" | "getLiveConnection" | "startLiveConnection" | "stopLiveConnection" | "startLiveRelay" | "getLiveRelayAccess" | "reportLiveVideoUsage" | "reportLiveDisconnect" | "listSessionToolSummaries" | "getSessionToolDetails" | "getSessionReasoning" | "openSessionReasoningEvents" | "getSessionQuestionBatch" | "submitSessionQuestionBatch" | "listOpenSessionQuestions" | "submitOpenSessionQuestions">>;
+  "openSessionEvents" | "listSessionMessages" | "getSessionById" | "sendMessage" | "cancelSession" | "invalidateToken"> & Partial<Pick<CaltraClient, "downloadAttachment" | "getAttachmentSettings" | "stageAttachment" | "finalizeAttachment" | "removeAttachment" | "getLiveConnection" | "startLiveConnection" | "stopLiveConnection" | "startLiveRelay" | "getLiveRelayAccess" | "reportLiveVideoUsage" | "reportLiveDisconnect" | "reportLiveStartup" | "listSessionToolSummaries" | "getSessionToolDetails" | "getSessionReasoning" | "openSessionReasoningEvents" | "getSessionQuestionBatch" | "submitSessionQuestionBatch" | "listOpenSessionQuestions" | "submitOpenSessionQuestions">>;
 
 /** Owns reconnectable session state while keeping React and assistant-ui as presentation layers. */
 export class CaltraSessionRuntime {
@@ -88,6 +88,7 @@ export class CaltraSessionRuntime {
       ...(client.startLiveRelay&&client.getLiveRelayAccess?{startLiveRelay:client.startLiveRelay.bind(client),getLiveRelayAccess:client.getLiveRelayAccess.bind(client)}:{}),
       ...(client.reportLiveVideoUsage?{reportLiveVideoUsage:client.reportLiveVideoUsage.bind(client)}:{}),
       ...(client.reportLiveDisconnect?{reportLiveDisconnect:client.reportLiveDisconnect.bind(client)}:{}),
+      ...(client.reportLiveStartup?{reportLiveStartup:client.reportLiveStartup.bind(client)}:{}),
     },sessionId,()=>{void this.connection?.close().catch(()=>undefined);});
   }
 

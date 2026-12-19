@@ -13,6 +13,11 @@ export type CaltraLiveRelayClose =
   | { kind: 'lost' };
 
 export interface CaltraLiveRelayHandlers {
+  /** Startup milestones before the relay is ready to carry media. */
+  opened?(): void;
+  accepted?(): void;
+  /** The first microphone frame written to an authenticated socket. */
+  firstAudioSent?(): void;
   /** Each successful attachment, including those after a reconnect. */
   ready(info: { video: boolean; resumed: boolean }): void;
   audio(pcm: Uint8Array): void;
@@ -51,6 +56,7 @@ export class CaltraLiveRelay {
   private attempt = 0;
   private closed = false;
   private attached = false;
+  private sentAudio = false;
 
   constructor(
     private readonly access: () => Promise<{ url: string; token: string }>,
@@ -70,7 +76,10 @@ export class CaltraLiveRelay {
       const view = new DataView(frame.buffer);
       frame[0] = CaltraLiveRelay.audioTag;
       for (let index = 0; index < chunk.length; index++) view.setInt16(1 + index * 2, chunk[index]!, true);
-      this.sendBinary(frame);
+      if (this.sendBinary(frame) && !this.sentAudio) {
+        this.sentAudio = true;
+        this.handlers.firstAudioSent?.();
+      }
     }
   }
 
@@ -91,8 +100,10 @@ export class CaltraLiveRelay {
     if (socket) CaltraLiveRelay.detach(socket);
   }
 
-  private sendBinary(frame: Uint8Array): void {
-    if (this.ready) this.socket!.send(frame);
+  private sendBinary(frame: Uint8Array): boolean {
+    if (!this.ready) return false;
+    this.socket!.send(frame);
+    return true;
   }
 
   private async attach(): Promise<void> {
@@ -104,7 +115,10 @@ export class CaltraLiveRelay {
     try { socket = new WebSocket(access.url); }
     catch { this.dropped(); return; }
     socket.binaryType = 'arraybuffer';this.socket = socket;this.attached = false;
-    socket.onopen = () => socket.send(JSON.stringify({ type: 'auth', token: access.token, control_token: this.controlToken }));
+    socket.onopen = () => {
+      this.handlers.opened?.();
+      socket.send(JSON.stringify({ type: 'auth', token: access.token, control_token: this.controlToken }));
+    };
     socket.onmessage = event => { if (this.socket === socket) this.receive(event.data); };
     socket.onclose = event => { if (this.socket === socket) this.disconnected(event.code); };
     // Every error is followed by a close event, which decides what happens next.
@@ -131,6 +145,7 @@ export class CaltraLiveRelay {
     try { message = JSON.parse(data); } catch { return; }
     // Authenticated and opening the model: a slow setup is progress, not a stalled handshake.
     if (message.type === 'accepted' && !this.attached && this.socket) {
+      this.handlers.accepted?.();
       this.watch(this.socket, CaltraLiveRelay.openTimeout);
       return;
     }

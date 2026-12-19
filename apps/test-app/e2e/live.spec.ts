@@ -19,12 +19,22 @@ test.afterEach(async ({ page }, testInfo) => {
 test("runs a stub Gemini Live call with camera and keeps voice controls independent", async ({ page }) => {
   test.skip(process.env.CALTRA_DEMO_MODE === "real", "Uses the local stub relay.");
   const relayFrames: number[] = [];
+  const grantId = crypto.randomUUID();
+  await page.route("**/sessions/*/live", async route => {
+    if (route.request().method() !== "POST") return route.continue();
+    const response = await route.fetch();
+    await route.fulfill({ response, json: { ...await response.json(), diagnostics: {
+      enhanced_until: new Date(Date.now() + 60_000).toISOString(), grant_id: grantId, startup: true,
+    } } });
+  });
+  await page.route("**/live/*/diagnostics", route => route.fulfill({ status: 204 }));
   page.on("websocket", socket => {
     if (!socket.url().endsWith("/relay")) return;
     socket.on("framesent", frame => { if (typeof frame.payload !== "string") relayFrames.push(frame.payload[0]!); });
   });
   await page.goto(session);
   const composer = page.locator(".aui-composer-root");
+  const startup = page.waitForRequest("**/live/*/diagnostics");
   await composer.getByRole("button", { name: "Start Live", exact: true }).click();
   const video = page.getByRole("button", { name: "Start video" });
   await expect(video).toBeEnabled({ timeout: 15_000 });
@@ -35,6 +45,13 @@ test("runs a stub Gemini Live call with camera and keeps voice controls independ
   // Audio (0x01) and at least one camera frame (0x02) reach the relay.
   await expect.poll(() => relayFrames.includes(0x02), { timeout: 5_000 }).toBe(true);
   expect(relayFrames).toContain(0x01);
+  const report = (await startup).postDataJSON();
+  expect(report).toMatchObject({
+    signal: "startup", grantId, transport: "relay", outcome: "ready",
+    timings: { audioGraphMs: expect.any(Number), relayOpenMs: expect.any(Number), relayAcceptedMs: expect.any(Number),
+      readyMs: expect.any(Number), firstOutboundMs: expect.any(Number), playbackMs: expect.any(Number) },
+  });
+  expect(report.timings.firstOutboundMs).toBeGreaterThanOrEqual(report.timings.readyMs);
   await page.getByRole("button", { name: "Turn the microphone off" }).click();
   await expect(page.getByRole("button", { name: "Stop video" })).toBeVisible();
   await page.getByRole("button", { name: "Stop video" }).click();
@@ -65,7 +82,7 @@ for (const native of [true, false]) test(`reports a provider disconnect once via
       });
       return remote.pc.localDescription!.sdp;
     }, sdp_offer);
-    const diagnostics = native ? { enhanced_until: new Date(Date.now() + 60_000).toISOString(), grant_id: grantId } : undefined;
+    const diagnostics = native ? { enhanced_until: new Date(Date.now() + 60_000).toISOString(), grant_id: grantId, startup: true } : undefined;
     await route.fulfill({ json: { ...settings, diagnostics, sdp_answer: answer, connection: {
       id: connectionId, session_id: session.split("=")[1], status: "active", state_revision: 1,
       created_at: new Date().toISOString(), connected_at: new Date().toISOString(), ended_at: null, end_code: null,
@@ -84,7 +101,18 @@ for (const native of [true, false]) test(`reports a provider disconnect once via
     return remote;
   });
   const start = page.locator(".aui-composer-root").getByRole("button", { name: "Start Live", exact: true });
+  const startup = native ? page.waitForRequest("**/live/*/diagnostics") : undefined;
   await start.click();
+  if (startup) {
+    const report = (await startup).postDataJSON();
+    expect(report).toMatchObject({
+      signal: "startup", connectionId, grantId, transport: "webrtc", outcome: "ready",
+      timings: { microphoneMs: expect.any(Number), offerMs: expect.any(Number), iceMs: expect.any(Number),
+        fetchMs: expect.any(Number), responseMs: expect.any(Number), remoteDescriptionMs: expect.any(Number),
+        readyMs: expect.any(Number), firstOutboundMs: expect.any(Number) },
+    });
+    expect(report.timings.readyMs).toBeGreaterThanOrEqual(report.timings.responseMs);
+  }
   await page.getByRole("button", { name: "Start video" }).click({ timeout: 15_000 });
   const camera = page.getByRole("dialog", { name: "Live camera" });
   await expect(camera).toBeVisible();
@@ -108,7 +136,7 @@ for (const native of [true, false]) test(`reports a provider disconnect once via
   const alert = page.getByRole("alert");
   await expect(alert).toBeInViewport({ ratio: 1 });
   await expect(alert).toContainText(connectionId.slice(0, 8));
-  expect(reports).toBe(1);
+  expect(reports).toBe(native ? 2 : 1);
   await peer.evaluate(remote => remote.pc.close());
 });
 

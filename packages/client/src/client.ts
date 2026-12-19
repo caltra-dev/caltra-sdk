@@ -1,6 +1,7 @@
 import { OpenSessionQuestionsSchema, QuestionAnswersPartSchema, SessionQuestionBatchSchema, SessionQuestionHistorySchema, type CaltraSessionQuestionAnswer } from "./session_questions.js";
 import { LiveResponseSchema, type CaltraLiveOwner } from "./live.js";
 import { LiveDiagnosticReportSchema, type CaltraLiveDiagnosticReport } from "./live_diagnostics.js";
+import { LiveStartupReportSchema, type CaltraLiveStartupReport } from "./live_startup.js";
 import type { CaltraModelChoice } from "./types.js";
 import { CaltraSessionRuntime, type CaltraSessionRuntimeOptions } from "./session_runtime.js";
 import { CaltraAgentsClient } from "./agents.js";
@@ -265,14 +266,14 @@ export class CaltraClient {
   async getLiveConnection(sessionId: string) {
     return this.request(`/sessions/${encodeURIComponent(sessionId)}/live`,LiveResponseSchema,{signal:AbortSignal.timeout(10000),headers:{[liveTransportsHeader]:liveTransports}});
   }
-  async startLiveConnection(sessionId: string, owner: CaltraLiveOwner, sdp: string, signal?: AbortSignal) {
+  async startLiveConnection(sessionId: string, owner: CaltraLiveOwner, sdp: string, signal?: AbortSignal, onRequestSent?: () => void) {
     return this.request(`/sessions/${encodeURIComponent(sessionId)}/live`,LiveResponseSchema,{method:'POST',signal:signal?AbortSignal.any([signal,AbortSignal.timeout(25000)]):AbortSignal.timeout(25000),
-      headers:{'content-type':'application/json','x-caltra-live-control-token':owner.controlToken,[liveTransportsHeader]:liveTransports},body:JSON.stringify({connection_id:owner.connectionId,sdp_offer:sdp})});
+      headers:{'content-type':'application/json','x-caltra-live-control-token':owner.controlToken,[liveTransportsHeader]:liveTransports},body:JSON.stringify({connection_id:owner.connectionId,sdp_offer:sdp})},onRequestSent);
   }
   /** Reserves a relay call (Gemini Live). The response names the relay WebSocket path to attach to. */
-  async startLiveRelay(sessionId: string, owner: CaltraLiveOwner, signal?: AbortSignal) {
+  async startLiveRelay(sessionId: string, owner: CaltraLiveOwner, signal?: AbortSignal, onRequestSent?: () => void) {
     return this.request(`/sessions/${encodeURIComponent(sessionId)}/live`,LiveResponseSchema,{method:'POST',signal:signal?AbortSignal.any([signal,AbortSignal.timeout(25000)]):AbortSignal.timeout(25000),
-      headers:{'content-type':'application/json','x-caltra-live-control-token':owner.controlToken,[liveTransportsHeader]:liveTransports},body:JSON.stringify({connection_id:owner.connectionId,transport:'relay'})});
+      headers:{'content-type':'application/json','x-caltra-live-control-token':owner.controlToken,[liveTransportsHeader]:liveTransports},body:JSON.stringify({connection_id:owner.connectionId,transport:'relay'})},onRequestSent);
   }
   /**
    * Resolves the relay WebSocket URL and a current access token for its first (auth) message.
@@ -301,12 +302,21 @@ export class CaltraClient {
   /** Authenticated and bound to the owning tab, like final video usage. Never retry a dropped call report. */
   async reportLiveDisconnect(sessionId: string, owner: CaltraLiveOwner, report: CaltraLiveDiagnosticReport): Promise<void> {
     if (owner.connectionId !== report.connectionId) throw new Error("Live connection mismatch.");
+    await this.postLiveDiagnostics(sessionId, owner, LiveDiagnosticReportSchema.parse(report));
+  }
+  /** Sends startup timing data under the grant returned to the owning tab at admission. */
+  async reportLiveStartup(sessionId: string, owner: CaltraLiveOwner, report: CaltraLiveStartupReport): Promise<void> {
+    if (owner.connectionId !== report.connectionId) throw new Error("Live connection mismatch.");
+    await this.postLiveDiagnostics(sessionId, owner, LiveStartupReportSchema.parse(report));
+  }
+  private async postLiveDiagnostics(sessionId: string, owner: CaltraLiveOwner,
+    report: CaltraLiveDiagnosticReport | CaltraLiveStartupReport): Promise<void> {
     await this.requestNoContent(`/sessions/${encodeURIComponent(sessionId)}/live/${encodeURIComponent(owner.connectionId)}/diagnostics`, {
       method: "POST",
       signal: AbortSignal.timeout(2000),
       keepalive: true,
       headers: { "content-type": "application/json", "x-caltra-live-control-token": owner.controlToken },
-      body: JSON.stringify(LiveDiagnosticReportSchema.parse(report)),
+      body: JSON.stringify(report),
     });
   }
 
@@ -413,14 +423,12 @@ export class CaltraClient {
     path: string | URL,
     schema: z.ZodType<T>,
     init: RequestInit = {},
+    onRequestSent?: () => void,
   ): Promise<T> {
-    const response = await this.fetchImplementation(
-      typeof path === "string" ? this.url(path) : path,
-      {
-        ...init,
-        headers: await this.headers(init.headers),
-      },
-    );
+    const url = typeof path === "string" ? this.url(path) : path;
+    const headers = await this.headers(init.headers);
+    try { onRequestSent?.(); } catch { /* Timing observers must not interrupt the request. */ }
+    const response = await this.fetchImplementation(url, { ...init, headers });
     if (!response.ok) throw await CaltraApiError.fromResponse(response);
     return schema.parse(await response.json());
   }

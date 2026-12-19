@@ -99,6 +99,8 @@ export class LocalStubLive {
         if (found.socket && found.socket !== ws) found.socket.close(4000, "replaced");
         const resumed = found.attached;
         call = found;call.socket = ws;call.attached = true;
+        // The real relay acknowledges authenticated ownership before opening the model.
+        ws.send(JSON.stringify({ type: "accepted" }));
         ws.send(JSON.stringify({ type: "ready", video: found.video ? "available" : "unavailable", resumed }));
         return;
       }

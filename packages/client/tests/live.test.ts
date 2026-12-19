@@ -3,6 +3,7 @@ import {CaltraLive,type CaltraLiveOwner,type CaltraLiveResponse} from '../src/li
 import {CaltraClient} from '../src/client.js';
 import {CaltraLiveDisconnectSchema} from '../src/live_disconnect.js';
 import {LiveDiagnosticReportSchema} from '../src/live_diagnostics.js';
+import type {CaltraLiveStartupReport} from '../src/live_startup.js';
 const sessionId='40000000-0000-4000-8000-000000000001';
 class Peer extends EventTarget {
  static current:Peer; constructor(){super();Peer.current=this;}
@@ -19,7 +20,7 @@ class Peer extends EventTarget {
 class AudioStub {autoplay=false;srcObject=null;play=vi.fn(async()=>{});pause=vi.fn();}
 const track={enabled:true,stop:vi.fn()};const stream={getTracks:()=>[track],getAudioTracks:()=>[track]};
 const connection=(owner:CaltraLiveOwner)=>({id:owner.connectionId,session_id:sessionId,status:'active' as const,state_revision:1,created_at:'now',connected_at:'now',ended_at:null,end_code:null});
-const transport=()=>({getLiveConnection:vi.fn<()=>Promise<CaltraLiveResponse>>(async()=>({enabled:true,connection:null})),startLiveConnection:vi.fn(async(_session:string,owner:CaltraLiveOwner):Promise<CaltraLiveResponse>=>({connection:connection(owner),sdp_answer:'answer'})),stopLiveConnection:vi.fn(async()=>({connection:null}))});
+const transport=()=>({getLiveConnection:vi.fn<()=>Promise<CaltraLiveResponse>>(async()=>({enabled:true,connection:null})),startLiveConnection:vi.fn<CaltraClient['startLiveConnection']>(async(_session,owner)=>({connection:connection(owner),sdp_answer:'answer'})),stopLiveConnection:vi.fn(async()=>({connection:null}))});
 beforeEach(()=>{vi.stubGlobal('RTCPeerConnection',Peer);vi.stubGlobal('Audio',AudioStub);vi.stubGlobal('navigator',{mediaDevices:{getUserMedia:vi.fn(async()=>stream)}});track.enabled=true;track.stop.mockClear();});
 afterEach(()=>{vi.unstubAllGlobals();vi.useRealTimers();});
 it('creates one owner, waits for provider readiness, mutes, and releases every media resource',async()=>{
@@ -43,6 +44,119 @@ it('cleans up a rejected start and reports ownership in another tab',async()=>{
 it('ends a connection that never becomes ready',async()=>{
  vi.useFakeTimers();const client=transport(),live=new CaltraLive(client,sessionId,()=>{});await live.start();await vi.advanceTimersByTimeAsync(20001);
  expect(live.getSnapshot()).toMatchObject({status:'idle',error:expect.stringContaining('timed out')});expect(client.stopLiveConnection).toHaveBeenCalledOnce();
+});
+
+it('reports WebRTC startup after observing audio RTP and playback, once per attempt',async()=>{
+  vi.useFakeTimers();
+  const upload=vi.fn<CaltraClient['reportLiveStartup']>(async()=>{});
+  const client={...transport(),reportLiveStartup:upload};
+  const grantId=crypto.randomUUID();
+  client.startLiveConnection.mockImplementation(async(_session,owner,_sdp,_signal,fetchStarted)=>{
+    fetchStarted?.();
+    return {connection:connection(owner),sdp_answer:'answer',
+      diagnostics:{startup:true,enhanced_until:new Date(Date.now()+60_000).toISOString(),grant_id:grantId}};
+  });
+  const live=new CaltraLive(client,sessionId,()=>{});
+  await live.start();
+  const owner=live.owner!;
+  const videoRtp={type:'outbound-rtp',kind:'video',packetsSent:10};
+  Peer.current.getStats
+    .mockResolvedValueOnce(new Map([['video',videoRtp]]))
+    .mockResolvedValueOnce(new Map([['audio',{...videoRtp,kind:'audio'}]]));
+  Peer.current.event('session.started');
+  await live.play();
+  expect(upload).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(150);
+  expect(upload).toHaveBeenCalledExactlyOnceWith(sessionId,owner,{
+    signal:'startup',connectionId:owner.connectionId,transport:'webrtc',grantId,outcome:'ready',
+    timings:{
+      microphoneMs:expect.any(Number),offerMs:expect.any(Number),iceMs:expect.any(Number),
+      requestMs:expect.any(Number),fetchMs:expect.any(Number),responseMs:expect.any(Number),
+      remoteDescriptionMs:expect.any(Number),readyMs:expect.any(Number),playbackMs:expect.any(Number),
+      firstOutboundMs:expect.any(Number),elapsedMs:expect.any(Number),
+    },
+  });
+  Peer.current.event('session.started');
+  await live.stop();
+  await vi.advanceTimersByTimeAsync(2000);
+  expect(upload).toHaveBeenCalledOnce();
+});
+
+it.each(['legacy','expired','invalid','wrong-owner'])('keeps startup local when the grant is %s',async scenario=>{
+  vi.useFakeTimers();
+  const upload=vi.fn<CaltraClient['reportLiveStartup']>(async()=>{});
+  const client={...transport(),reportLiveStartup:upload};
+  client.startLiveConnection.mockImplementation(async(_session,owner)=>({
+    connection:{...connection(owner),id:scenario==='wrong-owner'?crypto.randomUUID():owner.connectionId},
+    sdp_answer:'answer',diagnostics:{
+      startup:scenario==='legacy'?undefined:true,
+      enhanced_until:new Date(Date.now()+(scenario==='expired'?-1:60_000)).toISOString(),
+      grant_id:scenario==='invalid'?'invalid-grant':crypto.randomUUID(),
+    },
+  }));
+  const live=new CaltraLive(client,sessionId,()=>{});
+  await live.start();
+  Peer.current.event('session.started');
+  await vi.advanceTimersByTimeAsync(1500);
+  expect(upload).not.toHaveBeenCalled();
+  expect(Peer.current.getStats).not.toHaveBeenCalled();
+  await live.stop();
+});
+
+it('keeps a bounded local startup measure for microphone failure before the POST',async()=>{
+  const name='caltra.live.startup.webrtc.failed.elapsedMs';
+  performance.clearMeasures(name);
+  vi.stubGlobal('navigator',{mediaDevices:{getUserMedia:async()=>{throw new DOMException('Denied','NotAllowedError');}}});
+  const upload=vi.fn<CaltraClient['reportLiveStartup']>(async()=>{});
+  const client={...transport(),reportLiveStartup:upload},live=new CaltraLive(client,sessionId,()=>{});
+  await live.start();
+  await live.start();
+  expect(client.startLiveConnection).not.toHaveBeenCalled();
+  expect(upload).not.toHaveBeenCalled();
+  expect(performance.getEntriesByName(name,'measure')).toHaveLength(1);
+  performance.clearMeasures(name);
+});
+
+it('reports cancellation for the original owner while remote SDP is pending',async()=>{
+  let release!:()=>void;
+  const upload=vi.fn<CaltraClient['reportLiveStartup']>(async()=>{});
+  const client={...transport(),reportLiveStartup:upload};
+  const grantId=crypto.randomUUID();
+  client.startLiveConnection.mockImplementationOnce(async(_session,owner)=>{
+    Peer.current.setRemoteDescription.mockImplementation(()=>new Promise<void>(resolve=>{release=resolve;}));
+    return {connection:connection(owner),sdp_answer:'answer',
+      diagnostics:{startup:true,enhanced_until:new Date(Date.now()+60_000).toISOString(),grant_id:grantId}};
+  });
+  const live=new CaltraLive(client,sessionId,()=>{});
+  const first=live.start();
+  await vi.waitFor(()=>expect(release).toBeDefined());
+  const owner=live.owner!;
+  await live.stop();
+  await live.start();
+  expect(live.owner).not.toEqual(owner);
+  release();
+  await first;
+  expect(upload).toHaveBeenCalledExactlyOnceWith(sessionId,owner,expect.objectContaining({
+    outcome:'cancelled',connectionId:owner.connectionId,grantId,timings:expect.anything(),
+  }));
+  expect(upload.mock.calls[0]![2].timings).not.toHaveProperty('remoteDescriptionMs');
+  await live.stop();
+});
+
+it('drops a startup report if the grant expires during post-ready observation',async()=>{
+  vi.useFakeTimers();
+  const upload=vi.fn<CaltraClient['reportLiveStartup']>(async()=>{});
+  const client={...transport(),reportLiveStartup:upload};
+  client.startLiveConnection.mockImplementation(async(_session,owner)=>({
+    connection:connection(owner),sdp_answer:'answer',
+    diagnostics:{startup:true,enhanced_until:new Date(Date.now()+500).toISOString(),grant_id:crypto.randomUUID()},
+  }));
+  const live=new CaltraLive(client,sessionId,()=>{});
+  await live.start();
+  Peer.current.event('session.started');
+  await vi.advanceTimersByTimeAsync(1500);
+  expect(upload).not.toHaveBeenCalled();
+  await live.stop();
 });
 
 it('allows a new start after cancelling an unresolved microphone request',async()=>{
@@ -565,6 +679,45 @@ it('uses the authenticated owner for a bounded diagnostic POST and rejects unexp
   const grantId=crypto.randomUUID();
   await client.reportLiveDisconnect('session',owner,{...report,events:[],grantId});
   expect(JSON.parse(String((request.mock.lastCall as unknown as [URL,RequestInit])[1].body))).toMatchObject({grantId,events:[]});
+});
+
+it('marks actual Live fetch after authentication and posts a strict startup report with the same owner',async()=>{
+  const progress:string[]=[];
+  const connectionId=crypto.randomUUID();
+  const grantId=crypto.randomUUID();
+  const owner={connectionId,controlToken:'control'};
+  const request=vi.fn(async(url:URL|RequestInfo,_init?:RequestInit)=>{
+    if(String(url).endsWith('/auth/authenticate')){
+      progress.push('authenticate');
+      return Response.json({
+        client_token:'client-token',expires_at:'9999-01-01T00:00:00Z',refresh_after:'9998-12-31T23:59:00Z',
+      });
+    }
+    if(String(url).endsWith('/live')){
+      progress.push('live');
+      return Response.json({connection:connection(owner),sdp_answer:'answer',
+        diagnostics:{startup:true,enhanced_until:'9999-01-01T00:00:00Z',grant_id:grantId}});
+    }
+    return new Response(null,{status:204});
+  });
+  const client=new CaltraClient({apiUrl:'https://caltra.example',authorizationCodeProvider:async()=> 'code',fetch:request});
+  const response=await client.startLiveConnection('session/path',owner,'offer',undefined,()=>progress.push('timing'));
+  expect(progress).toEqual(['authenticate','timing','live']);
+  expect(response.diagnostics).toMatchObject({startup:true,grant_id:grantId});
+  const report:CaltraLiveStartupReport={signal:'startup',connectionId,transport:'webrtc',grantId,outcome:'ready',
+    timings:{requestMs:0,fetchMs:50,readyMs:90,elapsedMs:100}};
+  await client.reportLiveStartup('session/path',owner,report);
+  const [url,init]=request.mock.lastCall!;
+  expect(String(url)).toBe(`https://caltra.example/client/v1/sessions/session%2Fpath/live/${connectionId}/diagnostics`);
+  expect(init).toMatchObject({method:'POST',keepalive:true,signal:expect.any(AbortSignal)});
+  expect(JSON.parse(String(init?.body))).toEqual(report);
+  expect(new Headers(init?.headers).get('authorization')).toBe('Bearer client-token');
+  expect(new Headers(init?.headers).get('x-caltra-live-control-token')).toBe(owner.controlToken);
+  const privateData={...report,timings:{...report.timings,sdp:'private'}};
+  await expect(client.reportLiveStartup(sessionId,owner,privateData)).rejects.toThrow();
+  await expect(client.reportLiveStartup(sessionId,owner,{...report,timings:{elapsedMs:3_600_001}})).rejects.toThrow();
+  await expect(client.reportLiveStartup(sessionId,owner,{...report,connectionId:crypto.randomUUID()})).rejects.toThrow();
+  expect(request).toHaveBeenCalledTimes(3);
 });
 
 it('sends authenticated cumulative WebRTC video usage and accepts 204',async()=>{
