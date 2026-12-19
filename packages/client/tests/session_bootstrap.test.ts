@@ -88,9 +88,14 @@ describe("session bootstrap", () => {
     fixture.bootstrap.mockImplementation(async url => Response.json({ statusCode: 404, error: "Not Found",
       message: `Route GET:${url.pathname}${url.search} not found` }, { status: 404 }));
     fixture.readLive.mockImplementation(() => new Promise(() => {}));
+    const metadata = Promise.withResolvers<Response>();
+    fixture.metadata.mockReturnValue(metadata.promise);
     const runtime = fixture.runtime();
     try {
-      await runtime.start();
+      const ready = runtime.start();
+      await vi.waitFor(() => expect(fixture.paths).toContain(`${path}/attachments`));
+      metadata.resolve(Response.json(session));
+      await ready;
       expect(fixture.bootstrap).toHaveBeenCalledTimes(mode === "absent" ? 0 : 1);
       expect(fixture.history).toHaveBeenCalledOnce();
       expect(fixture.metadata).toHaveBeenCalledOnce();

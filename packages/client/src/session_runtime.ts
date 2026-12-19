@@ -321,11 +321,13 @@ export class CaltraSessionRuntime {
   async refreshMetadata(): Promise<void> {
     const generation = this.generation;
     const request = ++this.metadataRequest;
-    const session = await this.client.getSessionById(this.sessionId);
-    const attachments = this.client.getAttachmentSettings ? await this.client.getAttachmentSettings(this.sessionId).catch(error => {
-      if (error instanceof CaltraApiError && error.status === 404) return { enabled: false };
-      throw error;
-    }) : undefined;
+    const [session, attachments] = await Promise.all([
+      this.client.getSessionById(this.sessionId),
+      this.client.getAttachmentSettings?.(this.sessionId).catch(error => {
+        if (error instanceof CaltraApiError && error.status === 404) return { enabled: false };
+        throw error;
+      }),
+    ]);
     if (generation === this.generation && request === this.metadataRequest) {
       this.appliedMetadataRequest = request;
       this.update({ session, ...(attachments ? { attachmentsEnabled: attachments.enabled } : {}) });

@@ -72,6 +72,20 @@ it('releases local audio immediately even when server stop is delayed',async()=>
  release({connection:null});await stop;
 });
 
+it('restores current media settings if an event overtakes the final stop read',async()=>{
+ const client=transport(),live=new CaltraLive(client,sessionId,()=>{});
+ await live.start();Peer.current.event('session.started');
+ const finalRead=Promise.withResolvers<CaltraLiveResponse>();
+ client.getLiveConnection.mockReturnValueOnce(finalRead.promise);
+ const ending=live.stop();
+ await vi.waitFor(()=>expect(client.getLiveConnection).toHaveBeenCalledOnce());
+ client.getLiveConnection.mockResolvedValueOnce({enabled:true,transport:'webrtc',video:true,connection:null});
+ await live.refresh();
+ finalRead.resolve({enabled:false,connection:null});
+ await ending;
+ expect(live.getSnapshot()).toMatchObject({status:'idle',enabled:true,transport:'webrtc',video:'off'});
+});
+
 it('keeps new calls exclusive with stop until the final refresh completes',async()=>{
  const client=transport(),live=new CaltraLive(client,sessionId,()=>{});
  await live.start();Peer.current.event('session.started');

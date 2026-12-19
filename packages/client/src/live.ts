@@ -111,7 +111,8 @@ export class CaltraLive {
       const open = connection && ['starting','active','ending'].includes(connection.status);
       const relay=Boolean(this.client.startLiveRelay&&this.client.getLiveRelayAccess);
       const available=video===true&&(transport==='webrtc'||(transport==='relay'&&relay));
-      const idle=finishing||this.snapshot.status==='idle';
+      // An SSE refresh can supersede the final stop read after ownership was released.
+      const idle=finishing||this.snapshot.status==='idle'||(this.snapshot.status==='ending'&&!this.owner);
       // Only idle calls follow the latest settings. Reserved calls use their pinned media capability.
       if(idle){
         this.videoAvailable=available;
