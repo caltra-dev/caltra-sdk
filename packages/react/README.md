@@ -273,13 +273,13 @@ summary pages. A tool's displayed status does not depend on downloading its resu
 Deploy the API supporting summary pages and the scoped detail endpoint before publishing
 this SDK change. Legacy `include_tools=true` still returns full details.
 
-Set `toolHistory="count"` on `CaltraChat` with client 0.20.2 and React 0.20.3 to
-fetch only tool counts alongside the transcript. Expanding a group loads its
-tool names and statuses. Expanding an individual tool loads its arguments and
-result. Custom tool renderers retain summary history. When passing your own
-session runtime, configure this option on the runtime. Activate Caltra API
-0.2.143 or later first. The client falls back to summary history against
-older APIs.
+`CaltraChat` loads only tool counts in transcript history by default. Opening
+a group loads its tool names and statuses. Opening an individual tool loads
+its arguments and result. Set `toolHistory="summary"` to include tool names
+and statuses in history. Chat-owned runtimes use summary history when a custom
+`components.Tool` renderer is supplied. The client also falls back to summary
+history against APIs earlier than 0.2.143. If you supply your own runtime,
+set `toolHistory: "count"` when creating it to enable count-only history.
 
 Client 0.8.3 originally opted in to structured tool history and tool-start events. Deploy the matching
 Caltra API support before publishing this client version; older clients keep their existing
@@ -298,7 +298,7 @@ There are two mutually exclusive sources for `CaltraChat`:
 <CaltraChat client={client} sessionId={sessionId} />
 
 // Caller creates and starts this runtime; chat only observes it.
-const runtime = client.createSessionRuntime({ sessionId });
+const runtime = client.createSessionRuntime({ sessionId, toolHistory: "count" });
 await runtime.start();
 <CaltraChat runtime={runtime} />
 // Owner calls await runtime.stop() when all consumers are done.

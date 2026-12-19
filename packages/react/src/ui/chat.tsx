@@ -76,7 +76,7 @@ export interface CaltraChatPresentationProps {
   photoUpload?: CaltraPhotoUploadOptions;
   /** Defaults to `auto`. Fetching is disclosure-owned; `hidden` opens no reasoning stream. */
   reasoningDisplay?: CaltraReasoningDisplay;
-  /** Load only tool counts in history and resolve summaries when a group is opened. */
+  /** Defaults to count for a chat-owned runtime. Custom Tool renderers use summary. */
   toolHistory?: "count" | "summary";
   /** Upstream assistant-ui options, applied over Caltra's presentation defaults. */
   slotProps?: { viewport?: CaltraViewportProps; composerInput?: CaltraComposerInputProps };
@@ -122,7 +122,7 @@ const emptyComponents: CaltraChatComponents = {};
 
 function ChatSession(props: CaltraChatProps) {
   const { components = emptyComponents, className, style, hidden, theme = "assistant-ui", colorMode = "system", submitMode = "enter", slotProps = {} } = props;
-  const toolHistory = props.components?.Tool ? "summary" : props.toolHistory;
+  const toolHistory = components.Tool ? "summary" : (props.toolHistory ?? "count");
   const session = useMemo(() => props.runtime ?? new CaltraSessionRuntime(props.client!, props.sessionId!, { toolHistory }),
     [props.runtime, props.client, props.sessionId, toolHistory]);
   useEffect(() => {
