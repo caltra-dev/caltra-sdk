@@ -1,5 +1,5 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
-import type { Plugin } from "vite";
+import type { RsbuildDevServer } from "@rsbuild/core";
 import { TestAppApiProxy } from "./api_proxy.js";
 import { TestAppAuthorizationPlugin } from "./authorization_plugin.js";
 import type { TestAppAuthorizationProxy } from "./authorization_proxy.js";
@@ -12,15 +12,10 @@ import { LocalStubLive } from "./local_stub_live.js";
 export class TestAppLiveSettingsPlugin {
   constructor(private readonly proxy: TestAppAuthorizationProxy, private readonly previewHost?: string) {}
 
-  toVitePlugin(): Plugin {
-    return {
-      name: "caltra-test-app-live-settings",
-      configureServer: (server) => {
-        server.middlewares.use(`${server.config.base}api/live-settings`, async (request, response) => {
-          await this.respond(request, response);
-        });
-      },
-    };
+  register(server: RsbuildDevServer, base: string): void {
+    server.middlewares.use(`${base}api/live-settings`, async (request, response) => {
+      await this.respond(request, response);
+    });
   }
 
   private async respond(request: IncomingMessage, response: ServerResponse): Promise<void> {

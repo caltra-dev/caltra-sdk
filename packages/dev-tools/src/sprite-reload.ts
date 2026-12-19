@@ -1,10 +1,4 @@
-/**
- * Decides what a synced change needs beyond the file copy. The preview runs one Vite dev server for the test app,
- * which reloads the app's own files and restarts itself when `vite.config.ts` or the `server/` modules it imports
- * change. The SDK packages have no watcher: the test app imports them from their compiled `dist`, so their source
- * must be rebuilt on the Sprite. The Vite config caches the server SDK and the Live diagnostic schema from
- * the client SDK. Restart after those inputs change so the preview validates the same format as the browser.
- */
+/** Refreshes compiled SDK packages and restarts the server when synced inputs are cached in Node. */
 export class SpriteReload {
   /** SDK workspaces the test app reads from `dist`, in dependency order so a dependency builds first. */
   static readonly compiledPackages = [
@@ -22,9 +16,13 @@ export class SpriteReload {
       .map(({ workspace }) => workspace);
   }
 
-  /** Whether the running Vite process must restart to load the rebuilt workspaces. */
+  /** Whether the running Rsbuild process must restart to load the rebuilt workspaces. */
   static restartsWeb(builds: readonly string[], paths: readonly string[]): boolean {
-    return builds.includes("@caltra/server") || paths.includes("packages/client/src/live_disconnect.ts");
+    return builds.includes("@caltra/server") || paths.some((path) =>
+      path === "packages/client/src/live_disconnect.ts"
+      || path === "apps/test-app/rsbuild.config.ts"
+      || path.startsWith("apps/test-app/server/"),
+    );
   }
 
   /**
@@ -35,12 +33,12 @@ export class SpriteReload {
     return workspaces.map((workspace) => `npm run build --workspace ${workspace} --ignore-scripts`).join(" && ");
   }
 
-  /** Waits until the Vite dev server answers again, for example after the web service restarts. */
+  /** Waits until the Rsbuild dev server answers again, for example after the web service restarts. */
   static webReadyScript(port: number, timeoutSeconds = 60): string {
     return `deadline=$((SECONDS + ${timeoutSeconds}))
 until curl -sf -m 2 -o /dev/null http://127.0.0.1:${port}/; do
   if [ "$SECONDS" -ge "$deadline" ]; then
-    echo "The Vite dev server did not answer within ${timeoutSeconds}s; check the web service log on the Sprite." >&2
+    echo "The Rsbuild dev server did not answer within ${timeoutSeconds}s; check the web service log on the Sprite." >&2
     exit 1
   fi
   sleep 0.25

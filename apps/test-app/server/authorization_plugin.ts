@@ -1,29 +1,24 @@
 import { TestAppApiProxy } from "./api_proxy.js";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import type { Plugin } from "vite";
+import type { RsbuildDevServer } from "@rsbuild/core";
 import type { TestAppAuthorizationProxy } from "./authorization_proxy.js";
 
-/** Adds the local authenticated client-authorization endpoint to Vite's development server. */
+/** Adds the local authenticated client-authorization endpoint to the demo development server. */
 export class TestAppAuthorizationPlugin {
   constructor(private readonly proxy: TestAppAuthorizationProxy, private readonly previewHost?: string) {}
 
-  toVitePlugin(): Plugin {
-    return {
-      name: "caltra-test-app-client-authorization",
-      configureServer: (server) => {
-        server.middlewares.use("/api/client-authorization", async (request, response, next) => {
-          if (request.method !== "POST") {
-            next();
-            return;
-          }
-          await this.respond(request, response);
-        });
-        // The combined Sprite routes demo-only controls through the Vite base path.
-        server.middlewares.use(`${server.config.base}api/agent-capabilities`, async (request, response) => {
-          await this.capabilities(request, response);
-        });
-      },
-    };
+  register(server: RsbuildDevServer, base = "/"): void {
+    server.middlewares.use("/api/client-authorization", async (request, response, next) => {
+      if (request.method !== "POST") {
+        next();
+        return;
+      }
+      await this.respond(request, response);
+    });
+    // The combined Sprite routes demo-only controls through the demo base path.
+    server.middlewares.use(`${base}api/agent-capabilities`, async (request, response) => {
+      await this.capabilities(request, response);
+    });
   }
 
   /** GET reports the Browser tools state; PUT {"browser": boolean} re-syncs the demo agent. */

@@ -73,9 +73,11 @@ describe("Sprite SDK preview", () => {
       .toBe("failed [REDACTED]");
   });
 
-  it("polls the Vite watcher so files rsync replaces keep reloading", () => {
+  it("launches Rsbuild with the exact Sprite host and environment autoload disabled", () => {
     const service = remoteServiceDefinitions(config, { CALTRA_DEMO_MODE: "stub" }, "https://preview.example.test")[0];
-    expect(service?.definition.env).toMatchObject({ CHOKIDAR_INTERVAL: "250", CHOKIDAR_USEPOLLING: "true" });
+    expect(service?.definition.cmd).toBe(`${config.workspaceDir}/node_modules/.bin/rsbuild`);
+    expect(service?.definition.args).toEqual(["dev", "--no-env", "--config-loader", "jiti", "--host", "0.0.0.0", "--port", "5173"]);
+    expect(service?.definition.env).toEqual({ CALTRA_DEMO_MODE: "stub", CALTRA_DEMO_ALLOWED_HOST: "preview.example.test" });
   });
 
   function syncRepository(prefix: string): { commit: string; repository: string } {
@@ -140,7 +142,7 @@ describe("Sprite SDK preview", () => {
       ".gitignore", "apps/test-app/src/added.ts", "apps/test-app/src/app.tsx", "apps/test-app/src/removed.ts", "tracked.txt",
     ]);
     expect(requests[0]).toMatchObject({ repository: realpathSync(repository), spriteName, token: "token", workspaceDir: config.workspaceDir });
-    // Test-app edits reload through Vite; nothing else runs on the Sprite.
+    // Test-app edits reload through Rsbuild; nothing else runs on the Sprite.
     expect(execFile).not.toHaveBeenCalled();
     expect(stopService).not.toHaveBeenCalled();
 
@@ -152,7 +154,7 @@ describe("Sprite SDK preview", () => {
     expect(sprite.filesystem).toHaveBeenCalledTimes(1);
   });
 
-  it("rebuilds changed SDK packages in dependency order without restarting Vite", async () => {
+  it("rebuilds changed SDK packages in dependency order without restarting Rsbuild", async () => {
     const { repository } = syncRepository("sdk-preview-sync-build-");
     const { client, execFile, stopService } = syncSprite();
     const rsync = vi.fn().mockResolvedValue("<f.st...... packages/react/src/index.ts\n<f.st...... packages/client/src/index.ts\n");
@@ -163,7 +165,7 @@ describe("Sprite SDK preview", () => {
     expect(stopService).not.toHaveBeenCalled();
   });
 
-  it("restarts the web service after a server SDK rebuild and waits until Vite answers", async () => {
+  it("restarts the web service after a server SDK rebuild and waits until Rsbuild answers", async () => {
     const { repository } = syncRepository("sdk-preview-sync-server-");
     const { client, execFile, startService, stopService } = syncSprite();
     const rsync = vi.fn().mockResolvedValue("<f.st...... packages/server/src/index.ts\n");
@@ -175,6 +177,12 @@ describe("Sprite SDK preview", () => {
       SpriteReload.buildScript(["@caltra/server"]),
       SpriteReload.webReadyScript(config.application.webPort),
     ]);
+  });
+
+  it("restarts the web service for demo server or Rsbuild configuration changes", () => {
+    expect(SpriteReload.restartsWeb([], ["apps/test-app/rsbuild.config.ts"])).toBe(true);
+    expect(SpriteReload.restartsWeb([], ["apps/test-app/server/local_stub.ts"])).toBe(true);
+    expect(SpriteReload.restartsWeb([], ["apps/test-app/src/app.tsx"])).toBe(false);
   });
 
   it("rejects sync when the branch Sprite does not exist", async () => {

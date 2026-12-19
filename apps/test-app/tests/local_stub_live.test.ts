@@ -1,11 +1,12 @@
 import { afterEach, expect, it } from "vitest";
-import { createServer, type ViteDevServer } from "vite";
+import type { RsbuildDevServer } from "@rsbuild/core";
+import { createTestAppServer } from "./test_server.js";
 import { WebSocket } from "ws";
 import { CaltraApiError, CaltraClient } from "@caltra/client";
 import { LocalStub } from "../server/local_stub.js";
 import { demoSessionId } from "../src/demo/client.js";
 
-let server: ViteDevServer | undefined;
+let server: RsbuildDevServer | undefined;
 afterEach(async () => { await server?.close(); });
 
 /** Collects relay messages so a test can wait for a specific one. */
@@ -27,8 +28,9 @@ class Relay {
 }
 
 it("simulates a Gemini Live relay call under the stub mount and refuses GPT Live WebRTC", async () => {
-  server = await createServer({ configFile: false, optimizeDeps: { noDiscovery: true, include: [] }, plugins: [new LocalStub().toVitePlugin("/demo/stub")], server: { host: "127.0.0.1", port: 0 }, appType: "custom" });
-  await server.listen();
+  server = await createTestAppServer({
+    setup: ({ action, server }) => { if (action === "dev") new LocalStub().register(server, "/demo/stub"); },
+  });
   const origin = `http://127.0.0.1:${(server.httpServer!.address() as import("node:net").AddressInfo).port}`;
   const apiUrl = `${origin}/demo/stub`;
   const client = new CaltraClient({ apiUrl, authorizationCodeProvider: async () => (await (await fetch(`${apiUrl}/api/client-authorization`, { method: "POST" })).json()).authorization_code });
