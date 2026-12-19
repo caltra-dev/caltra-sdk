@@ -216,6 +216,59 @@ it('offers native video before negotiation, attaches only once ready, and switch
   await live.stop();
 });
 
+it('sends the mobile preview track to WebRTC and applies pinch crops without replacing the sender',async()=>{
+  const raw=new CameraTrack(),outgoing=new CameraTrack(),drawImage=vi.fn();
+  const canvas={width:0,height:0,getContext:()=>({drawImage}),captureStream:()=>outgoing.stream};
+  let draw!:()=>void;
+  const video={videoWidth:1080,videoHeight:1920,readyState:2,play:async()=>{},pause:vi.fn(),
+    requestVideoFrameCallback:(callback:()=>void)=>{draw=callback;return 1;},cancelVideoFrameCallback:vi.fn()};
+  vi.stubGlobal('window',{matchMedia:()=>({matches:true}),innerWidth:360,innerHeight:800});
+  vi.stubGlobal('document',{createElement:(tag:string)=>tag==='canvas'?canvas:video});
+  const getUserMedia=vi.fn(async(constraints:MediaStreamConstraints)=>constraints.video?raw.stream:stream);
+  vi.stubGlobal('navigator',{mediaDevices:{getUserMedia,enumerateDevices:async()=>[{kind:'videoinput'}]}});
+  const live=new CaltraLive(videoTransport(),sessionId,()=>{});
+  await live.refresh();await live.start();Peer.current.event('session.started');
+  await live.startVideo();
+  expect(getUserMedia).toHaveBeenLastCalledWith({audio:false,video:expect.objectContaining({facingMode:'environment'})});
+  expect(live.getSnapshot().videoStream?.getVideoTracks()[0]).toBe(outgoing);
+  expect(Peer.current.sender.replaceTrack).toHaveBeenLastCalledWith(outgoing);
+  draw();
+  expect(drawImage).toHaveBeenLastCalledWith(video,108,0,864,1920,0,0,432,960);
+  live.setCameraZoom(2);
+  draw();
+  expect(drawImage).toHaveBeenLastCalledWith(video,324,480,432,960,0,0,432,960);
+  expect(Peer.current.sender.replaceTrack).toHaveBeenCalledOnce();
+  live.stopVideo();
+  expect(live.getSnapshot().cameraZoom).toBeUndefined();
+  expect(raw.stop).toHaveBeenCalledOnce();
+  expect(outgoing.stop).toHaveBeenCalledOnce();
+  expect(video.cancelVideoFrameCallback).toHaveBeenCalledWith(1);
+  expect(track.stop).not.toHaveBeenCalled();
+  await live.stop();
+});
+
+it('retries a busy phone camera after releasing the old one and ends only video on a failed retry',async()=>{
+  const raw=new CameraTrack();
+  vi.stubGlobal('window',{matchMedia:()=>({matches:true}),innerWidth:390,innerHeight:844});
+  vi.stubGlobal('document',{createElement:()=>({getContext:()=>null})});
+  const getUserMedia=vi.fn(async(constraints:MediaStreamConstraints)=>{
+    if(!constraints.video)return stream;
+    if(typeof constraints.video==='object'&&typeof constraints.video.facingMode==='object'){
+      throw new DOMException('Busy','NotReadableError');
+    }
+    return raw.stream;
+  });
+  vi.stubGlobal('navigator',{mediaDevices:{getUserMedia,enumerateDevices:async()=>[{kind:'videoinput'},{kind:'videoinput'}]}});
+  const live=new CaltraLive(videoTransport(),sessionId,()=>{});
+  await live.refresh();await live.start();Peer.current.event('session.started');
+  await live.startVideo();await live.switchCamera();
+  expect(getUserMedia).toHaveBeenCalledTimes(4);
+  expect(raw.stop.mock.invocationCallOrder[0]).toBeLessThan(getUserMedia.mock.invocationCallOrder.at(-1)!);
+  expect(live.getSnapshot()).toMatchObject({status:'active',video:'off',videoError:'stopped',videoStream:null});
+  expect(track.stop).not.toHaveBeenCalled();
+  await live.stop();
+});
+
 it.each([false, true])('keeps voice available when the camera is refused (pinned video=%s)',async video=>{
   const denied=vi.fn(async(constraints:MediaStreamConstraints)=>{
     if(constraints.video)throw new DOMException('Denied','NotAllowedError');

@@ -86,13 +86,16 @@ await live.start({ video: true }); // optional camera on a video-enabled call
 await live.startVideo();           // share the camera during the call
 live.stopVideo();
 await live.switchCamera();         // when snapshot.canSwitchCamera
+live.setCameraZoom(2);             // when snapshot.cameraZoom includes 2 in its range
 live.setMuted(true);               // independent of video
 await live.stop();
 ```
 
 On either provider, camera sharing requires an opt-in when starting the call or turning video on during it. Camera images are input to the Live model only.
 
-GPT Live sends the browser's camera track over WebRTC once the provider session starts. The SDK estimates transmission time from changes in outbound video counters and reports cumulative milliseconds about every five seconds and at the end of sharing. Caltra uses these best effort estimates for reconciliation. Wallet charges are calculated independently.
+On mobile, the SDK prefers the rear camera. `snapshot.cameraZoom` exposes the current `value`, `min` and `max` when zoom is available. The SDK requests native zoom first. The device decides which lens to use. When canvas capture is supported, the SDK centers the feed on the mobile viewport and applies any remaining digital zoom up to 4× total. Both providers receive the preview framing. Switching cameras resets zoom to 1×.
+
+GPT Live sends the outgoing camera track over WebRTC once the provider session starts. The SDK estimates transmission time from changes in outbound video counters and reports cumulative milliseconds about every five seconds and at the end of sharing. Caltra uses these best effort estimates for reconciliation. Wallet charges are calculated independently.
 
 Gemini Live sends the current client access token and the tab's control token in the first relay WebSocket message, then streams 16 kHz PCM16 microphone audio and plays 24 kHz PCM16 replies. With video on, it sends one JPEG of at most 640 px per second to the Live model. Gemini camera frames are exempt from Caltra wallet charges. A dropped relay retries after 0.5, 1, 2 and 4 seconds and ends the call after about 20 seconds. The camera stays on during retries so it can resume without a permission prompt.
 

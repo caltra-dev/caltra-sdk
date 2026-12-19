@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { CaltraApiError, CaltraSessionRuntime, type CaltraSessionMessage, type CaltraLive, type CaltraLiveSnapshot } from "@caltra/client";
 import { createCaltraTheme } from "../src/themes/index.js";
@@ -493,7 +493,7 @@ function fakeLive(initial:Partial<CaltraLiveSnapshot>) {
   model:'gemini-4-live',transport:'relay',video:'off',videoError:null,videoStream:null,canSwitchCamera:false,...initial};
  const listeners=new Set<()=>void>();
  const live={getSnapshot:()=>snapshot,subscribe:(listener:()=>void)=>{listeners.add(listener);return()=>listeners.delete(listener);},
-  start:vi.fn(async()=>undefined),stop:vi.fn(),setMuted:vi.fn(),startVideo:vi.fn(async()=>undefined),stopVideo:vi.fn(),switchCamera:vi.fn(async()=>undefined)};
+  start:vi.fn(async()=>undefined),stop:vi.fn(),setMuted:vi.fn(),startVideo:vi.fn(async()=>undefined),stopVideo:vi.fn(),switchCamera:vi.fn(async()=>undefined),setCameraZoom:vi.fn()};
  const update=(next:Partial<CaltraLiveSnapshot>)=>act(()=>{snapshot={...snapshot,...next};listeners.forEach(listener=>listener());});
  return {live,update};
 }
@@ -545,6 +545,75 @@ describe('Live video',()=>{
    expect(start).toHaveBeenCalledWith({video:true});
   } finally { view.unmount();await runtime.stop(); }
  });
+});
+
+describe('Live mobile camera', () => {
+  const media = Object.assign(new EventTarget(), { matches: true });
+  beforeAll(() => {
+    // jsdom does not put dialogs in a top layer. The browser suite covers focus trapping and sizing.
+    const { showModal, close } = HTMLDialogElement.prototype;
+    const original = window.matchMedia;
+    HTMLDialogElement.prototype.showModal = function () { this.open = true; };
+    HTMLDialogElement.prototype.close = function () { this.open = false; };
+    window.matchMedia = () => media as MediaQueryList;
+    return () => {
+      Object.assign(HTMLDialogElement.prototype, { showModal, close });
+      window.matchMedia = original;
+    };
+  });
+  const camera = () => {
+    media.matches = true;
+    const fake = fakeLive({ video: 'on', videoStream: {} as MediaStream, canSwitchCamera: true,
+      cameraZoom: { min: 0.5, max: 4, value: 1.5 } });
+    render(<CaltraLiveContext.Provider value={{ live: fake.live as unknown as CaltraLive }}><CaltraCallPanel/></CaltraLiveContext.Provider>);
+    return fake;
+  };
+  it('uses the initial two-finger span, clamps zoom, and discards a gesture on cancellation or camera switch', () => {
+    const { live, update } = camera();
+    const view = within(screen.getByRole('dialog'));
+    const feed = view.getByLabelText('Your camera');
+    const touches = (span: number) => ({ targetTouches: [{ clientX: 0, clientY: 0 }, { clientX: 0, clientY: span }] });
+    fireEvent.touchStart(feed, touches(100));
+    fireEvent.touchMove(feed, touches(150));
+    expect(live.setCameraZoom).toHaveBeenLastCalledWith(2.25);
+    update({ cameraZoom: { min: 0.5, max: 4, value: 2.25 } });
+    fireEvent.touchMove(feed, touches(200));
+    expect(live.setCameraZoom).toHaveBeenLastCalledWith(3);
+    fireEvent.touchMove(feed, touches(500));
+    expect(live.setCameraZoom).toHaveBeenLastCalledWith(4);
+    fireEvent.touchCancel(feed);
+    fireEvent.touchMove(feed, touches(250));
+    expect(live.setCameraZoom).toHaveBeenCalledTimes(3);
+    fireEvent.click(view.getByRole('button', { name: 'Zoom to 0.5×' }));
+    expect(live.setCameraZoom).toHaveBeenLastCalledWith(0.5);
+    fireEvent.touchStart(feed, touches(100));
+    update({ videoStream: {} as MediaStream, cameraZoom: { min: 1, max: 2, value: 1 } });
+    fireEvent.touchMove(feed, touches(200));
+    expect(live.setCameraZoom).toHaveBeenCalledTimes(4);
+    expect(view.queryByRole('button', { name: 'Zoom to 0.5×' })).toBeNull();
+    update({ cameraZoom: undefined, canSwitchCamera: false });
+    expect(view.queryByRole('group', { name: 'Zoom presets' })).toBeNull();
+    expect(view.queryByRole('button', { name: 'Switch camera' })).toBeNull();
+  });
+  it('keeps the stream and zoom through minimize and restore, and uses the inline preview on desktop', () => {
+    const { live, update } = camera();
+    const stream = live.getSnapshot().videoStream;
+    const view = within(screen.getByRole('dialog'));
+    update({ videoError: 'switch-failed' });
+    expect(view.getByRole('alert').textContent).toBe(defaultCaltraChatLabels.cameraSwitchFailed);
+    update({ videoError: null });
+    fireEvent.click(view.getByRole('button', { name: 'Minimize video' }));
+    const expand = screen.getByRole('button', { name: 'Expand video' });
+    expect(document.activeElement).toBe(expand);
+    expect((screen.getByLabelText('Your camera') as HTMLVideoElement).srcObject).toBe(stream);
+    fireEvent.click(expand);
+    expect(within(screen.getByRole('dialog')).getByLabelText('Camera zoom').textContent).toBe('1.5×');
+    act(() => { media.matches = false; media.dispatchEvent(new Event('change')); });
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect((screen.getByLabelText('Your camera') as HTMLVideoElement).srcObject).toBe(stream);
+    expect(live.stopVideo).not.toHaveBeenCalled();
+    expect(live.setCameraZoom).not.toHaveBeenCalled();
+  });
 });
 
 describe('Live camera problems',()=>{

@@ -2,6 +2,7 @@ import { z } from 'zod';
 import type { CaltraClient } from './client.js';
 import { CaltraApiError } from './error.js';
 import { CaltraLiveCamera } from './live_camera.js';
+import type { CameraZoom } from './camera/zoom.js';
 import { CaltraLivePcmAudio } from './live_audio.js';
 import { CaltraLiveRelay, type CaltraLiveRelayClose, type CaltraLiveRelayEvent } from './live_relay.js';
 import { CaltraLiveVideoUsage } from './live_video_usage.js';
@@ -34,6 +35,8 @@ export interface CaltraLiveSnapshot {
   videoStream:MediaStream|null;
   /** More than one camera is present, so front/back can be switched. */
   canSwitchCamera:boolean;
+  /** Effective magnification and supported limits for the current mobile feed. */
+  cameraZoom?:CameraZoom;
 }
 type Transport=Pick<CaltraClient,'getLiveConnection'|'startLiveConnection'|'stopLiveConnection'>
   & Partial<Pick<CaltraClient,'startLiveRelay'|'getLiveRelayAccess'|'reportLiveVideoUsage'>>;
@@ -49,6 +52,8 @@ const expectedEndCodes=new Set(['user_stopped','silence_timeout','call_time_limi
  * optional second input that never gates the voice call.
  */
 export class CaltraLive {
+  /** Use the same breakpoint for camera acquisition and the full-screen controls. */
+  static readonly mobileCameraQuery = CaltraLiveCamera.mobileQuery;
   private snapshot:CaltraLiveSnapshot={enabled:false,status:'idle',muted:false,elsewhere:false,error:null,playbackBlocked:false,amplitude:0,speaking:false,transcript:[],
     model:null,transport:null,video:'unavailable',videoError:null,videoStream:null,canSwitchCamera:false};
   private readonly listeners=new Set<()=>void>();
@@ -61,7 +66,7 @@ export class CaltraLive {
   private videoUsage?: CaltraLiveVideoUsage;
   private readonly camera=new CaltraLiveCamera({
     frame:jpeg=>{if(this.snapshot.video==='on'&&this.relay?.ready)this.relay.sendVideo(jpeg);},
-    changed:({stream,canSwitch})=>this.update({videoStream:stream,canSwitchCamera:canSwitch}),
+    changed:({stream,canSwitch,zoom})=>this.update({videoStream:stream,canSwitchCamera:canSwitch,cameraZoom:zoom}),
     ended:()=>{this.stopVideo();this.setVideoError('stopped');},
   });
   owner?:CaltraLiveOwner;
@@ -297,6 +302,10 @@ export class CaltraLive {
       this.setVideoError(error instanceof DOMException&&error.name==='NotAllowedError'?'denied':error instanceof DOMException&&error.name==='NotFoundError'?'not-found':'failed');
     }
   }
+  /** Change both the preview and outgoing mobile video without interrupting voice. */
+  setCameraZoom(value:number):void {
+    if(this.snapshot.video==='on')this.camera.setZoom(value);
+  }
   stopVideo():void {
     const sharing=this.snapshot.video==='on';
     this.resetVideo();
@@ -347,7 +356,7 @@ export class CaltraLive {
     this.camera.stop();
     void this.videoSender?.replaceTrack(null).catch(()=>undefined);
     const video=this.idleVideo();
-    if(this.snapshot.video!==video||this.snapshot.videoStream||this.snapshot.canSwitchCamera)this.update({video,videoStream:null,canSwitchCamera:false});
+    if(this.snapshot.video!==video||this.snapshot.videoStream||this.snapshot.canSwitchCamera)this.update({video,videoStream:null,canSwitchCamera:false,cameraZoom:undefined});
   }
   stop():Promise<void> {
     if(this.stopping)return this.stopping;

@@ -9,6 +9,13 @@ test.use({
 
 const session = "/?session=70000000-0000-4000-8000-000000000001";
 
+// A failed interaction must not leave the stub's single call running for the next test.
+test.afterEach(async ({ page }, testInfo) => {
+  if (testInfo.status !== "failed" && testInfo.status !== "timedOut") return;
+  const end = page.getByRole("button", { name: "End the call" });
+  if (await end.isVisible().catch(() => false)) await end.click({ timeout: 2_000 }).catch(() => undefined);
+});
+
 test("runs a stub Gemini Live call with camera and keeps voice controls independent", async ({ page }) => {
   test.skip(process.env.CALTRA_DEMO_MODE === "real", "Uses the local stub relay.");
   const relayFrames: number[] = [];
@@ -76,8 +83,8 @@ test("updates camera and speech settings for GPT Live in the demo", async ({ pag
   }
 });
 
-for (const viewport of [{ width: 1280, height: 800 }, { width: 375, height: 812 }]) {
-  test(`shows the camera preview above the call bar at ${viewport.width} px`, async ({ page }) => {
+for (const viewport of [{ width: 1280, height: 800 }, { width: 768, height: 1024 }, { width: 360, height: 800 }, { width: 430, height: 932 }]) {
+  test(`keeps the compact preview above the call bar at ${viewport.width} px after minimizing on phones`, async ({ page }) => {
     test.skip(process.env.CALTRA_DEMO_MODE === "real", "Uses the local stub relay.");
     await page.setViewportSize(viewport);
     await page.goto(session);
@@ -85,6 +92,16 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 375, height: 812 
     const video = page.getByRole("button", { name: "Start video" });
     await expect(video).toBeEnabled({ timeout: 15_000 });
     await video.click();
+    const dialog = page.getByRole("dialog", { name: "Live camera" });
+    if (viewport.width < 768) {
+      await expect(dialog).toBeVisible();
+      await expect(dialog.getByLabel("Your camera")).toBeVisible();
+      expect(await dialog.boundingBox()).toEqual({ x: 0, y: 0, ...viewport });
+      await shot(page, `fullscreen-${viewport.width}`);
+      await page.keyboard.press("Escape");
+      await expect(page.getByRole("button", { name: "Expand video" })).toBeVisible();
+    }
+    await expect(dialog).toBeHidden();
     const preview = page.getByLabel("Your camera");
     await expect(preview).toBeVisible();
     const box = (await preview.boundingBox())!;
@@ -98,6 +115,115 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 375, height: 812 
     await page.getByRole("button", { name: "End the call" }).click();
   });
 }
+
+test.describe("phone camera", () => {
+  test.use({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+
+  test("zooms the transmitted picture, preserves zoom in chat and resets on flip", async ({ page }) => {
+    test.skip(process.env.CALTRA_DEMO_MODE === "real", "Uses the local stub relay.");
+    // Two cameras without native zoom. The rear has a blue border over a green field.
+    // At 2× the border must disappear from the actual relay JPEG, as well as the preview.
+    await page.addInitScript(() => {
+      const devices = navigator.mediaDevices;
+      const original = devices.getUserMedia.bind(devices);
+      devices.enumerateDevices = async () => ["rear", "front"].map(deviceId => ({ kind: "videoinput", deviceId } as MediaDeviceInfo));
+      devices.getUserMedia = async constraints => {
+        if (!constraints?.video) return original(constraints);
+        const facing = typeof constraints.video === "object" ? constraints.video.facingMode : undefined;
+        const rear = facing === "environment" || (typeof facing === "object" && !Array.isArray(facing)
+          && (facing.exact ?? facing.ideal) === "environment");
+        const source = document.createElement("canvas");
+        source.width = innerWidth; source.height = innerHeight;
+        const context = source.getContext("2d")!;
+        const stream = source.captureStream(15);
+        const draw = () => {
+          if (!stream.active) return;
+          context.fillStyle = rear ? "blue" : "red";
+          context.fillRect(0, 0, source.width, source.height);
+          if (rear) {
+            context.fillStyle = "lime";
+            context.fillRect(0, source.height / 5, source.width, source.height * 3 / 5);
+          }
+          requestAnimationFrame(draw);
+        };
+        draw();
+        return stream;
+      };
+    });
+
+    let jpeg: string | undefined;
+    page.on("websocket", socket => {
+      if (!socket.url().endsWith("/relay")) return;
+      socket.on("framesent", ({ payload }) => {
+        if (typeof payload !== "string" && payload[0] === 0x02) jpeg = payload.subarray(1).toString("base64");
+      });
+    });
+    const dialog = page.getByRole("dialog", { name: "Live camera" });
+    const feed = dialog.getByLabel("Your camera");
+    const zoom = dialog.locator('output[aria-label="Camera zoom"]');
+    const button = (name: string) => dialog.getByRole("button", { name, exact: true });
+    const expectFraming = async (color: string) => {
+      jpeg = undefined;
+      await expect.poll(async () => jpeg && feed.evaluate(async (element, encoded) => {
+        const frame = await createImageBitmap(new Blob([Uint8Array.from(atob(encoded), ch => ch.charCodeAt(0))], { type: "image/jpeg" }));
+        const context = document.createElement("canvas").getContext("2d")!;
+        // Sampling inside the outer fifth distinguishes a real crop from a CSS transform.
+        const sample = (image: CanvasImageSource) => {
+          context.drawImage(image, 0, 0, 10, 10);
+          const pixel = context.getImageData(5, 1, 1, 1).data;
+          return ["red", "green", "blue"].find((_, i) => pixel[i]! > 200);
+        };
+        const result = [sample(element as HTMLVideoElement), sample(frame), frame.width < frame.height && frame.height <= 640];
+        frame.close();
+        return result;
+      }, jpeg)).toEqual([color, color, true]);
+    };
+
+    await page.goto(session);
+    const start = page.locator(".aui-composer-root").getByRole("button", { name: "Start Live", exact: true });
+    await start.tap();
+    const video = page.getByRole("button", { name: "Start video" });
+    await expect(video).toBeEnabled({ timeout: 15_000 });
+    await video.tap();
+    await expect(zoom).toHaveText("1×");
+    await expect(button("Zoom to 0.5×")).toBeHidden();
+    const controls = ["Turn the microphone off", "Switch camera", "Stop video", "End the call"];
+    for (const name of controls) {
+      const control = button(name);
+      await expect(control).toBeInViewport({ ratio: 1 });
+      const box = (await control.boundingBox())!;
+      expect(box.y).toBeGreaterThan(844 * 0.7);
+      expect(Math.min(box.width, box.height)).toBeGreaterThanOrEqual(44);
+    }
+    await expectFraming("blue");
+    await button("Turn the microphone off").tap();
+    const cdp = await page.context().newCDPSession(page);
+    const fingers = (offset: number) => [195 - offset, 195 + offset].map((x, id) => ({ x, y: 380, id }));
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: fingers(50) });
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: fingers(75) });
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    await cdp.detach();
+    await expect(zoom).toHaveText("1.5×");
+    expect(await page.evaluate(() => visualViewport?.scale)).toBe(1);
+    await button("Zoom to 2×").tap();
+    await expect(zoom).toHaveText("2×");
+    await expectFraming("green");
+    await shot(page, "mobile-zoom");
+    await button("Minimize video").tap();
+    await expect(dialog).toBeHidden();
+    await page.getByRole("button", { name: "Expand video" }).tap();
+    await expect(zoom).toHaveText("2×");
+    await button("Switch camera").tap();
+    await expect(zoom).toHaveText("1×");
+    await expectFraming("red");
+    await button("Stop video").tap();
+    await expect(dialog).toBeHidden();
+    await expect(page.getByRole("button", { name: "Turn the microphone on" })).toBeEnabled();
+    await video.tap();
+    await button("End the call").tap();
+    await expect(start).toBeEnabled();
+  });
+});
 
 /** Makes getUserMedia find no camera until `window.__camera` is set, like a laptop without one. */
 async function withoutCamera(page: Page) {
@@ -143,12 +269,6 @@ async function expectFullyVisible(page: Page) {
 
 test.describe("no camera", () => {
   test.skip(process.env.CALTRA_DEMO_MODE === "real", "Uses the local stub relay.");
-  // The stub keeps one call per session, so a failed test must not leave it running for the next.
-  test.afterEach(async ({ page }) => {
-    const end = page.getByRole("button", { name: "End the call" });
-    if (await end.isVisible().catch(() => false)) await end.click().catch(() => undefined);
-  });
-
   for (const colorScheme of ["light", "dark"] as const) {
     test(`greys the video button with a hover tooltip at 1280 px (${colorScheme})`, async ({ page }) => {
       await page.emulateMedia({ colorScheme });
