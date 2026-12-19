@@ -50,7 +50,7 @@ class ReloadMeasurement {
       },
       {
         apply: (source, marker) => `${source}\nconsole.debug("${marker}");\n`,
-        file: "packages/react/src/index.ts",
+        file: "packages/react/src/ui/index.ts",
         name: "sdk-react",
         path: "/",
         browserBundle: true,
