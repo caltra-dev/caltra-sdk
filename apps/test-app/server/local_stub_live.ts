@@ -86,7 +86,7 @@ export class LocalStubLive {
       connection: call ? { id: call.id, session_id: call.sessionId, status: call.status, state_revision: 1, created_at: call.createdAt, connected_at: call.createdAt, ended_at: call.status === "ended" ? new Date().toISOString() : null, end_code: call.endCode } : null };
   }
 
-  /** Accepts relay upgrades under the stub's mount path and leaves every other upgrade (Vite HMR) alone. */
+  /** Accepts relay upgrades under the stub's mount path and leaves every other upgrade (Rsbuild HMR) alone. */
   upgrade(mountPath: string, request: IncomingMessage, socket: Duplex, head: Buffer): boolean {
     const path = new URL(request.url ?? "/", "http://stub.local").pathname;
     if (!path.startsWith(`${mountPath}/`)) return false;

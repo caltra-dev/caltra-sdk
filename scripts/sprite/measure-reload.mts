@@ -4,22 +4,21 @@ import { readFileSync, writeFileSync } from "node:fs";
 
 import { SpritesClient } from "@fly/sprites";
 
-import { loadDevToolsConfig } from "../../packages/dev-tools/dist/index.js";
-
 type Probe = {
   apply: (source: string, marker: string) => string;
   file: string;
   method?: "GET" | "POST";
   name: string;
   path: string;
+  browserBundle?: boolean;
 };
 type Mode = "sync" | "sync-core";
 type Result = { commandSeconds: number; mode: Mode; probe: string; round: number; step: "apply" | "revert"; visibleSeconds: number };
 
 /**
  * Measures how long an edit takes from the edit until it is visible at the branch Sprite preview URL, applied and
- * reverted, over several rounds. Probes: a test-app module Vite serves, the Vite server-side stub (Vite restarts
- * itself), and an SDK package the test app reads from its compiled `dist` (rebuilt by `sync`). Run after `up`:
+ * reverted, over several rounds. Probes: a browser module bundled by Rsbuild, the local API stub, and an SDK package
+ * the test app reads from its compiled `dist` (rebuilt by `sync`). Run after `up`:
  *
  *   npm run build -w dev-tools && npx gitvaulty run -f .env.dev-tools -- \
  *     node scripts/run-with-env.mjs .env.dev-tools -- node scripts/sprite/measure-reload.mts [--rounds 2] [sync-core|sync ...]
@@ -29,13 +28,14 @@ type Result = { commandSeconds: number; mode: Mode; probe: string; round: number
  * probe file is restored even when a measurement fails.
  */
 class ReloadMeasurement {
-  private static probes(workspaceDir: string): Probe[] {
+  private static probes(): Probe[] {
     return [
       {
-        apply: (source, marker) => `${source}\nexport const reloadProbe = "${marker}";\n`,
+        apply: (source, marker) => `${source}\nconsole.debug("${marker}");\n`,
         file: "apps/test-app/src/preview_fetch.ts",
         name: "test-app",
-        path: "/src/preview_fetch.ts",
+        path: "/",
+        browserBundle: true,
       },
       {
         apply: (source, marker) => {
@@ -45,14 +45,15 @@ class ReloadMeasurement {
         },
         file: "apps/test-app/server/local_stub.ts",
         method: "POST",
-        name: "vite-server",
+        name: "rsbuild-server",
         path: "/demo/stub/api/client-authorization",
       },
       {
-        apply: (source, marker) => `${source}\nexport const reloadProbe = "${marker}";\n`,
-        file: "packages/react/src/index.ts",
+        apply: (source, marker) => `${source}\nconsole.debug("${marker}");\n`,
+        file: "packages/react/src/ui/index.ts",
         name: "sdk-react",
-        path: `/@fs${workspaceDir}/packages/react/dist/index.js`,
+        path: "/",
+        browserBundle: true,
       },
     ];
   }
@@ -81,7 +82,7 @@ class ReloadMeasurement {
     const status = JSON.parse(ReloadMeasurement.run("node", ["packages/dev-tools/dist/cli.js", "status"]).trim().split("\n").at(-1)!) as { commit: string; name: string };
     const sprite = await new SpritesClient(token).getSprite(status.name);
     if (!sprite.url) throw new Error("Sprites did not return a preview URL.");
-    const probes = ReloadMeasurement.probes(loadDevToolsConfig().sprites.workspaceDir);
+    const probes = ReloadMeasurement.probes();
     const measurement = new ReloadMeasurement(token, sprite.url);
     for (let round = 1; round <= rounds; round += 1) {
       for (const mode of (modes.length > 0 ? modes : ["sync"]) as Mode[]) await measurement.measure(probes, mode, round);
@@ -131,19 +132,40 @@ class ReloadMeasurement {
           redirect: "manual",
         });
       } catch {
-        // Vite is briefly unreachable while it restarts.
+        // Rsbuild is briefly unreachable while it restarts.
       }
       if (response) {
         lastStatus = response.status;
         if (response.status === 401 || response.status === 403 || (response.status >= 300 && response.status < 400)) {
           throw new Error(`The preview URL rejected token access (HTTP ${response.status}).`);
         }
-        const body = await response.text();
-        if (response.ok && body.includes(marker) === present) return Date.now();
+        if (response.ok) {
+          const html = await response.text();
+          const body = probe.browserBundle ? await this.browserBundle(html) : html;
+          if (body !== undefined && body.includes(marker) === present) return Date.now();
+        }
       }
       await new Promise((resolve) => setTimeout(resolve, 200));
     }
     throw new Error(`${probe.path} did not ${present ? "show" : "drop"} ${marker} within ${deadlineSeconds}s (last HTTP ${lastStatus}).`);
+  }
+
+  private async browserBundle(html: string): Promise<string | undefined> {
+    const origin = new URL(this.url).origin;
+    const entries = [...html.matchAll(/<script\b[^>]*\bsrc="([^"]+)"/gu)]
+      .map(([, path]) => new URL(path!, this.url))
+      .filter((asset) => asset.origin === origin);
+    if (entries.length === 0) return undefined;
+    try {
+      const scripts = await Promise.all(entries.map(async (asset) => {
+        const response = await fetch(asset, { headers: { Authorization: `Bearer ${this.token}` }, redirect: "manual" });
+        if (!response.ok) throw new Error("Bundle temporarily unavailable.");
+        return response.text();
+      }));
+      return scripts.join("\n");
+    } catch {
+      return undefined;
+    }
   }
 }
 

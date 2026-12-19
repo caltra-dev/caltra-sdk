@@ -35,13 +35,6 @@ type SpriteLookupClient = Pick<SpritesClient, "getSprite">;
 
 const deploymentPath = "/home/sprite/.sprite-dev/deployment.json";
 
-/**
- * Vite's bundled chokidar watches individual files. rsync replaces a changed file by writing a temporary file and
- * renaming it into place, after which a native watcher on the old file stays silent. Polling compares file stats and
- * follows replaced files.
- */
-const viteWatchEnvironment = { CHOKIDAR_INTERVAL: "250", CHOKIDAR_USEPOLLING: "true" } as const;
-
 const sdkEnvironmentNames = [
   "CALTRA_API_URL", "CALTRA_API_KEY", "CALTRA_WORKSPACE_ID", "CALTRA_TENANT_USER_EXTERNAL_ID",
 ] as const;
@@ -93,13 +86,12 @@ export function remoteServiceDefinitions(
 ): PreviewService[] {
   return [{
     definition: {
-      args: ["--host", "0.0.0.0", "--port", String(config.application.webPort)],
-      cmd: `${config.workspaceDir}/node_modules/.bin/vite`,
+      args: ["dev", "--no-env", "--config-loader", "jiti", "--host", "0.0.0.0", "--port", String(config.application.webPort)],
+      cmd: `${config.workspaceDir}/node_modules/.bin/rsbuild`,
       dir: `${config.workspaceDir}/apps/test-app`,
       env: {
         ...environment,
-        ...viteWatchEnvironment,
-        __VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS: new URL(publicUrl).hostname,
+        CALTRA_DEMO_ALLOWED_HOST: new URL(publicUrl).hostname,
       },
       httpPort: config.application.webPort,
     },
@@ -194,10 +186,9 @@ export async function upPreview(input: {
 export type SyncResult = { built: string[]; changed: string[]; name: string; url: string };
 
 /**
- * Mirrors a worktree's files onto its branch preview with rsync so the running Vite dev server reloads them. Only
+ * Mirrors a worktree's files onto its branch preview with rsync so the running Rsbuild dev server reloads them. Only
  * files Git tracks or would track are sent, and files removed from the worktree are deleted from the Sprite. Changed
- * SDK package source is recompiled on the Sprite, and the web service restarts when the Vite config's server-side
- * SDK changed, because nothing watches either.
+ * SDK package source is recompiled on the Sprite, and the web service restarts when server-side inputs change.
  */
 export async function syncPreview(input: {
   client?: SpriteLookupClient;

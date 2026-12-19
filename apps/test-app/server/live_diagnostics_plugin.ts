@@ -1,5 +1,5 @@
 import type { IncomingMessage } from "node:http";
-import type { Logger, Plugin } from "vite";
+import type { RsbuildDevServer } from "@rsbuild/core";
 import { CaltraLiveDisconnectSchema } from "@caltra/client";
 import { TestAppApiProxy } from "./api_proxy.js";
 import { TestAppAuthorizationPlugin } from "./authorization_plugin.js";
@@ -14,20 +14,15 @@ export class TestAppLiveDiagnosticsPlugin {
 
   constructor(private readonly previewHost?: string) {}
 
-  toVitePlugin(): Plugin {
-    return {
-      name: "caltra-test-app-live-diagnostics",
-      configureServer: (server) => {
-        server.middlewares.use(`${server.config.base}api/live-diagnostics`, async (request, response) => {
-          response.setHeader("cache-control", "no-store");
-          response.statusCode = await this.report(request, server.config.logger);
-          response.end();
-        });
-      },
-    };
+  register(server: RsbuildDevServer, base: string, logger: Pick<Console, "warn"> = console): void {
+    server.middlewares.use(`${base}api/live-diagnostics`, async (request, response) => {
+      response.setHeader("cache-control", "no-store");
+      response.statusCode = await this.report(request, logger);
+      response.end();
+    });
   }
 
-  private async report(request: IncomingMessage, logger: Logger): Promise<number> {
+  private async report(request: IncomingMessage, logger: Pick<Console, "warn">): Promise<number> {
     if (request.method !== "POST") return 405;
     try {
       TestAppApiProxy.browserOrigin(request, this.previewHost);

@@ -3,7 +3,7 @@ import { z } from "zod";
 import { Readable } from "node:stream";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { CaltraSessionHistoryInput } from "@caltra/client";
-import type { Plugin } from "vite";
+import type { RsbuildDevServer } from "@rsbuild/core";
 import { DemoClient, demoSessionId } from "../src/demo/client.js";
 import { LocalStubLive } from "./local_stub_live.js";
 
@@ -13,19 +13,17 @@ export class LocalStub {
   private static readonly attachmentSettings = { enabled: false };
   private readonly sessions = new Map([[demoQuestionSessionId, new DemoClient(demoQuestionSessionId)], [demoSessionId, new DemoClient()]]);
   private readonly live = new LocalStubLive();
-  toVitePlugin(mountPath = "/"): Plugin {
-    return { name: "caltra-local-stub", configureServer: server => {
-      server.httpServer?.once("close", () => { for (const client of this.sessions.values()) client.disposeTimers(); });
-      server.httpServer?.on("upgrade", (request, socket, head) => { this.live.upgrade(mountPath, request, socket, head); });
-      server.middlewares.use(mountPath, (request, response, next) => {
-        const path = new URL(request.url ?? "/", "http://stub.local").pathname;
-        if (!["/client/v1/", "/caltra/v1/", "/api/client-authorization", "/api/live-settings"].some(prefix => path.startsWith(prefix))) return next();
-        void this.respond(request, response).catch(() => {
-          if (!response.headersSent) { response.statusCode = 400; response.end(JSON.stringify({ error: "Invalid local stub request." })); }
-          else response.end();
-        });
+  register(server: RsbuildDevServer, mountPath = "/"): void {
+    server.httpServer?.once("close", () => { for (const client of this.sessions.values()) client.disposeTimers(); });
+    server.httpServer?.on("upgrade", (request, socket, head) => { this.live.upgrade(mountPath, request, socket, head); });
+    server.middlewares.use(mountPath, (request, response, next) => {
+      const path = new URL(request.url ?? "/", "http://stub.local").pathname;
+      if (!["/client/v1/", "/caltra/v1/", "/api/client-authorization", "/api/live-settings"].some(prefix => path.startsWith(prefix))) return next();
+      void this.respond(request, response).catch(() => {
+        if (!response.headersSent) { response.statusCode = 400; response.end(JSON.stringify({ error: "Invalid local stub request." })); }
+        else response.end();
       });
-    } };
+    });
   }
   private async respond(request: IncomingMessage, response: ServerResponse) {
     const url = new URL(request.url ?? "/", "http://stub.local");

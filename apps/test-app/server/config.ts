@@ -15,7 +15,7 @@ const ServerEnvironmentSchema = z.object({
     .pipe(z.array(DemoCapabilitySchema)),
 });
 
-/** Resolves secrets at the Vite server boundary so browser modules cannot import them. */
+/** Resolves secrets at the demo server boundary so browser modules cannot import them. */
 export class TestAppServerConfig {
   readonly apiKey: string;
   readonly apiUrl: string;

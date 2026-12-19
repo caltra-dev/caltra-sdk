@@ -8,8 +8,8 @@
     "predev": "npm run build --workspace=@caltra/server --workspace=@caltra/react",
     "pretest": "npm run build --workspace=@caltra/server --workspace=@caltra/react",
     "pretypecheck": "npm run build --workspace=@caltra/server --workspace=@caltra/react",
-    "build": "vite build",
-    "dev": "vite --host 0.0.0.0",
+    "build": "rsbuild build --no-env --config-loader jiti",
+    "dev": "rsbuild dev --no-env --config-loader jiti",
     "test": "vitest run tests",
     "test:e2e": "playwright test",
     "typecheck": "tsc -p tsconfig.json --noEmit"
@@ -29,15 +29,15 @@
   },
   "devDependencies": {
     "@playwright/test": "1.62.1",
+    "@rsbuild/core": "2.3.10",
+    "@rsbuild/plugin-react": "2.1.1",
     "@testing-library/react": "16.3.2",
     "@types/node": "25.9.3",
     "@types/react": "19.2.17",
     "@types/react-dom": "19.2.3",
     "@types/ws": "8.18.2",
-    "@vitejs/plugin-react": "6.1.0",
     "jsdom": "30.0.1",
     "typescript": "5.9.3",
-    "vite": "8.2.2",
     "vitest": "4.1.11",
     "ws": "8.23.2"
   }
