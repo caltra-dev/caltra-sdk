@@ -83,6 +83,65 @@ class HistoryFixture {
 }
 
 describe("restoring session history", () => {
+  it("keeps rejected input out of later visits and never renews stale rows on a failed refresh", async () => {
+    vi.useFakeTimers();
+    const fixture = new HistoryFixture();
+    fixture.bootstrap.mockResolvedValueOnce(fixture.response(["confirmed"], null));
+    const runtime = fixture.runtime();
+    try {
+      await runtime.start();
+      vi.advanceTimersByTime(299_999);
+      fixture.send.mockRejectedValueOnce(fixture.denial(422));
+      await expect(runtime.send("unsaved")).rejects.toMatchObject({ status: 422 });
+      fixture.history.mockRejectedValueOnce(new Error("offline"));
+      await expect(runtime.refresh()).rejects.toThrow("offline");
+      expect(fixture.runtime().getSnapshot().messages.map(row => row.text)).toEqual(["confirmed"]);
+      vi.advanceTimersByTime(1);
+      expect(fixture.runtime().restoredHistory).toBe(false);
+    } finally { await runtime.stop(); vi.useRealTimers(); }
+  });
+
+  it("ignores an abandoned bootstrap after a newer visit has replaced the same transcript", async () => {
+    const fixture = new HistoryFixture();
+    await fixture.seed();
+    const pending = Promise.withResolvers<ReturnType<HistoryFixture["response"]>>();
+    fixture.bootstrap.mockReturnValueOnce(pending.promise);
+    const abandoned = fixture.runtime();
+    const stopped = expect(abandoned.start()).rejects.toThrow("stopped");
+    await vi.waitFor(() => expect(fixture.bootstrap).toHaveBeenCalledTimes(2));
+    await abandoned.stop();
+    await stopped;
+    const next = fixture.runtime();
+    fixture.bootstrap.mockResolvedValueOnce(fixture.response(["new visit"], null));
+    try {
+      await next.start();
+      pending.resolve(fixture.response(["late"], null));
+      await pending.promise;
+      await next.stop();
+      expect(fixture.runtime().getSnapshot().messages.map(row => row.text)).toEqual(["new visit"]);
+    } finally { await next.stop(); }
+  });
+
+  it("purges mounted and inactive views on logout even if old requests return later", async () => {
+    const fixture = new HistoryFixture();
+    await fixture.seed();
+    const inactive = fixture.runtime();
+    fixture.bootstrap.mockResolvedValueOnce(fixture.response(["confirmed"], null));
+    const active = fixture.runtime();
+    await active.start();
+    try {
+      const late = Promise.withResolvers<CaltraPage<CaltraSessionMessage>>();
+      fixture.history.mockReturnValueOnce(late.promise);
+      const refresh = active.refresh();
+      await fixture.invalidateToken();
+      late.resolve({ data: [fixture.message("private")], next_cursor: null });
+      await refresh;
+      expect(active.getSnapshot()).toMatchObject({ messages: [], connection: "failed" });
+      expect(inactive.getSnapshot()).toMatchObject({ messages: [], historyLoaded: false });
+      expect(fixture.runtime().restoredHistory).toBe(false);
+    } finally { await active.stop(); }
+  });
+
   it("restores a paginated transcript immediately, removes deleted rows, and keeps newer stream deltas", async () => {
     const fixture = new HistoryFixture();
     fixture.bootstrap.mockResolvedValueOnce(fixture.response(["first", "deleted", "latest"], "before-first", { ...session, is_running: true }));

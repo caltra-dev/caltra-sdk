@@ -98,12 +98,41 @@ test("switching back restores history and reading position while chat refreshes"
   await expect(send).toBeEnabled();
   await expect(input).toHaveValue("Wait for the refreshed chat");
   await expect(messages.last()).toContainText(newMessage.text);
+  await expect(messages).toHaveCount(41);
+  await expect(viewport.getByText(/^Saved message 41\b/)).toHaveCount(1);
   await expect(viewport.getByText(newMessage.text, { exact: true })).toHaveCount(1);
   await expect(viewport.getByText(/^Saved message 21\b/)).toHaveCount(1);
   await expect(viewport.getByText(/^Saved message 60\b/)).toHaveCount(1);
   await expect(viewport.getByText(questionText, { exact: true })).toHaveCount(0);
   await expect(anchor).toBeInViewport();
   await expect.poll(async () => Math.abs(await anchorOffset() - savedOffset)).toBeLessThan(3);
+});
+
+test("a second switch during revalidation keeps the saved bottom and discards the previous draft", async ({ page }) => {
+  await page.goto(sampleUrl);
+  const { viewport, messages, input } = chat(page);
+  await expect(messages).toHaveCount(20);
+  const last = viewport.getByText(/^Saved message 60\b/);
+  await expect(last).toBeInViewport();
+  await input.fill("Unsent sample draft");
+  await selectChat(page, "Session questions");
+  await expect(viewport.getByText(questionText, { exact: true })).toBeVisible();
+  const release = await holdBootstrap(page, route => route.abort());
+  try {
+    await Promise.all([waitForBootstrap(page), selectChat(page, "Sample history")]);
+    await expect(input).toHaveValue("");
+    await expect(last).toBeInViewport();
+    await selectChat(page, "Session questions");
+    await expect(viewport.getByText(questionText, { exact: true })).toBeVisible();
+    await expect(last).toHaveCount(0);
+    const finish = await holdBootstrap(page);
+    try {
+      await Promise.all([waitForBootstrap(page), selectChat(page, "Sample history")]);
+      await expect(messages).toHaveCount(20);
+      await expect(last).toBeInViewport();
+      await expect(viewport.getByText(questionText, { exact: true })).toHaveCount(0);
+    } finally { finish(); }
+  } finally { release(); }
 });
 
 test("access denial clears the cached transcript before the next switch", async ({ page }) => {

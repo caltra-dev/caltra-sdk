@@ -29,7 +29,7 @@ upstream text composer, connection recovery and retry. Enter sends; Shift+Enter 
 While a turn runs, the native Stop control calls `CaltraClient.cancelSession`, then reloads persisted history. A failed cancellation preserves the running state and exposes the existing error alert; Stop can be retried. HTTP cancellation also works while the event stream reconnects. Running-state presentation follows the persisted queued/running turn on current servers, including pauses between messages and tools. Older servers retain the legacy message-activity fallback.
 
 When Caltra summarizes earlier messages, CaltraChat shows a localized activity row with a dot. The same row becomes a divider above the reply, or a warning if summarization fails. The saved marker remains readable after reload. Consumers using their own assistant-ui Thread receive the notice's text by default.
-Initial loading uses the native history skeleton until history and session attachment
+On a cache miss, initial loading uses the native history skeleton until history and session attachment
 settings are ready; the composer stays hidden during initialization. If custom
 composer controls fetch their own data, pass `initializing` until that first request
 settles (including an error with a usable fallback). Load that data outside the
@@ -43,8 +43,12 @@ hierarchy, paragraph/list/blockquote spacing and the standard code-copy header. 
 SDK bundles its styling; consumers need no Markdown or Tailwind overrides.
 Use `submitMode="ctrlEnter"` or `"none"` to change keyboard submission.
 
-History is unknown until the first successful response. Only confirmed empty history displays
-the welcome. Recovery retains loaded messages; changing the client or session resets the chat.
+Reopening a recently viewed session on the same client shows the saved transcript and reading
+position immediately while the SDK reconnects and refreshes it. Sending stays disabled until the
+connection and any caller-owned controls are ready. Drafts reset on a session change.
+Only confirmed empty history displays the welcome. Keep the same client across chat switches,
+and invalidate its token and discard it at logout or a user or workspace change. See the
+[client runtime](../client/README.md#framework-neutral-session-runtime-0100) for cache lifetime and access boundaries.
 
 Transcript startup opens and begins consuming the session event stream before fetching the
 latest 20 messages and session metadata. This subscription-before-snapshot order closes the

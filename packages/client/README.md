@@ -32,7 +32,7 @@ By default the SDK requests authorization from the same-origin `/api/caltra/auth
 The server route authenticates the current user, uses `@caltra/server` to create a client
 authorization with the stable external user ID and exact browser origin, and returns only
 `authorization_code`. The SDK authenticates each code once at `/caltra/v1/auth/authenticate`,
-caches only the resulting short-lived client token in memory, and requests a new authorization at
+keeps the resulting short-lived client token in memory, and requests a new authorization at
 the server-provided refresh time. Never embed a Caltra server API key in a browser bundle.
 
 For an existing Clerk session, use `new ClerkAuthProvider({ providerId, workspace: { id },
@@ -68,6 +68,19 @@ await runtime.stop();
 ```
 
 Create one runtime per active client/session scope. Start is idempotent; multiple consumers share the same event stream. Retain the instance across renders. The owner calls stop when done; UI adapters only subscribe/unsubscribe. `refresh()` reconciles history; `reconnect()` restores transport while retaining loaded messages. A runtime's session ID is immutable. Use a new runtime when switching authenticated identities or sessions, and reset the UI's presentation state at that boundary.
+
+Reopening a session on the same client can return a transcript synchronously from `getSnapshot()`.
+The SDK retains the 20 most recently used chats in memory for up to five minutes after a successful history load.
+The cache includes confirmed messages and loaded earlier pages. It excludes drafts, optimistic messages,
+streaming text, expanded tool details, Live credentials and attachment URLs. Reloading the page clears it.
+Always call `start()` even when `restoredHistory` is true. Wait for `connection === "connected"` before sending.
+
+Use one client per signed-in user and workspace. On logout, stop the old runtime, call
+`await client.invalidateToken()` and discard the client. Authorization-code clients rely on this boundary
+because the SDK cannot observe changes to the host's login cookie. A new code exchange discards prior transcripts.
+For upstream `auth` providers, reuse requires a synchronous `getSessionKey()` that changes with the login.
+The SDK skips cache reads once the token needs refreshing. A remote revocation can briefly leave previously
+authorized messages visible until revalidation detects the denial and clears them.
 
 After connecting to the event stream, the runtime uses the advertised session bootstrap endpoint to load session metadata, the latest 20 messages, and attachment and Live settings in one request. Older servers and custom transports can still load those resources through their separate endpoints. A Live status read that is unavailable at startup can recover independently, while chat and pagination remain usable.
 
