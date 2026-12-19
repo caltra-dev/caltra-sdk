@@ -25,6 +25,9 @@ export interface CaltraTokenConfiguration {
   refreshAfter: Date;
 }
 
+/** Scope each client to one signed-in user and workspace. Invalidate the token and
+ * discard the client at sign-out, especially when using cookie-backed authorization.
+ */
 export interface CaltraClientOptions {
   auth?: CaltraAuthProvider;
   apiUrl?: string;

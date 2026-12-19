@@ -53,6 +53,12 @@ for (const native of [true, false]) test(`reports a provider disconnect once via
   page.on("request", request => { if (/\/(?:api\/live-diagnostics|live\/[^/]+\/diagnostics)$/u.test(request.url())) reports++; });
   // The stub only implements the relay. Answer the SDK's offer in this browser so
   // the actual WebRTC data channel and camera track exercise the GPT Live path.
+  await page.route("**/sessions/*/bootstrap?*", async route => {
+    const response = await route.fetch();
+    if (!response.ok()) return route.fulfill({ response });
+    const bootstrap = await response.json();
+    await route.fulfill({ json: { ...bootstrap, live: { ...settings, connection: null } } });
+  });
   await page.route("**/sessions/*/live", async route => {
     if (route.request().method() === "GET") return route.fulfill({ json: { ...settings, connection: null } });
     const { connection_id, sdp_offer } = route.request().postDataJSON();

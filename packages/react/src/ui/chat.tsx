@@ -24,6 +24,7 @@ import { italian } from "./italian-labels.js";
 import { LazyTool } from "./lazy_tool.js";
 import { CountedTools } from "./counted_tools.js";
 import { EarlierHistory } from "./earlier_history.js";
+import { useCachedViewportProps } from "./viewport_scroll.js";
 import { ToolFallback } from "./upstream/components/assistant-ui/elements/tool-fallback.aui.js";
 import { Thread, AssistantMessage, UserMessage, ThreadWelcome, ThreadHistorySkeleton, Composer, type ThreadComponents } from "./upstream/components/assistant-ui/elements/thread.aui.js";
 import { ThreadLocaleProvider, ThreadTextOverrides, type ThreadLocale, type ThreadLabel } from "./upstream/lib/thread-i18n.js";
@@ -76,7 +77,7 @@ export interface CaltraChatPresentationProps {
   photoUpload?: CaltraPhotoUploadOptions;
   /** Defaults to `auto`. Fetching is disclosure-owned; `hidden` opens no reasoning stream. */
   reasoningDisplay?: CaltraReasoningDisplay;
-  /** Load only tool counts in history and resolve summaries when a group is opened. */
+  /** Defaults to count for a chat-owned runtime. Custom Tool renderers use summary. */
   toolHistory?: "count" | "summary";
   /** Upstream assistant-ui options, applied over Caltra's presentation defaults. */
   slotProps?: { viewport?: CaltraViewportProps; composerInput?: CaltraComposerInputProps };
@@ -122,7 +123,7 @@ const emptyComponents: CaltraChatComponents = {};
 
 function ChatSession(props: CaltraChatProps) {
   const { components = emptyComponents, className, style, hidden, theme = "assistant-ui", colorMode = "system", submitMode = "enter", slotProps = {} } = props;
-  const toolHistory = props.components?.Tool ? "summary" : props.toolHistory;
+  const toolHistory = components.Tool ? "summary" : (props.toolHistory ?? "count");
   const session = useMemo(() => props.runtime ?? new CaltraSessionRuntime(props.client!, props.sessionId!, { toolHistory }),
     [props.runtime, props.client, props.sessionId, toolHistory]);
   useEffect(() => {
@@ -161,9 +162,10 @@ function ChatSession(props: CaltraChatProps) {
   const toolSettings = useMemo(() => ({ labels, session, Tool: components.Tool, Question: components.Question, locale: props.locale,
     reasoningDisplay: hidden ? "hidden" as const : (props.reasoningDisplay ?? "auto"), Reasoning: components.Reasoning }),
   [labels, session, components.Tool, components.Question, components.Reasoning, hidden, props.reasoningDisplay, props.locale]);
+  const viewportProps = useCachedViewportProps(session, slotProps.viewport);
   const thread = useMemo(() => <Thread components={nativeComponents} autoFocus={props.autoFocus} rootStyle={threadStyle}
-    viewportProps={slotProps.viewport} composerInputProps={slotProps.composerInput} submitMode={submitMode} />,
-  [nativeComponents, props.autoFocus, slotProps.viewport, slotProps.composerInput, submitMode]);
+    viewportProps={viewportProps} composerInputProps={slotProps.composerInput} submitMode={submitMode} />,
+  [nativeComponents, props.autoFocus, viewportProps, slotProps.composerInput, submitMode]);
   const Connection = components.Connection ?? CaltraConnection;
   const startWithVideo=props.live?.startWithVideo===true;
   const liveContext=useMemo(()=>({live:session.live,Controls:components.ComposerControls,startWithVideo,labels}),[session.live,components.ComposerControls,startWithVideo,labels]);

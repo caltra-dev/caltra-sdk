@@ -58,13 +58,13 @@ export function useAssistantUiRuntime(store: CaltraSessionRuntime, { getContext,
   const messageRepository = useMemo(() => projection.repository(snapshot.messages, snapshot.isRunning),
     [projection, snapshot.messages, snapshot.isRunning]);
   const runtime = useExternalStoreRuntime<ThreadMessage>({
-    // Session metadata is published only after attachment settings have resolved.
-    isLoading: !snapshot.historyLoaded || snapshot.session === null || initializing,
+    // A restored transcript can render while fresh permissions and composer controls load.
+    isLoading: !snapshot.historyLoaded || snapshot.session === null || (initializing && !store.restoredHistory),
     isRunning: snapshot.isRunning,
     hasEarlier: snapshot.hasOlderMessages,
     // Caltra owns cursors/errors; assistant-ui owns loading state and prepend anchoring.
     onLoadEarlier: () => store.loadOlder().catch(() => undefined),
-    isSendDisabled: snapshot.connection !== "connected" || uploading,
+    isSendDisabled: snapshot.connection !== "connected" || uploading || initializing,
     adapters: { attachments: snapshot.attachmentsEnabled ? attachmentAdapter : undefined },
     messageRepository,
     onNew,
