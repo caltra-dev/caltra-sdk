@@ -6,6 +6,7 @@ import {
   type CaltraSessionEvent,
   type CaltraSessionMessage,
   type CaltraSession,
+  type CaltraPage,
   type CaltraToolCall,
 } from "./types.js";
 import type { CaltraClient } from "./client.js";
@@ -37,7 +38,12 @@ export interface CaltraSessionRuntimeOptions {
 
 /** Minimal transport contract; useful for deterministic fixtures and custom transports. */
 export type CaltraSessionTransport = Pick<CaltraClient,
-  "openSessionEvents" | "listSessionMessages" | "getSessionById" | "sendMessage" | "cancelSession" | "invalidateToken"> & Partial<Pick<CaltraClient, "downloadAttachment" | "getAttachmentSettings" | "stageAttachment" | "finalizeAttachment" | "removeAttachment" | "getLiveConnection" | "startLiveConnection" | "stopLiveConnection" | "startLiveRelay" | "getLiveRelayAccess" | "reportLiveVideoUsage" | "reportLiveDisconnect" | "listSessionToolSummaries" | "getSessionToolDetails" | "getSessionReasoning" | "openSessionReasoningEvents" | "getSessionQuestionBatch" | "submitSessionQuestionBatch" | "listOpenSessionQuestions" | "submitOpenSessionQuestions">>;
+  "listSessionMessages" | "getSessionById" | "sendMessage" | "cancelSession" | "invalidateToken"> & Partial<Pick<CaltraClient, "getSessionBootstrap" | "downloadAttachment" | "getAttachmentSettings" | "stageAttachment" | "finalizeAttachment" | "removeAttachment" | "getLiveConnection" | "startLiveConnection" | "stopLiveConnection" | "startLiveRelay" | "getLiveRelayAccess" | "reportLiveVideoUsage" | "reportLiveDisconnect" | "listSessionToolSummaries" | "getSessionToolDetails" | "getSessionReasoning" | "openSessionReasoningEvents" | "getSessionQuestionBatch" | "submitSessionQuestionBatch" | "listOpenSessionQuestions" | "submitOpenSessionQuestions">> & {
+    openSessionEvents(...args: Parameters<CaltraClient["openSessionEvents"]>): Promise<{
+      readonly supportsBootstrap?: boolean;
+      close(): Promise<void>;
+    } & AsyncIterable<CaltraSessionEvent>>;
+  };
 
 /** Owns reconnectable session state while keeping React and assistant-ui as presentation layers. */
 export class CaltraSessionRuntime {
@@ -56,13 +62,14 @@ export class CaltraSessionRuntime {
   private refreshAgain = false;
   private readonly toolDetails = new Map<string, Promise<CaltraToolCall>>();
   private abortController?: AbortController;
-  private connection?: Awaited<ReturnType<CaltraClient["openSessionEvents"]>>;
+  private connection?: Awaited<ReturnType<CaltraSessionTransport["openSessionEvents"]>>;
   private readonly listeners = new Set<() => void>();
   private readyPromise?: Promise<void>;
   private rejectReady?: (reason: unknown) => void;
   private resolveReady?: () => void;
   private generation = 0;
   private metadataRequest = 0;
+  private appliedMetadataRequest = 0;
   private legacyIsRunning = false;
   private readonly pendingSends = new Set<string>();
   private readonly messageKeys = new Map<string, string>();
@@ -158,6 +165,7 @@ export class CaltraSessionRuntime {
     this.connection = undefined;
     this.readyPromise = undefined;
     this.olderPromise = undefined;
+    this.refreshPending = undefined;
     this.update({ loadingOlder: false });
     this.rejectReady?.(new Error("The Caltra session connection was stopped."));
     this.rejectReady = undefined;
@@ -168,9 +176,20 @@ export class CaltraSessionRuntime {
   async refresh(): Promise<void> {
     const generation = this.generation;
     const request = ++this.historyRequest;
-    const reasoningAtRequest = new Map(this.snapshot.messages.map(message => [message.id, message.reasoning]));
+    const reasoningAtRequest = this.captureReasoning();
     const page = await this.listHistory();
-    if (generation !== this.generation || request < this.appliedHistoryRequest) return;
+    if (generation !== this.generation) return;
+    const history = this.reconcileHistory(page, request, reasoningAtRequest);
+    if (history) this.update(history);
+  }
+
+  private captureReasoning(): Map<string, CaltraSessionMessage["reasoning"]> {
+    return new Map(this.snapshot.messages.map(message => [message.id, message.reasoning]));
+  }
+
+  private reconcileHistory(page: CaltraPage<CaltraSessionMessage>, request: number,
+    reasoningAtRequest: ReadonlyMap<string, CaltraSessionMessage["reasoning"]>): Partial<CaltraSessionSnapshot> | undefined {
+    if (request < this.appliedHistoryRequest) return;
     this.appliedHistoryRequest = request;
     const existingIds = new Set(this.snapshot.messages.map(message => message.id));
     if ((!this.hasLoadedOlder && !this.olderPromise) || !page.data.some(message => existingIds.has(message.id))) {
@@ -182,8 +201,8 @@ export class CaltraSessionRuntime {
       this.olderAnchorId = page.data[0]?.id ?? null;
     }
     const messages = this.mergeHistory(page.data, false, !page.next_cursor, null, reasoningAtRequest);
-    this.update({ historyLoaded: true, messages, hasOlderMessages: this.olderCursor !== null,
-      isRunning: messages.some(message => message.status === "streaming") });
+    return { historyLoaded: true, messages, hasOlderMessages: this.olderCursor !== null,
+      isRunning: messages.some(message => message.status === "streaming") };
   }
 
   /** Fetches exactly one older page. Concurrent callers share the same request. */
@@ -222,8 +241,12 @@ export class CaltraSessionRuntime {
     return this.client.listSessionMessages(this.sessionId, {
       limit: this.pageSize,
       ...(cursor ? { cursor } : {}),
-      ...(this.options.toolHistory === "count" && this.client.listSessionToolSummaries ? { tools: "count" as const } : {}),
+      ...(this.toolHistory === "count" ? { tools: "count" as const } : {}),
     });
+  }
+
+  private get toolHistory(): "count" | "summary" {
+    return this.options.toolHistory === "count" && this.client.listSessionToolSummaries ? "count" : "summary";
   }
 
   private mergeHistory(history: readonly CaltraSessionMessage[], older: boolean, complete = false, anchor: string | null = null,
@@ -303,7 +326,10 @@ export class CaltraSessionRuntime {
       if (error instanceof CaltraApiError && error.status === 404) return { enabled: false };
       throw error;
     }) : undefined;
-    if (generation === this.generation && request === this.metadataRequest) this.update({ session, ...(attachments ? { attachmentsEnabled: attachments.enabled } : {}) });
+    if (generation === this.generation && request === this.metadataRequest) {
+      this.appliedMetadataRequest = request;
+      this.update({ session, ...(attachments ? { attachmentsEnabled: attachments.enabled } : {}) });
+    }
   }
 
   /** Restarts transport without throwing away a transcript already loaded for this session. */
@@ -402,12 +428,40 @@ export class CaltraSessionRuntime {
   async cancel(): Promise<void> {
     try {
       await this.client.cancelSession(this.sessionId);
-      await Promise.all([this.refresh(), this.refreshMetadata(), this.live?.refresh()]);
+      await Promise.all([this.refresh(), this.refreshMetadata(), this.live?.refresh(this.abortController?.signal)]);
       this.update({ error: null });
     } catch (error) {
       this.update({ error: this.toError(error) });
       throw error;
     }
+  }
+
+  private async hydrate(supportsBootstrap: boolean | undefined, signal: AbortSignal): Promise<void> {
+    if (supportsBootstrap && this.client.getSessionBootstrap) {
+      const historyRequest = ++this.historyRequest;
+      const metadataRequest = ++this.metadataRequest;
+      const reasoningAtRequest = this.captureReasoning();
+      const pending = this.client.getSessionBootstrap(this.sessionId, this.toolHistory, signal);
+      void this.live?.hydrate(pending.then(bootstrap => bootstrap?.live), signal);
+      const bootstrap = await pending;
+      if (signal.aborted) return;
+      if (bootstrap) {
+        const history = this.reconcileHistory(bootstrap.messages, historyRequest, reasoningAtRequest);
+        if (metadataRequest === this.metadataRequest) {
+          this.appliedMetadataRequest = metadataRequest;
+          this.update({ ...history, session: bootstrap.session, attachmentsEnabled: bootstrap.attachments.enabled });
+        } else {
+          // A stream invalidation can race the bootstrap and carries no authoritative
+          // run state. Let the newer reconciliation supply metadata before sending.
+          if (history) this.update(history);
+          await this.refreshPending;
+          if (!signal.aborted && this.appliedMetadataRequest < metadataRequest) await this.refreshMetadata();
+        }
+        return;
+      }
+    }
+    void this.live?.refresh(signal);
+    await Promise.all([this.refresh(), this.refreshMetadata()]);
   }
 
   private async run(signal: AbortSignal): Promise<void> {
@@ -420,7 +474,7 @@ export class CaltraSessionRuntime {
         this.connection = connection;
         const consuming = this.consume(connection, signal);
         void consuming.catch(() => undefined);
-        await Promise.all([this.refresh(), this.refreshMetadata(), this.live?.refresh()]);
+        await this.hydrate(connection.supportsBootstrap, signal);
         if (signal.aborted) return;
         this.update({ connection: "connected", error: null });
         this.resolveReady?.();
@@ -432,6 +486,7 @@ export class CaltraSessionRuntime {
       } catch (error) {
         if (signal.aborted) return;
         await this.connection?.close().catch(() => undefined);
+        if (signal.aborted) return;
         this.connection = undefined;
         const currentError = this.toError(error);
         if (error instanceof CaltraApiError && error.status === 401) {
@@ -449,23 +504,23 @@ export class CaltraSessionRuntime {
   }
 
   private async consume(
-    connection: Awaited<ReturnType<CaltraClient["openSessionEvents"]>>,
+    connection: Awaited<ReturnType<CaltraSessionTransport["openSessionEvents"]>>,
     signal: AbortSignal,
   ): Promise<void> {
     for await (const event of connection) {
       if (signal.aborted) return;
-      await this.apply(event);
+      await this.apply(event, signal);
     }
   }
 
-  private async apply(event: CaltraSessionEvent): Promise<void> {
+  private async apply(event: CaltraSessionEvent, signal: AbortSignal): Promise<void> {
     if (event.id) {
       if (this.eventIds.has(event.id)) return;
       this.eventIds.add(event.id);
       // Bound transport deduplication independently from loaded history.
       if (this.eventIds.size > 10_000) this.eventIds.delete(this.eventIds.values().next().value!);
     }
-    if(event.event === "session.live.updated") { await this.live?.refresh(); return; }
+    if(event.event === "session.live.updated") { void this.live?.refresh(signal); return; }
     if (event.event === "reasoning.delta") return; // Text belongs exclusively to a separate resource.
     if (event.event === "reasoning.updated") {
       if (this.canonicalMessages.has(event.data.message_id)) return;
@@ -482,8 +537,8 @@ export class CaltraSessionRuntime {
     }
     // Message activity is only a hint to refresh persisted turn state. A completed
     // message may be followed by tools or another model request in the same turn.
-    if (this.snapshot.session?.is_running !== undefined
-      && (event.event === "message.started" || event.event === "message.completed")) this.scheduleRefresh();
+    if (event.event === "message.started" && (this.snapshot.session?.is_running !== undefined
+      || (this.connection?.supportsBootstrap && this.client.getSessionBootstrap))) this.scheduleRefresh();
     if (event.event === "tool.started") {
       const tool = { id: event.data.tool_call_id, name: event.data.tool_name, status: "running" as const };
       this.update({ isRunning: true, messages: this.snapshot.messages.map(message => message.id === event.data.message_id
@@ -536,12 +591,17 @@ export class CaltraSessionRuntime {
 
   /** Slow HTTP reconciliation must never prevent consumption of later events. */
   private scheduleRefresh(): void {
+    // Even when a refresh is queued behind another, responses from before this
+    // invalidation can no longer reconcile authoritative run state.
+    ++this.metadataRequest;
     if (this.refreshPending) { this.refreshAgain = true; return; }
     const generation = this.generation;
+    const signal = this.abortController?.signal;
     const pending = (async () => {
       do {
         this.refreshAgain = false;
-        try { await Promise.all([this.refresh(), this.refreshMetadata(), this.live?.refresh()]); }
+        void this.live?.refresh(signal);
+        try { await Promise.all([this.refresh(), this.refreshMetadata()]); }
         catch (error) {
           if (generation === this.generation) this.update({ error: this.toError(error) });
         }

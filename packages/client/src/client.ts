@@ -75,6 +75,15 @@ const SubmissionSchema = z.object({
   turn_id: z.string().uuid().optional(),
 }).strict();
 
+const AttachmentSettingsSchema = z.object({ enabled: z.boolean() }).strict();
+const SessionBootstrapSchema = z.object({
+  session: SessionSchema.required({ is_running: true }),
+  messages: PageSchema(MessageSchema),
+  attachments: AttachmentSettingsSchema,
+  live: LiveResponseSchema.pick({ enabled: true, transport: true, model: true, video: true, connection: true })
+    .required().strict().nullable().catch(null),
+}).strict();
+
 /** Calls the versioned Caltra Client API without coupling applications to a React runtime. */
 export class CaltraClient {
   readonly agents: CaltraAgentsClient;
@@ -254,6 +263,25 @@ export class CaltraClient {
     });
   }
 
+  /** Loads the first transcript page and session capabilities after the event stream is established. */
+  async getSessionBootstrap(sessionId: string, tools: "count" | "summary", signal?: AbortSignal) {
+    const path = `/sessions/${encodeURIComponent(sessionId)}/bootstrap?include_tools=${tools}`;
+    const response = await this.fetchImplementation(this.url(path), {
+      method: "GET", signal, headers: await this.headers({ accept: transcriptAccept, [liveTransportsHeader]: liveTransports }),
+    });
+    if (!response.ok) {
+      if (response.status === 404) {
+        // A rolling rollback can pair an advertised stream with an older HTTP server.
+        // Only Fastify's unmatched route response proves the route itself is absent.
+        const unmatched = z.object({ statusCode: z.literal(404), error: z.literal("Not Found"),
+          message: z.literal(`Route GET:/client/v1${path} not found`) }).strict();
+        if (unmatched.safeParse(await response.clone().json().catch(() => undefined)).success) return null;
+      }
+      throw await CaltraApiError.fromResponse(response);
+    }
+    return SessionBootstrapSchema.parse(await response.json());
+  }
+
   /** Cancels the session's active turn; an idle session returns a null turn_id. */
   async cancelSession(sessionId: string): Promise<{ turn_id: string | null }> {
     return await this.request(`/sessions/${encodeURIComponent(sessionId)}/cancel`,
@@ -262,8 +290,9 @@ export class CaltraClient {
       });
   }
 
-  async getLiveConnection(sessionId: string) {
-    return this.request(`/sessions/${encodeURIComponent(sessionId)}/live`,LiveResponseSchema,{signal:AbortSignal.timeout(10000),headers:{[liveTransportsHeader]:liveTransports}});
+  async getLiveConnection(sessionId: string, signal?: AbortSignal) {
+    const timeout = AbortSignal.timeout(10000);
+    return this.request(`/sessions/${encodeURIComponent(sessionId)}/live`,LiveResponseSchema,{signal:signal?AbortSignal.any([signal,timeout]):timeout,headers:{[liveTransportsHeader]:liveTransports}});
   }
   async startLiveConnection(sessionId: string, owner: CaltraLiveOwner, sdp: string, signal?: AbortSignal) {
     return this.request(`/sessions/${encodeURIComponent(sessionId)}/live`,LiveResponseSchema,{method:'POST',signal:signal?AbortSignal.any([signal,AbortSignal.timeout(25000)]):AbortSignal.timeout(25000),
@@ -371,7 +400,7 @@ export class CaltraClient {
   }
 
   async getAttachmentSettings(sessionId: string): Promise<{ enabled: boolean }> {
-    return this.request(`/sessions/${encodeURIComponent(sessionId)}/attachments`, z.object({ enabled: z.boolean() }).strict());
+    return this.request(`/sessions/${encodeURIComponent(sessionId)}/attachments`, AttachmentSettingsSchema);
   }
 
   /** Resolve a fresh, short-lived URL after checking live session and file access. */
