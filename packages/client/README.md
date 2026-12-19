@@ -93,7 +93,7 @@ await live.stop();
 
 On either provider, camera sharing requires an opt-in when starting the call or turning video on during it. Camera images are input to the Live model only.
 
-On mobile, the SDK prefers the rear camera. `snapshot.cameraZoom` exposes the current `value`, `min` and `max` when zoom is available. The SDK requests native zoom first. The device decides which lens to use. When canvas capture is supported, the SDK centers the feed on the mobile viewport and applies any remaining digital zoom up to 4× total. Both providers receive the preview framing. Switching cameras resets zoom to 1×.
+On mobile, the SDK prefers a rear camera that supports both 0.5× and 1× when the browser exposes that information. The device decides which physical lens to use. `snapshot.cameraZoom` exposes the current `value`, `min` and `max` when zoom is available. The SDK requests native zoom first. When canvas capture is supported, the SDK centers the feed on the mobile viewport and applies any remaining digital zoom up to 4× total. Digital zoom cannot widen the camera's field of view. Both providers receive the preview framing. Switching cameras resets zoom to 1×.
 
 GPT Live sends the outgoing camera track over WebRTC once the provider session starts. The SDK estimates transmission time from changes in outbound video counters and reports cumulative milliseconds about every five seconds and at the end of sharing. Caltra uses these best effort estimates for reconciliation. Wallet charges are calculated independently.
 

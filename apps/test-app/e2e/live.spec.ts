@@ -119,6 +119,50 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 768, height: 1024
 test.describe("phone camera", () => {
   test.use({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
 
+  test("prefers an ultrawide-capable rear input and pinches past 1× when the browser exposes it", async ({ page }) => {
+    test.skip(process.env.CALTRA_DEMO_MODE === "real", "Uses the local stub relay.");
+    await page.addInitScript(() => {
+      const devices = navigator.mediaDevices;
+      const original = devices.getUserMedia.bind(devices);
+      const camera = (deviceId: string, facing: string, min: number) => ({
+        kind: "videoinput", deviceId,
+        getCapabilities: () => ({ facingMode: [facing], zoom: { min, max: 4, step: 0.1 } }),
+      });
+      const inputs = [camera("front", "user", 0.5), camera("back", "environment", 1), camera("wide", "environment", 0.5)];
+      devices.enumerateDevices = async () => inputs as unknown as MediaDeviceInfo[];
+      devices.getUserMedia = async constraints => {
+        if (!constraints?.video) return original(constraints);
+        const id = typeof constraints.video === "object" ? constraints.video.deviceId : undefined;
+        const selected = typeof id === "object" && !Array.isArray(id) && id.ideal === "wide" ? inputs[2]! : inputs[1]!;
+        const stream = await original({ video: true, audio: false });
+        const track = stream.getVideoTracks()[0]!;
+        let zoom = 1;
+        track.getCapabilities = selected.getCapabilities;
+        track.getSettings = () => ({ zoom, facingMode: "environment" });
+        track.applyConstraints = async constraints => {
+          const value = (constraints?.advanced?.[0] as { zoom?: number })?.zoom;
+          if (value !== undefined && value >= selected.getCapabilities().zoom.min) zoom = value;
+        };
+        return stream;
+      };
+    });
+    await page.goto(session);
+    await page.locator(".aui-composer-root").getByRole("button", { name: "Start Live", exact: true }).tap();
+    await page.getByRole("button", { name: "Start video" }).tap();
+    const dialog = page.getByRole("dialog", { name: "Live camera" });
+    await expect(dialog).toBeVisible();
+    const cdp = await page.context().newCDPSession(page);
+    const fingers = (offset: number) => [195 - offset, 195 + offset].map((x, id) => ({ x, y: 380, id }));
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: fingers(100) });
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: fingers(50) });
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    await cdp.detach();
+    await expect(dialog.getByLabel("Camera zoom", { exact: true })).toHaveText("0.5×");
+    await dialog.getByRole("button", { name: "Reset camera zoom" }).tap();
+    await expect(dialog.getByLabel("Camera zoom", { exact: true })).toBeHidden();
+    await dialog.getByRole("button", { name: "End the call" }).tap();
+  });
+
   test("zooms the transmitted picture, preserves zoom in chat and resets on flip", async ({ page }) => {
     test.skip(process.env.CALTRA_DEMO_MODE === "real", "Uses the local stub relay.");
     // Two cameras without native zoom. The rear has a blue border over a green field.
@@ -185,8 +229,9 @@ test.describe("phone camera", () => {
     const video = page.getByRole("button", { name: "Start video" });
     await expect(video).toBeEnabled({ timeout: 15_000 });
     await video.tap();
-    await expect(zoom).toHaveText("1×");
-    await expect(button("Zoom to 0.5×")).toBeHidden();
+    await expect(dialog).toBeVisible();
+    await expect(zoom).toBeHidden();
+    await expect(dialog.getByRole("button", { name: /Zoom to/ })).toHaveCount(0);
     const controls = ["Turn the microphone off", "Switch camera", "Stop video", "End the call"];
     for (const name of controls) {
       const control = button(name);
@@ -199,22 +244,34 @@ test.describe("phone camera", () => {
     await button("Turn the microphone off").tap();
     const cdp = await page.context().newCDPSession(page);
     const fingers = (offset: number) => [195 - offset, 195 + offset].map((x, id) => ({ x, y: 380, id }));
-    await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: fingers(50) });
-    await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: fingers(75) });
-    await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
-    await cdp.detach();
+    const pinch = async (from: number, to: number) => {
+      await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: fingers(from) });
+      await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: fingers(to) });
+      await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    };
+    await pinch(50, 75);
     await expect(zoom).toHaveText("1.5×");
     expect(await page.evaluate(() => visualViewport?.scale)).toBe(1);
-    await button("Zoom to 2×").tap();
-    await expect(zoom).toHaveText("2×");
+    await pinch(50, 150);
+    await expect(zoom).toHaveText("4×");
     await expectFraming("green");
     await shot(page, "mobile-zoom");
     await button("Minimize video").tap();
     await expect(dialog).toBeHidden();
     await page.getByRole("button", { name: "Expand video" }).tap();
+    await expect(zoom).toHaveText("4×");
+    await pinch(100, 25);
+    await expect(zoom).toBeHidden();
+    await expectFraming("blue");
+    await pinch(50, 100);
     await expect(zoom).toHaveText("2×");
+    await button("Reset camera zoom").tap();
+    await expect(zoom).toBeHidden();
+    await pinch(50, 100);
+    await expect(zoom).toHaveText("2×");
+    await cdp.detach();
     await button("Switch camera").tap();
-    await expect(zoom).toHaveText("1×");
+    await expect(zoom).toBeHidden();
     await expectFraming("red");
     await button("Stop video").tap();
     await expect(dialog).toBeHidden();

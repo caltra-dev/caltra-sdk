@@ -568,11 +568,11 @@ describe('Live mobile camera', () => {
     render(<CaltraLiveContext.Provider value={{ live: fake.live as unknown as CaltraLive }}><CaltraCallPanel/></CaltraLiveContext.Provider>);
     return fake;
   };
-  it('uses the initial two-finger span, clamps zoom, and discards a gesture on cancellation or camera switch', () => {
+  const touches = (span: number) => ({ targetTouches: [{ clientX: 0, clientY: 0 }, { clientX: 0, clientY: span }] });
+  it('reverses immediately after overshooting either limit and can pinch through 1× to 0.5×', () => {
     const { live, update } = camera();
     const view = within(screen.getByRole('dialog'));
     const feed = view.getByLabelText('Your camera');
-    const touches = (span: number) => ({ targetTouches: [{ clientX: 0, clientY: 0 }, { clientX: 0, clientY: span }] });
     fireEvent.touchStart(feed, touches(100));
     fireEvent.touchMove(feed, touches(150));
     expect(live.setCameraZoom).toHaveBeenLastCalledWith(2.25);
@@ -581,18 +581,56 @@ describe('Live mobile camera', () => {
     expect(live.setCameraZoom).toHaveBeenLastCalledWith(3);
     fireEvent.touchMove(feed, touches(500));
     expect(live.setCameraZoom).toHaveBeenLastCalledWith(4);
+    fireEvent.touchMove(feed, touches(475));
+    expect(live.setCameraZoom).toHaveBeenLastCalledWith(3.8);
+    fireEvent.touchMove(feed, touches(126));
+    expect(live.setCameraZoom).toHaveBeenLastCalledWith(1);
+    fireEvent.touchMove(feed, touches(50));
+    expect(live.setCameraZoom).toHaveBeenLastCalledWith(0.5);
+    fireEvent.touchMove(feed, touches(75));
+    expect(live.setCameraZoom).toHaveBeenLastCalledWith(0.75);
+  });
+  it('lets a short pinch return from 4× and hides the readout when resting at 1×', () => {
+    const { live, update } = camera();
+    const view = within(screen.getByRole('dialog'));
+    const feed = view.getByLabelText('Your camera');
+    const setValue = (value: number) => update({ cameraZoom: { min: 1, max: 4, value } });
+    setValue(4);
+    fireEvent.touchStart(feed, touches(120));
+    fireEvent.touchMove(feed, touches(40));
+    expect(live.setCameraZoom).toHaveBeenLastCalledWith(1);
+    setValue(1);
+    expect(view.getByLabelText('Camera zoom').textContent).toBe('1×');
+    fireEvent.touchEnd(feed);
+    expect(view.queryByLabelText('Camera zoom')).toBeNull();
+    expect(view.getAllByRole('button')).toHaveLength(5);
+    fireEvent.touchStart(feed, touches(100));
+    expect(view.getByLabelText('Camera zoom').textContent).toBe('1×');
+    fireEvent.touchMove(feed, touches(200));
+    expect(live.setCameraZoom).toHaveBeenLastCalledWith(2);
+    setValue(2);
+    fireEvent.touchEnd(feed);
+    expect(view.getByLabelText('Camera zoom').textContent).toBe('2×');
+    fireEvent.click(view.getByRole('button', { name: 'Reset camera zoom' }));
+    expect(live.setCameraZoom).toHaveBeenLastCalledWith(1);
+    setValue(1);
+    expect(view.queryByLabelText('Camera zoom')).toBeNull();
+  });
+  it('discards the gesture on cancellation or camera switch', () => {
+    const { live, update } = camera();
+    const view = within(screen.getByRole('dialog'));
+    const feed = view.getByLabelText('Your camera');
+    fireEvent.touchStart(feed, touches(100));
     fireEvent.touchCancel(feed);
     fireEvent.touchMove(feed, touches(250));
-    expect(live.setCameraZoom).toHaveBeenCalledTimes(3);
-    fireEvent.click(view.getByRole('button', { name: 'Zoom to 0.5×' }));
-    expect(live.setCameraZoom).toHaveBeenLastCalledWith(0.5);
+    expect(live.setCameraZoom).not.toHaveBeenCalled();
     fireEvent.touchStart(feed, touches(100));
     update({ videoStream: {} as MediaStream, cameraZoom: { min: 1, max: 2, value: 1 } });
     fireEvent.touchMove(feed, touches(200));
-    expect(live.setCameraZoom).toHaveBeenCalledTimes(4);
-    expect(view.queryByRole('button', { name: 'Zoom to 0.5×' })).toBeNull();
+    expect(live.setCameraZoom).not.toHaveBeenCalled();
+    expect(view.queryByLabelText('Camera zoom')).toBeNull();
     update({ cameraZoom: undefined, canSwitchCamera: false });
-    expect(view.queryByRole('group', { name: 'Zoom presets' })).toBeNull();
+    expect(view.queryByLabelText('Camera zoom')).toBeNull();
     expect(view.queryByRole('button', { name: 'Switch camera' })).toBeNull();
   });
   it('keeps the stream and zoom through minimize and restore, and uses the inline preview on desktop', () => {

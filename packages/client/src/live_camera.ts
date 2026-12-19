@@ -29,6 +29,7 @@ export class CaltraLiveCamera {
   private mobile = false;
   private facing: 'user' | 'environment' = 'user';
   private cameras = 0;
+  private rearDevice?: string;
   private switching?: MediaStream;
 
   constructor(private readonly handlers: CaltraLiveCameraHandlers) {}
@@ -41,6 +42,11 @@ export class CaltraLiveCamera {
     const generation = ++this.generation;
     this.mobile = typeof window !== 'undefined' && !!window.matchMedia?.(CaltraLiveCamera.mobileQuery).matches;
     this.facing = this.mobile ? 'environment' : 'user';
+    if (this.mobile) {
+      const rear = await CaltraLiveCamera.wideRearCamera();
+      if (generation !== this.generation) return false;
+      this.rearDevice = rear;
+    }
     const stream = await this.open(this.facing);
     if (generation !== this.generation) { CaltraLiveCamera.release(stream); return false; }
     this.attach(stream, encodeFrames);
@@ -97,8 +103,10 @@ export class CaltraLiveCamera {
   private open(facingMode: ConstrainDOMString): Promise<MediaStream> {
     // Request camera zoom access only for mobile. An ideal facing direction still
     // permits single-camera devices to join with whichever camera they have.
+    const rear = facingMode === 'environment' || (typeof facingMode === 'object' && !Array.isArray(facingMode) && facingMode.exact === 'environment');
+    const preference = rear && this.rearDevice ? { deviceId: { ideal: this.rearDevice } } : {};
     const video = this.mobile
-      ? { facingMode, width: { ideal: 1280 }, height: { ideal: 1280 }, zoom: true }
+      ? { facingMode, ...preference, width: { ideal: 1280 }, height: { ideal: 1280 }, zoom: true }
       : { facingMode, width: { ideal: 640 }, height: { ideal: 640 } };
     return navigator.mediaDevices.getUserMedia({ audio: false, video });
   }
@@ -157,6 +165,23 @@ export class CaltraLiveCamera {
       const jpeg = new Uint8Array(await blob.arrayBuffer());
       if (stream === this.stream) this.handlers.frame(jpeg);
     } finally { this.encoding = false; }
+  }
+
+  /** Prefer a rear input covering both normal and ultrawide framing when the
+   * browser already exposes device capabilities. Never infer a lens from its name or order. */
+  private static async wideRearCamera(): Promise<string | undefined> {
+    try {
+      const devices = await navigator.mediaDevices.enumerateDevices();
+      for (const device of devices) {
+        if (device.kind !== 'videoinput' || !device.deviceId || !('getCapabilities' in device)) continue;
+        const capabilities = (device as InputDeviceInfo).getCapabilities() as MediaTrackCapabilities & { zoom?: { min: number; max: number } };
+        const range = capabilities.zoom;
+        if (capabilities.facingMode?.includes('environment') && range && range.min > 0 && range.min <= 0.5 && range.max >= 1) {
+          return device.deviceId;
+        }
+      }
+    } catch { /* Device metadata is often unavailable until permission is granted. */ }
+    return undefined;
   }
 
   private static async countCameras(): Promise<number> {
