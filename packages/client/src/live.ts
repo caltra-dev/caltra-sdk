@@ -17,6 +17,8 @@ export const LiveResponseSchema=z.object({enabled:z.boolean().optional(),sdp_ans
   // Only a successful start can authorize reporting. Invalid or missing hints never block calls.
   diagnostics:z.object({enhanced_until:z.iso.datetime({offset:true}).nullable(),grant_id:z.uuidv4().nullish().catch(undefined),
     startup:z.boolean().optional().catch(undefined),webrtc_startup:z.boolean().optional().catch(undefined)}).optional().catch(undefined),
+  // Only the supported stream ID opts a browser into out-of-band channel negotiation.
+  webrtc_data_channel_id:z.literal(4).optional().catch(undefined),
   // Optional so responses from servers that predate relay calls still parse.
   transport:z.enum(['webrtc','relay']).nullable().optional(),video:z.boolean().optional(),model:z.string().nullable().optional(),relay_path:z.string().optional()});
 export type CaltraLiveResponse=z.infer<typeof LiveResponseSchema>;
@@ -68,6 +70,7 @@ export class CaltraLive {
   private diagnostics?:CaltraLiveDiagnostics;
   private startup?:CaltraLiveStartup;
   private webRtcMicrophoneEnabled=false;
+  private negotiatedEvents=false;
   private reporting=false;
   private startedAt=0;
   private peer?:RTCPeerConnection;private stream?:MediaStream;private audio?:HTMLAudioElement;private channel?:RTCDataChannel;
@@ -98,8 +101,9 @@ export class CaltraLive {
   private async refreshConnection(finishing=false):Promise<boolean> {
     const generation=this.generation;
     try {
-      const { connection, enabled, transport = null, video, model = null } = await this.client.getLiveConnection(this.sessionId);
+      const { connection, enabled, transport = null, video, model = null, webrtc_data_channel_id } = await this.client.getLiveConnection(this.sessionId);
       if(generation!==this.generation)return false;
+      this.negotiatedEvents=enabled===true&&transport==='webrtc'&&model==='gpt-live-1.2'&&webrtc_data_channel_id===4;
       const open = connection && ['starting','active','ending'].includes(connection.status);
       const relay=Boolean(this.client.startLiveRelay&&this.client.getLiveRelayAccess);
       const available=video===true&&(transport==='webrtc'||(transport==='relay'&&relay));
@@ -125,7 +129,10 @@ export class CaltraLive {
         this.update({status:'idle',transport,model});
       }
       return expectedClose;
-    } catch {/* Older APIs have no Live surface; ordinary chat stays usable. */}
+    } catch {
+      // Older APIs have no Live surface. Never reuse an unconfirmed channel hint.
+      if(generation===this.generation)this.negotiatedEvents=false;
+    }
     return false;
   }
   start(options:CaltraLiveStartOptions={}):Promise<void> {
@@ -140,23 +147,26 @@ export class CaltraLive {
     const pending=operation.finally(()=>{if(this.pending===pending)this.pending=undefined;});this.pending=pending;return pending;
   }
   private async connect(video:boolean,startup:CaltraLiveStartup):Promise<void> {
+    // A concurrent status refresh must not change this attempt's channel or submitted offer.
+    const negotiatedEvents=this.negotiatedEvents;
     const generation=++this.generation;const abort=new AbortController();this.abort=abort;
     this.setVideoError(null);this.update({status:'connecting',error:null,transcript:[],muted:false,transport:'webrtc'});
     let reserved=false;
     try {
       const microphone=this.acquireWebRtcMicrophone(generation,startup);
       const [stream,prepared]=await Promise.all([
-        microphone,this.prepareWebRtc(generation,abort.signal,startup,microphone),
+        microphone,this.prepareWebRtc(generation,abort.signal,startup,microphone,negotiatedEvents),
       ]);
       if(generation!==this.generation||!stream||!prepared)return;
-      const { peer, audioSender, videoTransceiver }=prepared;
+      const { peer, audioSender, videoTransceiver, negotiated }=prepared;
       if(audioSender)await audioSender.replaceTrack(stream.getAudioTracks()[0]!);
       if(generation!==this.generation)return;
+      const sdpOffer=this.webRtcOffer(peer.localDescription!.sdp,negotiated);
       const owner={connectionId:crypto.randomUUID(),controlToken:Array.from(crypto.getRandomValues(new Uint8Array(32)),n=>n.toString(16).padStart(2,'0')).join('')};
       this.owner=owner;
       reserved=true;
       startup.record('requestMs');
-      const result=await this.client.startLiveConnection(this.sessionId,owner,peer.localDescription!.sdp,abort.signal,()=>startup.record('fetchMs'));
+      const result=await this.client.startLiveConnection(this.sessionId,owner,sdpOffer,abort.signal,()=>startup.record('fetchMs'));
       if(generation!==this.generation)return;
       this.authorizeStartup(startup,result,owner);
       this.ownerChanged();
@@ -206,8 +216,8 @@ export class CaltraLive {
     if(!stream.getAudioTracks().length)throw new Error('No microphone track was returned.');
     return stream;
   }
-  private async prepareWebRtc(generation:number,signal:AbortSignal,startup:CaltraLiveStartup,microphone:Promise<MediaStream|undefined>):
-    Promise<{peer:RTCPeerConnection;audioSender?:RTCRtpSender;videoTransceiver?:RTCRtpTransceiver}|undefined> {
+  private async prepareWebRtc(generation:number,signal:AbortSignal,startup:CaltraLiveStartup,microphone:Promise<MediaStream|undefined>,negotiatedEvents:boolean):
+    Promise<{peer:RTCPeerConnection;audioSender?:RTCRtpSender;videoTransceiver?:RTCRtpTransceiver;negotiated:boolean}|undefined> {
     const peer=new RTCPeerConnection();this.peer=peer;
     this.audio=new Audio();this.audio.autoplay=true;
     peer.ontrack=event=>{if(generation!==this.generation)return;const playback = new MediaStream([event.track]);
@@ -237,7 +247,7 @@ export class CaltraLive {
       }
       catch { this.videoAvailable=false;this.resetVideo(); }
     }
-    const channel=peer.createDataChannel('oai-events');this.channel=channel;
+    const {channel,negotiated}=this.createWebRtcChannel(peer,negotiatedEvents);this.channel=channel;
     startup.observeWebRtc(peer,channel);
     channel.onclose=()=>void this.lost(generation,'channel-closed');
     channel.onerror=()=>void this.lost(generation,'channel-error');
@@ -249,7 +259,32 @@ export class CaltraLive {
     startup.record('offerMs');
     await this.gather(peer,signal);
     startup.record('iceMs');
-    return {peer,audioSender,videoTransceiver};
+    return {peer,audioSender,videoTransceiver,negotiated};
+  }
+  /** Older implementations may reject the options or silently ignore them. Fall back before creating the offer. */
+  private createWebRtcChannel(peer:RTCPeerConnection,negotiate:boolean) {
+    if(negotiate){
+      let candidate:RTCDataChannel|undefined;
+      try { candidate=peer.createDataChannel('oai-events',{negotiated:true,id:4}); }
+      catch { /* The ordinary channel below uses in-band negotiation. */ }
+      if(candidate?.negotiated===true&&candidate.id===4)return {channel:candidate,negotiated:true};
+      // Some browsers ignore the options entirely and have already created the ordinary channel.
+      if(candidate&&!candidate.negotiated&&candidate.id==null)return {channel:candidate,negotiated:false};
+      candidate?.close();
+    }
+    return {channel:peer.createDataChannel('oai-events'),negotiated:false};
+  }
+  /** Map the prearranged stream only in the submitted offer. Leave the browser's local description intact. */
+  private webRtcOffer(sdp:string,negotiated:boolean):string {
+    const mapping='a=dcmap:4 label="oai-events"\r\n';
+    const application=sdp.lastIndexOf('\r\nm=');
+    // A second mapping, an ambiguous media section or a truncated offer could strand a paid call.
+    if(/^a=dcmap:/imu.test(sdp)||negotiated&&(
+      sdp.length+mapping.length>65536||!sdp.endsWith('\r\n')||/\r(?!\n)|(^|[^\r])\n/u.test(sdp)||
+      application<0||sdp.indexOf('\r\nm=application ')!==application||
+      !/^m=application [1-9]\d{0,4} (?:(?:UDP|TCP)\/DTLS\/SCTP webrtc-datachannel|DTLS\/SCTP \d+)\r\n/u.test(sdp.slice(application+2))
+    ))throw new Error('The browser returned an incompatible WebRTC offer.');
+    return negotiated?sdp+mapping:sdp;
   }
   private reserveWebRtcAudio(peer:RTCPeerConnection):RTCRtpSender|undefined {
     if(typeof peer.addTransceiver!=='function'||typeof globalThis.RTCRtpSender?.prototype.replaceTrack!=='function')return;

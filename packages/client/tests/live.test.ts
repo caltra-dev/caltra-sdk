@@ -1,5 +1,5 @@
 import {afterEach,beforeEach,expect,it,vi} from 'vitest';
-import {CaltraLive,type CaltraLiveOwner,type CaltraLiveResponse} from '../src/live.js';
+import {CaltraLive,LiveResponseSchema,type CaltraLiveOwner,type CaltraLiveResponse} from '../src/live.js';
 import {CaltraClient} from '../src/client.js';
 import {CaltraLiveDisconnectSchema} from '../src/live_disconnect.js';
 import {LiveDiagnosticReportSchema} from '../src/live_diagnostics.js';
@@ -10,6 +10,8 @@ class Sender {
  getStats=vi.fn(async()=>new Map<string,unknown>());
 }
 class Channel extends EventTarget {
+ negotiated=false;
+ id:number|null=null;
  onmessage?: (event:{data:string})=>void;
  onclose?: ()=>void;
  onerror?: ()=>void;
@@ -31,7 +33,12 @@ class Peer extends EventTarget {
  channel=new Channel();
  sctp?:Sctp;
  ontrack?:unknown;onconnectionstatechange?:()=>void;
- createDataChannel(){return this.channel;}addTrack=vi.fn();createOffer=async()=>({type:'offer',sdp:'offer'});
+ createDataChannel=vi.fn((_label:string,options?:RTCDataChannelInit)=>{
+   this.channel.negotiated=options?.negotiated??false;
+   this.channel.id=options?.id??null;
+   return this.channel;
+ });
+ addTrack=vi.fn();createOffer=async()=>({type:'offer',sdp:'offer'});
  audioSender=new Sender();
  sender=new Sender();
  addTransceiver=vi.fn((kind:string,_options:RTCRtpTransceiverInit)=>kind==='audio'
@@ -54,6 +61,106 @@ beforeEach(()=>{
  track.enabled=true;track.stop.mockClear();
 });
 afterEach(()=>{vi.unstubAllGlobals();vi.useRealTimers();});
+const webRtcSettings={enabled:true,model:'gpt-live-1.2',transport:'webrtc',webrtc_data_channel_id:4,connection:null} as const;
+const applicationOffer='v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\na=sctp-port:5000\r\n';
+const channelMapping='a=dcmap:4 label="oai-events"\r\n';
+
+it('pins the advertised channel through a status refresh and only annotates the submitted SDP',async()=>{
+  const client=transport(),live=new CaltraLive(client,sessionId,()=>{});
+  client.getLiveConnection.mockResolvedValueOnce(LiveResponseSchema.parse(webRtcSettings));
+  await live.refresh();
+  const start=live.start();
+  const peer=Peer.current;
+  peer.localDescription.sdp=applicationOffer;
+  await live.refresh();
+  await start;
+  expect(peer.createDataChannel).toHaveBeenCalledExactlyOnceWith('oai-events',{negotiated:true,id:4});
+  expect(peer.localDescription.sdp).toBe(applicationOffer);
+  expect(client.startLiveConnection).toHaveBeenCalledOnce();
+  expect(client.startLiveConnection.mock.calls[0]![2]).toBe(applicationOffer+channelMapping);
+  expect(live.getSnapshot().status).toBe('connecting');
+  peer.event('session.started');
+  expect(live.getSnapshot().status).toBe('active');
+  await live.stop();
+  expect(peer.channel.close).toHaveBeenCalledOnce();
+  await live.start();
+  expect(Peer.current.createDataChannel).toHaveBeenCalledExactlyOnceWith('oai-events');
+  expect(client.startLiveConnection.mock.calls[1]![2]).toBe('offer');
+  await live.stop();
+});
+
+it.each([
+  {enabled:false},{model:'gpt-live-1.1'},{transport:null},{webrtc_data_channel_id:undefined},
+  {webrtc_data_channel_id:3},{webrtc_data_channel_id:'4'},
+])('keeps in-band negotiation when a required capability is missing or incompatible %j',async override=>{
+  const client=transport(),live=new CaltraLive(client,sessionId,()=>{});
+  client.getLiveConnection.mockResolvedValueOnce(LiveResponseSchema.parse({...webRtcSettings,...override}));
+  await live.refresh();await live.start();
+  expect(Peer.current.createDataChannel).toHaveBeenCalledExactlyOnceWith('oai-events');
+  expect(client.startLiveConnection.mock.calls[0]![2]).toBe('offer');
+  await live.stop();
+});
+
+it.each(['rejects','ignores'])('falls back before making a single offer when the browser %s negotiation options',async behavior=>{
+  vi.stubGlobal('RTCPeerConnection',class extends Peer {
+    constructor(){
+      super();
+      this.createDataChannel.mockImplementationOnce(()=>{
+        if(behavior==='rejects')throw new Error('Unsupported channel options');
+        return this.channel;
+      });
+    }
+  });
+  const client=transport(),live=new CaltraLive(client,sessionId,()=>{});
+  client.getLiveConnection.mockResolvedValueOnce(webRtcSettings);
+  await live.refresh();await live.start();
+  const peer=Peer.current;
+  expect(peer.createDataChannel).toHaveBeenCalledTimes(behavior==='rejects'?2:1);
+  expect(peer.channel.close).not.toHaveBeenCalled();
+  expect(peer.setLocalDescription).toHaveBeenCalledOnce();
+  expect(client.startLiveConnection).toHaveBeenCalledOnce();
+  expect(client.startLiveConnection.mock.calls[0]![2]).toBe('offer');
+  peer.event('session.started');
+  expect(live.getSnapshot().status).toBe('active');
+  await live.stop();
+});
+
+it.each([
+  ['missing application section','v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n'],
+  ['rejected application section',applicationOffer.replace('application 9','application 0')],
+  ['trailing video section',applicationOffer+'m=video 9 UDP/TLS/RTP/SAVPF 96\r\n'],
+  ['existing mapping',applicationOffer+channelMapping],
+  ['unterminated SDP',applicationOffer.slice(0,-2)],
+  ['mixed line endings',applicationOffer.replace('\r\n','\n')],
+  ['oversized submission',applicationOffer+'a='+'x'.repeat(65536-applicationOffer.length-channelMapping.length-3)+'\r\n'],
+])('aborts negotiated startup before reserving a paid connection for %s',async(_name,sdp)=>{
+  const client=transport(),live=new CaltraLive(client,sessionId,()=>{});
+  client.getLiveConnection.mockResolvedValueOnce(webRtcSettings);
+  await live.refresh();
+  const start=live.start();
+  Peer.current.localDescription.sdp=sdp;
+  await start;
+  expect(client.startLiveConnection).not.toHaveBeenCalled();
+  expect(client.stopLiveConnection).not.toHaveBeenCalled();
+  expect(live.owner).toBeUndefined();
+  expect(Peer.current.close).toHaveBeenCalledOnce();
+  expect(track.stop).toHaveBeenCalledOnce();
+  expect(live.getSnapshot()).toMatchObject({status:'idle',error:expect.any(String)});
+});
+
+it('never retries a negotiated start after submitting the offer',async()=>{
+  const client=transport(),live=new CaltraLive(client,sessionId,()=>{});
+  client.getLiveConnection.mockResolvedValueOnce(webRtcSettings);
+  client.startLiveConnection.mockRejectedValueOnce(new Error('Lost start response'));
+  await live.refresh();
+  const start=live.start();
+  Peer.current.localDescription.sdp=applicationOffer;
+  await start;
+  expect(client.startLiveConnection).toHaveBeenCalledOnce();
+  expect(client.stopLiveConnection).toHaveBeenCalledExactlyOnceWith(sessionId,client.startLiveConnection.mock.calls[0]![1]);
+  expect(live.getSnapshot().status).toBe('idle');
+});
+
 it('creates one owner, waits for provider readiness, mutes, and releases every media resource',async()=>{
  const client=transport(),changed=vi.fn(),live=new CaltraLive(client,sessionId,changed);
  const first=live.start();expect(live.start()).toBe(first);await first;

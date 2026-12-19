@@ -97,6 +97,8 @@ For startup debugging, filter the browser's User Timing measures by `caltra.live
 
 On WebRTC, compare `remoteDescriptionMs`, ICE connectivity, DTLS, peer and SCTP connection times, `dataChannelOpenMs` and `firstMessageMs` with `readyMs` (the provider's `session.started`). These are browser observations and may overlap or be absent. Sending the additional transport and message offsets also requires `diagnostics.webrtc_startup: true`.
 
+The client uses a prearranged WebRTC channel when the Live API advertises `webrtc_data_channel_id: 4` for GPT Live. Servers without that capability keep the standard data channel. The microphone can send audio once the authorized media path connects. The provider's `session.started` event still controls readiness.
+
 On browsers with transceiver support, microphone permission and WebRTC offer preparation overlap. Either `iceMs` or `microphoneMs` can occur first. The SDK waits for both and attaches the disabled microphone track before calling the API. Browsers without track replacement prepare the offer after microphone access.
 
 An API that returns `diagnostics.startup: true` with a current enhanced grant can receive one authenticated timing report per connection. The SDK observes the first outgoing relay audio frame or, during a granted WebRTC session, samples outgoing audio packet counts every 150 ms after readiness. Observation ends after 1.5 seconds of readiness at the latest under normal scheduling. Earlier failures without a grant stay local. Reports contain only bounded timings, outcome, transport and the connection and grant identifiers. No audio, transcripts, packet contents or raw statistics are sent.

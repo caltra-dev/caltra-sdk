@@ -71,9 +71,13 @@ for (const native of [true, false]) test(`reports a provider disconnect once via
   // The stub only implements the relay. Answer the SDK's offer in this browser so
   // the actual WebRTC data channel and camera track exercise the GPT Live path.
   await page.route("**/sessions/*/live", async route => {
-    if (route.request().method() === "GET") return route.fulfill({ json: { ...settings, connection: null } });
+    if (route.request().method() === "GET") return route.fulfill({ json: { ...settings, connection: null,
+      ...(native ? { webrtc_data_channel_id: 4 } : {}) } });
     const { connection_id, sdp_offer } = route.request().postDataJSON();
     connectionId = connection_id;
+    // The provider receives dcid independently from the browser's original SDP.
+    const mapping = 'a=dcmap:4 label="oai-events"\r\n';
+    expect(sdp_offer.endsWith(mapping)).toBe(native);
     const answer = await peer.evaluate(async (remote, sdp: string) => {
       await remote.pc.setRemoteDescription({ type: "offer", sdp });
       await remote.pc.setLocalDescription(await remote.pc.createAnswer());
@@ -81,7 +85,7 @@ for (const native of [true, false]) test(`reports a provider disconnect once via
         remote.pc.onicegatheringstatechange = () => { if (remote.pc.iceGatheringState === "complete") resolve(); };
       });
       return remote.pc.localDescription!.sdp;
-    }, sdp_offer);
+    }, native ? sdp_offer.slice(0, -mapping.length) : sdp_offer);
     const diagnostics = native ? { enhanced_until: new Date(Date.now() + 60_000).toISOString(), grant_id: grantId, startup: true, webrtc_startup: true } : undefined;
     await route.fulfill({ json: { ...settings, diagnostics, sdp_answer: answer, connection: {
       id: connectionId, session_id: session.split("=")[1], status: "active", state_revision: 1,
@@ -93,7 +97,7 @@ for (const native of [true, false]) test(`reports a provider disconnect once via
   await page.route("**/live/*/video-usage", route => route.fulfill({ status: 204 }));
   await page.goto(session);
   const providerDelayMs = native ? 500 : 0;
-  const peer = await page.evaluateHandle((delayMs) => {
+  const peer = await page.evaluateHandle(({delayMs, negotiated}) => {
     const remote = { pc: new RTCPeerConnection(), channel: null as RTCDataChannel | null, audio: new Audio() };
     // Chromium only decodes the received samples when a sink consumes the stream.
     remote.pc.ontrack = ({ track }) => {
@@ -101,13 +105,17 @@ for (const native of [true, false]) test(`reports a provider disconnect once via
       remote.audio.srcObject = new MediaStream([track]);
       void remote.audio.play();
     };
-    remote.pc.ondatachannel = ({ channel }) => {
+    const ready = (channel: RTCDataChannel) => {
       remote.channel = channel;
       // Separate a known provider wait from the actual loopback transport handshake.
       window.setTimeout(() => channel.send(JSON.stringify({ type: "session.started" })), delayMs);
     };
+    if (negotiated) {
+      const channel = remote.pc.createDataChannel("oai-events", { negotiated: true, id: 4 });
+      channel.onopen = () => ready(channel);
+    } else remote.pc.ondatachannel = ({ channel }) => ready(channel);
     return remote;
-  }, providerDelayMs);
+  }, {delayMs: providerDelayMs, negotiated: native});
   const start = page.locator(".aui-composer-root").getByRole("button", { name: "Start Live", exact: true });
   const startup = native ? page.waitForRequest("**/live/*/diagnostics") : undefined;
   await start.click();
