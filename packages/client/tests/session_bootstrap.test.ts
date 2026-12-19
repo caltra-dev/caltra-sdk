@@ -160,6 +160,31 @@ describe("session bootstrap", () => {
     } finally { await runtime.stop(); }
   });
 
+  it("becomes ready after the first fresh metadata even while more updates are queued", async () => {
+    const fixture = new SessionFixture();
+    const bootstrap = Promise.withResolvers<Response>();
+    const first = Promise.withResolvers<Response>();
+    const next = Promise.withResolvers<Response>();
+    fixture.bootstrap.mockReturnValue(bootstrap.promise);
+    fixture.metadata.mockReturnValueOnce(first.promise).mockReturnValue(next.promise);
+    const runtime = fixture.runtime();
+    try {
+      const ready = runtime.start();
+      await vi.waitFor(() => expect(fixture.bootstrap).toHaveBeenCalledOnce());
+      fixture.push({ event: "session.updated", id: "one", data: { session_id: sessionId } });
+      await vi.waitFor(() => expect(fixture.metadata).toHaveBeenCalledOnce());
+      fixture.push({ event: "session.updated", id: "two", data: { session_id: sessionId } });
+      bootstrap.resolve(Response.json(snapshot));
+      await vi.waitFor(() => expect(runtime.getSnapshot().historyLoaded).toBe(true));
+      first.resolve(Response.json({ ...session, is_running: true }));
+      await vi.waitFor(() => expect(fixture.metadata).toHaveBeenCalledTimes(2));
+      await vi.waitFor(() => expect(runtime.getSnapshot()).toMatchObject({ connection: "connected", isRunning: true }));
+      await ready;
+      next.resolve(Response.json(session));
+      await vi.waitFor(() => expect(runtime.getSnapshot().isRunning).toBe(false));
+    } finally { await runtime.stop(); }
+  });
+
   it("uses newer Live reads over both delayed bootstrap state and older Live reads", async () => {
     const fixture = new SessionFixture();
     const bootstrap = Promise.withResolvers<Response>();

@@ -59,6 +59,7 @@ export class CaltraSessionRuntime {
   private readonly eventIds = new Set<string>();
   private readonly canonicalMessages = new Set<string>();
   private refreshPending?: Promise<void>;
+  private metadataPending?: Promise<void>;
   private refreshAgain = false;
   private readonly toolDetails = new Map<string, Promise<CaltraToolCall>>();
   private abortController?: AbortController;
@@ -166,6 +167,7 @@ export class CaltraSessionRuntime {
     this.readyPromise = undefined;
     this.olderPromise = undefined;
     this.refreshPending = undefined;
+    this.metadataPending = undefined;
     this.update({ loadingOlder: false });
     this.rejectReady?.(new Error("The Caltra session connection was stopped."));
     this.rejectReady = undefined;
@@ -456,7 +458,8 @@ export class CaltraSessionRuntime {
           // A stream invalidation can race the bootstrap and carries no authoritative
           // run state. Let the newer reconciliation supply metadata before sending.
           if (history) this.update(history);
-          await this.refreshPending;
+          // Wait for one metadata read, never the entire refresh loop of an active turn.
+          if (this.appliedMetadataRequest < metadataRequest) await this.metadataPending;
           if (!signal.aborted && this.appliedMetadataRequest < metadataRequest) await this.refreshMetadata();
         }
         return;
@@ -593,9 +596,6 @@ export class CaltraSessionRuntime {
 
   /** Slow HTTP reconciliation must never prevent consumption of later events. */
   private scheduleRefresh(): void {
-    // Even when a refresh is queued behind another, responses from before this
-    // invalidation can no longer reconcile authoritative run state.
-    ++this.metadataRequest;
     if (this.refreshPending) { this.refreshAgain = true; return; }
     const generation = this.generation;
     const signal = this.abortController?.signal;
@@ -603,9 +603,13 @@ export class CaltraSessionRuntime {
       do {
         this.refreshAgain = false;
         void this.live?.refresh(signal);
-        try { await Promise.all([this.refresh(), this.refreshMetadata()]); }
+        const metadata = this.refreshMetadata();
+        this.metadataPending = metadata;
+        try { await Promise.all([this.refresh(), metadata]); }
         catch (error) {
           if (generation === this.generation) this.update({ error: this.toError(error) });
+        } finally {
+          if (this.metadataPending === metadata) this.metadataPending = undefined;
         }
       } while (this.refreshAgain && generation === this.generation);
     })();
