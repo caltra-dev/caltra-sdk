@@ -8,13 +8,17 @@ import { CaltraLiveRelay, type CaltraLiveRelayClose, type CaltraLiveRelayEvent }
 import { CaltraLiveVideoUsage } from './live_video_usage.js';
 import { LiveDisconnectCode, type CaltraLiveDisconnect } from './live_disconnect.js';
 import { CaltraLiveDiagnostics } from './live_diagnostics.js';
+import { CaltraLiveStartup } from './live_startup.js';
 
 export const LiveResponseSchema=z.object({enabled:z.boolean().optional(),sdp_answer:z.string().nullable().optional(),connection:z.object({
   id:z.string().uuid(),session_id:z.string().uuid(),status:z.enum(['starting','active','ending','ended','failed']),state_revision:z.number(),
   created_at:z.string(),connected_at:z.string().nullable(),ended_at:z.string().nullable(),end_code:z.string().nullable(),
 }).nullable(),
   // Only a successful start can authorize reporting. Invalid or missing hints never block calls.
-  diagnostics:z.object({enhanced_until:z.iso.datetime({offset:true}).nullable(),grant_id:z.uuidv4().nullish().catch(undefined)}).optional().catch(undefined),
+  diagnostics:z.object({enhanced_until:z.iso.datetime({offset:true}).nullable(),grant_id:z.uuidv4().nullish().catch(undefined),
+    startup:z.boolean().optional().catch(undefined),webrtc_startup:z.boolean().optional().catch(undefined)}).optional().catch(undefined),
+  // Only the supported stream ID opts a browser into out-of-band channel negotiation.
+  webrtc_data_channel_id:z.literal(4).optional().catch(undefined),
   // Optional so responses from servers that predate relay calls still parse.
   transport:z.enum(['webrtc','relay']).nullable().optional(),video:z.boolean().optional(),model:z.string().nullable().optional(),relay_path:z.string().optional()});
 export type CaltraLiveResponse=z.infer<typeof LiveResponseSchema>;
@@ -43,7 +47,7 @@ export interface CaltraLiveSnapshot {
   cameraZoom?:CameraZoom;
 }
 type Transport=Pick<CaltraClient,'getLiveConnection'|'startLiveConnection'|'stopLiveConnection'>
-  & Partial<Pick<CaltraClient,'startLiveRelay'|'getLiveRelayAccess'|'reportLiveVideoUsage'|'reportLiveDisconnect'>>;
+  & Partial<Pick<CaltraClient,'startLiveRelay'|'getLiveRelayAccess'|'reportLiveVideoUsage'|'reportLiveDisconnect'|'reportLiveStartup'>>;
 export interface CaltraLiveStartOptions {
   /** Ask for the camera as the call starts when the runtime allows video. */
   video?:boolean;
@@ -64,6 +68,9 @@ export class CaltraLive {
   private readonly disconnectListeners=new Set<(event:CaltraLiveDisconnect)=>void>();
   private loss?:CaltraLiveDisconnect;
   private diagnostics?:CaltraLiveDiagnostics;
+  private startup?:CaltraLiveStartup;
+  private webRtcMicrophoneEnabled=false;
+  private negotiatedEvents=false;
   private reporting=false;
   private startedAt=0;
   private peer?:RTCPeerConnection;private stream?:MediaStream;private audio?:HTMLAudioElement;private channel?:RTCDataChannel;
@@ -107,7 +114,8 @@ export class CaltraLive {
       if(!current()||state===undefined)return false;
       const response=state??await this.client.getLiveConnection(this.sessionId,signal);
       if(!current())return false;
-      const { connection, enabled, transport = null, video, model = null } = response;
+      const { connection, enabled, transport = null, video, model = null, webrtc_data_channel_id } = response;
+      this.negotiatedEvents=enabled===true&&transport==='webrtc'&&model==='gpt-live-1.2'&&webrtc_data_channel_id===4;
       const open = connection && ['starting','active','ending'].includes(connection.status);
       const relay=Boolean(this.client.startLiveRelay&&this.client.getLiveRelayAccess);
       const available=video===true&&(transport==='webrtc'||(transport==='relay'&&relay));
@@ -127,13 +135,17 @@ export class CaltraLive {
       if(terminal&&!expectedClose)this.captureLoss('server-ended');
       if(this.loss)this.recordServerState(status,endCode);
       if(terminal) {
+        this.startup?.finish(expectedClose?'cancelled':'failed');
         if(!expectedClose)this.reportLoss();
         this.videoAvailable=available;
         this.generation++;this.cleanup();this.owner=undefined;this.ownerChanged();
         this.update({status:'idle',transport,model});
       }
       return expectedClose;
-    } catch {/* Older APIs have no Live surface; ordinary chat stays usable. */}
+    } catch {
+      // Older APIs have no Live surface. Never reuse an unconfirmed channel hint.
+      if(current())this.negotiatedEvents=false;
+    }
     return false;
   }
   start(options:CaltraLiveStartOptions={}):Promise<void> {
@@ -141,61 +153,49 @@ export class CaltraLive {
     if(this.stopping||this.snapshot.status!=='idle')return Promise.resolve();
     this.loss=undefined;
     this.startedAt=performance.now();
-    const operation=this.snapshot.transport==='relay'&&this.client.startLiveRelay&&this.client.getLiveRelayAccess?this.connectRelay(options.video===true):this.connect(options.video===true);const pending=operation.finally(()=>{if(this.pending===pending)this.pending=undefined;});this.pending=pending;return pending;
+    const relay=this.snapshot.transport==='relay'&&this.client.startLiveRelay&&this.client.getLiveRelayAccess;
+    const startup=new CaltraLiveStartup(relay?'relay':'webrtc',this.startedAt);
+    this.startup=startup;
+    const operation=relay?this.connectRelay(options.video===true,startup):this.connect(options.video===true,startup);
+    const pending=operation.finally(()=>{if(this.pending===pending)this.pending=undefined;});this.pending=pending;return pending;
   }
-  private async connect(video:boolean):Promise<void> {
+  private async connect(video:boolean,startup:CaltraLiveStartup):Promise<void> {
+    // A concurrent status refresh must not change this attempt's channel or submitted offer.
+    const negotiatedEvents=this.negotiatedEvents;
     const generation=++this.generation;const abort=new AbortController();this.abort=abort;
     this.setVideoError(null);this.update({status:'connecting',error:null,transcript:[],muted:false,transport:'webrtc'});
     let reserved=false;
     try {
-      const stream=await navigator.mediaDevices.getUserMedia({audio:true});
-      if(generation!==this.generation){stream.getTracks().forEach(track=>track.stop());return;}
-      this.stream=stream;const peer=new RTCPeerConnection();this.peer=peer;
-      this.audio=new Audio();this.audio.autoplay=true;
-      peer.ontrack=event=>{if(generation!==this.generation)return;const playback = new MediaStream([event.track]);
-        this.audio!.srcObject = playback;
-        if (this.audioContext) this.playbackMeter = this.createAnalyser(this.audioContext, playback);
-        void this.play();};
-      peer.onconnectionstatechange=()=>{
-        if(generation!==this.generation)return;
-        clearTimeout(this.disconnected);
-        if(peer.connectionState==='failed'||peer.connectionState==='closed')void this.lost(generation,peer.connectionState==='failed'?'peer-failed':'peer-closed');
-        // WebRTC may recover a brief network interruption without a new provider session.
-        else if(peer.connectionState==='disconnected')this.disconnected=setTimeout(()=>void this.lost(generation,'peer-disconnected'),10000);
-      };
-      stream.getTracks().forEach(track=>{track.enabled=false;peer.addTrack(track,stream);});
-      let videoTransceiver:RTCRtpTransceiver|undefined;
-      // Offer a media section for the camera without asking permission or attaching a track.
-      // A caller can then turn the camera on in the middle of the call without renegotiating.
-      if(this.videoAvailable) {
-        try {
-          videoTransceiver=peer.addTransceiver('video',{direction:'sendonly'});
-          this.videoSender=videoTransceiver.sender;
-        }
-        catch { this.videoAvailable=false;this.resetVideo(); }
-      }
-      const channel=peer.createDataChannel('oai-events');this.channel=channel;
-      channel.onclose=()=>void this.lost(generation,'channel-closed');
-      channel.onerror=()=>void this.lost(generation,'channel-error');
-      channel.onmessage=event=>{if(generation===this.generation)this.receive(event.data);};
-      await peer.setLocalDescription(await peer.createOffer());
-      await this.gather(peer,abort.signal);
+      const microphone=this.acquireWebRtcMicrophone(generation,startup);
+      const [stream,prepared]=await Promise.all([
+        microphone,this.prepareWebRtc(generation,abort.signal,startup,microphone,negotiatedEvents),
+      ]);
+      if(generation!==this.generation||!stream||!prepared)return;
+      const { peer, audioSender, videoTransceiver, negotiated }=prepared;
+      if(audioSender)await audioSender.replaceTrack(stream.getAudioTracks()[0]!);
       if(generation!==this.generation)return;
+      const sdpOffer=this.webRtcOffer(peer.localDescription!.sdp,negotiated);
       const owner={connectionId:crypto.randomUUID(),controlToken:Array.from(crypto.getRandomValues(new Uint8Array(32)),n=>n.toString(16).padStart(2,'0')).join('')};
       this.owner=owner;
       reserved=true;
-      const result=await this.client.startLiveConnection(this.sessionId,owner,peer.localDescription!.sdp,abort.signal);
+      startup.record('requestMs');
+      const result=await this.client.startLiveConnection(this.sessionId,owner,sdpOffer,abort.signal,()=>startup.record('fetchMs'));
       if(generation!==this.generation)return;
+      this.authorizeStartup(startup,result,owner);
       this.ownerChanged();
       if(result.connection?.status!=='active'||!result.sdp_answer)throw new Error('Live could not start. Please retry once the connection has closed.');
       this.configureDiagnostics(result);
       this.videoAvailable=Boolean(this.videoSender&&result.video===true);
       if(!this.videoAvailable)this.resetVideo();
       if(result.model!==undefined)this.update({model:result.model});
-      this.readiness=setTimeout(()=>{if(generation===this.generation&&this.snapshot.status==='connecting'){this.update({error:'The voice connection timed out. Please try again.'});void this.stop();}},20000);
-      await peer.setRemoteDescription({type:'answer',sdp:result.sdp_answer});
+      this.waitForReadiness(generation,startup);
+      const applyingAnswer=peer.setRemoteDescription({type:'answer',sdp:result.sdp_answer});
+      startup.sampleWebRtc(peer,this.channel);
+      await applyingAnswer;
       // Stopping while the browser applies SDP must not restart audio or its meter.
       if(generation!==this.generation)return;
+      startup.record('remoteDescriptionMs');
+      startup.sampleWebRtc(peer,this.channel);
       if(videoTransceiver&&this.videoAvailable) {
         this.videoNegotiated=videoTransceiver.currentDirection==='sendonly'||videoTransceiver.currentDirection==='sendrecv';
         if(!this.videoNegotiated) {
@@ -205,16 +205,109 @@ export class CaltraLive {
             milliseconds=>this.client.reportLiveVideoUsage!(this.sessionId,owner,milliseconds));
         }
       }
-      stream.getTracks().forEach(track=>{track.enabled=true;});
+      this.webRtcMicrophoneEnabled=true;
+      stream.getTracks().forEach(track=>{track.enabled=!this.snapshot.muted;});
       this.meter(stream);
+      if(this.audioContext)startup.record('audioGraphMs');
+      startup.observeOutbound(peer);
       if(video)void this.startVideo();
     } catch(error) {
       if(generation!==this.generation)return;
+      abort.abort();
       await this.failed(error,reserved);
     }
   }
+  private async acquireWebRtcMicrophone(generation:number,startup:CaltraLiveStartup):Promise<MediaStream|undefined> {
+    const stream=await navigator.mediaDevices.getUserMedia({audio:true});
+    if(generation!==this.generation){
+      stream.getTracks().forEach(track=>track.stop());
+      return;
+    }
+    this.stream=stream;
+    stream.getTracks().forEach(track=>{track.enabled=false;});
+    startup.record('microphoneMs');
+    if(!stream.getAudioTracks().length)throw new Error('No microphone track was returned.');
+    return stream;
+  }
+  private async prepareWebRtc(generation:number,signal:AbortSignal,startup:CaltraLiveStartup,microphone:Promise<MediaStream|undefined>,negotiatedEvents:boolean):
+    Promise<{peer:RTCPeerConnection;audioSender?:RTCRtpSender;videoTransceiver?:RTCRtpTransceiver;negotiated:boolean}|undefined> {
+    const peer=new RTCPeerConnection();this.peer=peer;
+    this.audio=new Audio();this.audio.autoplay=true;
+    peer.ontrack=event=>{if(generation!==this.generation)return;const playback = new MediaStream([event.track]);
+      this.audio!.srcObject = playback;
+      if (this.audioContext) this.playbackMeter = this.createAnalyser(this.audioContext, playback);
+      void this.play();};
+    peer.onconnectionstatechange=()=>{
+      if(generation!==this.generation)return;
+      clearTimeout(this.disconnected);
+      if(peer.connectionState==='failed'||peer.connectionState==='closed')void this.lost(generation,peer.connectionState==='failed'?'peer-failed':'peer-closed');
+      // WebRTC may recover a brief network interruption without a new provider session.
+      else if(peer.connectionState==='disconnected')this.disconnected=setTimeout(()=>void this.lost(generation,'peer-disconnected'),10000);
+    };
+    const audioSender=this.reserveWebRtcAudio(peer);
+    if(!audioSender){
+      const stream=await microphone;
+      if(signal.aborted||!stream)return;
+      stream.getAudioTracks().forEach(track=>peer.addTrack(track,stream));
+    }
+    let videoTransceiver:RTCRtpTransceiver|undefined;
+    // Offer a media section for the camera without asking permission or attaching a track.
+    // A caller can then turn the camera on in the middle of the call without renegotiating.
+    if(this.videoAvailable) {
+      try {
+        videoTransceiver=peer.addTransceiver('video',{direction:'sendonly'});
+        this.videoSender=videoTransceiver.sender;
+      }
+      catch { this.videoAvailable=false;this.resetVideo(); }
+    }
+    const {channel,negotiated}=this.createWebRtcChannel(peer,negotiatedEvents);this.channel=channel;
+    startup.observeWebRtc(peer,channel);
+    channel.onclose=()=>void this.lost(generation,'channel-closed');
+    channel.onerror=()=>void this.lost(generation,'channel-error');
+    channel.onmessage=event=>{if(generation===this.generation)this.receive(event.data);};
+    const offer=await peer.createOffer();
+    if(signal.aborted)return;
+    await peer.setLocalDescription(offer);
+    if(signal.aborted)return;
+    startup.record('offerMs');
+    await this.gather(peer,signal);
+    startup.record('iceMs');
+    return {peer,audioSender,videoTransceiver,negotiated};
+  }
+  /** Older implementations may reject the options or silently ignore them. Fall back before creating the offer. */
+  private createWebRtcChannel(peer:RTCPeerConnection,negotiate:boolean) {
+    if(negotiate){
+      let candidate:RTCDataChannel|undefined;
+      try { candidate=peer.createDataChannel('oai-events',{negotiated:true,id:4}); }
+      catch { /* The ordinary channel below uses in-band negotiation. */ }
+      if(candidate?.negotiated===true&&candidate.id===4)return {channel:candidate,negotiated:true};
+      // Some browsers ignore the options entirely and have already created the ordinary channel.
+      if(candidate&&!candidate.negotiated&&candidate.id==null)return {channel:candidate,negotiated:false};
+      candidate?.close();
+    }
+    return {channel:peer.createDataChannel('oai-events'),negotiated:false};
+  }
+  /** Map the prearranged stream only in the submitted offer. Leave the browser's local description intact. */
+  private webRtcOffer(sdp:string,negotiated:boolean):string {
+    const mapping='a=dcmap:4 label="oai-events"\r\n';
+    const application=sdp.lastIndexOf('\r\nm=');
+    // A second mapping, an ambiguous media section or a truncated offer could strand a paid call.
+    if(/^a=dcmap:/imu.test(sdp)||negotiated&&(
+      sdp.length+mapping.length>65536||!sdp.endsWith('\r\n')||/\r(?!\n)|(^|[^\r])\n/u.test(sdp)||
+      application<0||sdp.indexOf('\r\nm=application ')!==application||
+      !/^m=application [1-9]\d{0,4} (?:(?:UDP|TCP)\/DTLS\/SCTP webrtc-datachannel|DTLS\/SCTP \d+)\r\n/u.test(sdp.slice(application+2))
+    ))throw new Error('The browser returned an incompatible WebRTC offer.');
+    return negotiated?sdp+mapping:sdp;
+  }
+  private reserveWebRtcAudio(peer:RTCPeerConnection):RTCRtpSender|undefined {
+    if(typeof peer.addTransceiver!=='function'||typeof globalThis.RTCRtpSender?.prototype.replaceTrack!=='function')return;
+    try {
+      // Keep the offer's stream association even when the real microphone stream arrives later.
+      return peer.addTransceiver('audio',{direction:'sendrecv',streams:[new MediaStream()]}).sender;
+    } catch { /* Older WebRTC implementations can still offer the granted microphone directly. */ }
+  }
   /** Gemini Live: microphone PCM over the relay WebSocket; the camera is requested only after the microphone. */
-  private async connectRelay(video:boolean):Promise<void> {
+  private async connectRelay(video:boolean,startup:CaltraLiveStartup):Promise<void> {
     const generation=++this.generation;const abort=new AbortController();this.abort=abort;
     this.setVideoError(null);this.update({status:'connecting',error:null,transcript:[],muted:false});
     let reserved=false;
@@ -227,14 +320,18 @@ export class CaltraLive {
     try {
       const stream=await navigator.mediaDevices.getUserMedia({audio:true});
       if(generation!==this.generation){stream.getTracks().forEach(track=>track.stop());return;}
+      startup.record('microphoneMs');
       this.stream=stream;
       const pcm=new CaltraLivePcmAudio(samples=>this.relay?.sendAudio(samples));this.pcm=pcm;
       if(!await pcm.start(stream)){if(generation!==this.generation)return;throw new Error('This browser cannot play Live audio.');}
       if(generation!==this.generation)return;
+      startup.record('audioGraphMs');
       const owner:CaltraLiveOwner={connectionId:crypto.randomUUID(),controlToken:Array.from(crypto.getRandomValues(new Uint8Array(32)),n=>n.toString(16).padStart(2,'0')).join('')};
       this.owner=owner;reserved=true;
-      const result=await this.client.startLiveRelay!(this.sessionId,owner,abort.signal);
+      startup.record('requestMs');
+      const result=await this.client.startLiveRelay!(this.sessionId,owner,abort.signal,()=>startup.record('fetchMs'));
       if(generation!==this.generation)return;
+      this.authorizeStartup(startup,result,owner);
       this.ownerChanged();
       if(result.connection?.status!=='active'||!result.relay_path)throw new Error('Live could not start. Please retry once the connection has closed.');
       this.configureDiagnostics(result);
@@ -242,10 +339,14 @@ export class CaltraLive {
       if(result.video!==undefined)this.setRelayVideoAvailable(result.video);
       if(result.video===true)requestCamera();
       const relayPath=result.relay_path;
-      this.readiness=setTimeout(()=>{if(generation===this.generation&&this.snapshot.status==='connecting'){this.update({error:'The voice connection timed out. Please try again.'});void this.stop();}},20000);
+      this.waitForReadiness(generation,startup);
       const relay=new CaltraLiveRelay(()=>this.client.getLiveRelayAccess!(relayPath),owner.controlToken,{
+        opened:()=>startup.record('relayOpenMs'),
+        accepted:()=>startup.record('relayAcceptedMs'),
+        firstAudioSent:()=>startup.record('firstOutboundMs'),
         ready:info=>{
           if(generation!==this.generation)return;
+          startup.ready();
           this.relayReady(info.video);
           requestCamera();
         },
@@ -271,6 +372,14 @@ export class CaltraLive {
       :error instanceof Error?error.message:'Live could not connect.'});
     await this.refresh();
   }
+  private waitForReadiness(generation:number,startup:CaltraLiveStartup):void {
+    this.readiness=setTimeout(()=>{
+      if(generation!==this.generation||this.snapshot.status!=='connecting')return;
+      startup.finish('failed');
+      this.update({error:'The voice connection timed out. Please try again.'});
+      void this.stop();
+    },20000);
+  }
   private relayReady(video:boolean):void {
     clearTimeout(this.readiness);
     if(this.snapshot.status==='connecting')this.update({status:'active'});
@@ -294,21 +403,30 @@ export class CaltraLive {
     if(reason.kind==='ended') {
       // The server already ended the call, so only local media needs releasing.
       if(reason.endCode!==null&&!expectedEndCodes.has(reason.endCode)){
+        this.startup?.finish('failed');
         this.captureLoss('relay-ended');
         this.recordServerState('ended',reason.endCode);
         this.reportLoss();
-      }
+      } else this.startup?.finish('cancelled');
       this.generation++;this.cleanup();this.owner=undefined;this.ownerChanged();
       this.update({status:'idle',amplitude:0,speaking:false,playbackBlocked:false});
       await this.refresh();return;
     }
     if(reason.kind==='refused'&&reason.code===4000) {
       // Only this tab holds the control token, so a newer relay already owns the call.
+      this.startup?.finish('cancelled');
       this.generation++;this.cleanup();this.owner=undefined;this.ownerChanged();
       this.update({status:'idle',amplitude:0,speaking:false,error:'Live continued in another connection.'});
       await this.refresh();return;
     }
     await this.lost(this.generation,reason.kind==='refused'?'relay-refused':'relay-lost');
+  }
+  private authorizeStartup(startup:CaltraLiveStartup,result:CaltraLiveResponse,owner:CaltraLiveOwner):void {
+    startup.record('responseMs');
+    const upload=this.client.reportLiveStartup;
+    if(result.connection?.id===owner.connectionId&&result.diagnostics&&upload) {
+      startup.authorize(result.diagnostics,owner,report=>upload.call(this.client,this.sessionId,owner,report));
+    }
   }
   private configureDiagnostics(result:CaltraLiveResponse):void {
     if(!result.diagnostics||!this.client.reportLiveDisconnect||result.connection?.id!==this.owner?.connectionId)return;
@@ -349,6 +467,7 @@ export class CaltraLive {
   }
   private async lost(generation:number,signal:CaltraLiveDisconnect['signal']):Promise<void> {
     if(generation!==this.generation||this.loss)return;
+    this.startup?.finish('failed');
     this.captureLoss(signal);
     this.videoNegotiated=false;
     this.videoAvailable=false;
@@ -440,6 +559,7 @@ export class CaltraLive {
   }
   stop():Promise<void> {
     if(this.stopping)return this.stopping;
+    this.startup?.finish('cancelled');
     this.generation++;this.pending=undefined;this.abort?.abort();this.update({status:'ending'});
     this.stream?.getTracks().forEach(track=>{track.enabled=false;});
     // Local microphone and playback must stop even when server cleanup cannot respond.
@@ -471,18 +591,35 @@ export class CaltraLive {
     finally { clearTimeout(timeout); }
   }
   setMuted(muted:boolean):void {
-    this.stream?.getAudioTracks().forEach(track=>{track.enabled=!muted;});
+    if(this.snapshot.transport!=='webrtc'||this.webRtcMicrophoneEnabled)
+      this.stream?.getAudioTracks().forEach(track=>{track.enabled=!muted;});
     // Muted relay calls stop sending audio; the relay keeps the provider session alive itself.
     if(this.relay){this.pcm?.setSending(!muted);this.relay.sendJson({type:'mute',muted});}
     if(this.channel?.readyState==='open')this.channel.send(JSON.stringify({type:muted?'session.input_audio.mute':'session.input_audio.unmute',event_id:crypto.randomUUID()}));
     this.update({muted});
   }
   async play():Promise<void> {
-    if(this.pcm){const audible=await this.pcm.resume();if(this.pcm)this.update({playbackBlocked:!audible});return;}
-    try{await this.audio?.play();this.update({playbackBlocked:false});}catch{this.update({playbackBlocked:true});}}
+    const startup=this.startup;
+    if(this.pcm){
+      const audible=await this.pcm.resume();
+      startup?.record(audible?'playbackMs':'playbackBlockedMs');
+      if(this.pcm)this.update({playbackBlocked:!audible});
+      return;
+    }
+    const audio=this.audio;
+    try {
+      await audio?.play();
+      if(audio)startup?.record('playbackMs');
+      this.update({playbackBlocked:false});
+    } catch {
+      startup?.record('playbackBlockedMs');
+      this.update({playbackBlocked:true});
+    }
+  }
   private receive(data:string):void {
     let event:Record<string,unknown>;try{event=JSON.parse(data);}catch{return;}
     if(event.type==='session.started'){
+      this.startup?.ready();
       clearTimeout(this.readiness);this.update({status:'active'});void this.attachVideoTrack();
     }
     if(event.type==='error')void this.lost(this.generation,'provider-error');
@@ -553,6 +690,8 @@ export class CaltraLive {
     return Math.min(1, Math.sqrt(sum / samples.length) * 4);
   }
   private cleanup(peerAwaitingStats?:RTCPeerConnection):void {
+    this.startup?.finish('failed');this.startup=undefined;
+    this.webRtcMicrophoneEnabled=false;
     this.diagnostics?.close();this.diagnostics=undefined;this.reporting=false;
     clearTimeout(this.readiness);clearTimeout(this.disconnected);
     if(this.frame!==undefined)cancelAnimationFrame(this.frame);void this.audioContext?.close();this.audioContext=undefined;this.playbackMeter=undefined;

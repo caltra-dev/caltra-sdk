@@ -72,7 +72,7 @@ describe("session bootstrap", () => {
       expect(headers.get("authorization")).toBe("Bearer token");
       expect(headers.get("accept")).toContain("application/vnd.caltra.message-parts+json");
       expect(headers.get("accept")).toContain("application/vnd.caltra.compaction-status+json");
-      expect(headers.get("x-caltra-live-transports")).toBe("webrtc, relay");
+      expect(headers.get("x-caltra-live-transports")).toBe("webrtc, relay, webrtc-dcid-4");
       expect(runtime.getSnapshot()).toMatchObject({ connection: "connected", historyLoaded: true, session,
         messages: [message], attachmentsEnabled: true, hasOlderMessages: true, isRunning: false });
       expect(runtime.live?.getSnapshot()).toMatchObject({ enabled: true, transport: "relay", video: "off", model: live.model });

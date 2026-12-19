@@ -435,8 +435,14 @@ it('loads live eligibility on connect and preserves caller composer controls',as
 it('keeps the draft and viewport visible while connecting and cancels from the Live button',async()=>{
  const f=fixture();
  const originalMedia=Object.getOwnPropertyDescriptor(navigator,'mediaDevices');
+ const originalPeer=Object.getOwnPropertyDescriptor(globalThis,'RTCPeerConnection');
+ const closePeer=vi.fn();
+ const pause=vi.spyOn(HTMLMediaElement.prototype,'pause').mockImplementation(()=>{});
+ const startLiveConnection=vi.fn();
+ // WebRTC setup now begins while the permission prompt is still pending.
+ Object.defineProperty(globalThis,'RTCPeerConnection',{configurable:true,value:class { close=closePeer; }});
  Object.defineProperty(navigator,'mediaDevices',{configurable:true,value:{getUserMedia:vi.fn(()=>new Promise(()=>{}))}});
- const runtime=new CaltraSessionRuntime({...f.client,getLiveConnection:async()=>({enabled:true,connection:null}),startLiveConnection:vi.fn(),stopLiveConnection:vi.fn()} as never,'live-presentation');
+ const runtime=new CaltraSessionRuntime({...f.client,getLiveConnection:async()=>({enabled:true,connection:null}),startLiveConnection,stopLiveConnection:vi.fn()} as never,'live-presentation');
  const view=render(<CaltraChat runtime={runtime}/>);
  try {
   const starting=runtime.start();await f.resolve('Saved conversation');await starting;
@@ -456,12 +462,17 @@ it('keeps the draft and viewport visible while connecting and cancels from the L
   expect(viewport.closest('[hidden]')).toBeNull();
   fireEvent.click(cancel);
   await screen.findByRole('button',{name:'Start Live'});
+  expect(closePeer).toHaveBeenCalledOnce();
+  expect(startLiveConnection).not.toHaveBeenCalled();
   expect(screen.getByRole('textbox')).toBe(input);
   expect(input.value).toBe('Keep my draft');
   expect(view.container.querySelector('[data-slot="aui_thread-viewport"]')).toBe(viewport);
   expect(viewport.scrollTop).toBe(120);
  } finally {
   view.unmount();await runtime.stop();
+  pause.mockRestore();
+  if(originalPeer)Object.defineProperty(globalThis,'RTCPeerConnection',originalPeer);
+  else Reflect.deleteProperty(globalThis,'RTCPeerConnection');
   if(originalMedia)Object.defineProperty(navigator,'mediaDevices',originalMedia);
   else Reflect.deleteProperty(navigator,'mediaDevices');
  }

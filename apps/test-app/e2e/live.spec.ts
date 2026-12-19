@@ -19,12 +19,22 @@ test.afterEach(async ({ page }, testInfo) => {
 test("runs a stub Gemini Live call with camera and keeps voice controls independent", async ({ page }) => {
   test.skip(process.env.CALTRA_DEMO_MODE === "real", "Uses the local stub relay.");
   const relayFrames: number[] = [];
+  const grantId = crypto.randomUUID();
+  await page.route("**/sessions/*/live", async route => {
+    if (route.request().method() !== "POST") return route.continue();
+    const response = await route.fetch();
+    await route.fulfill({ response, json: { ...await response.json(), diagnostics: {
+      enhanced_until: new Date(Date.now() + 60_000).toISOString(), grant_id: grantId, startup: true,
+    } } });
+  });
+  await page.route("**/live/*/diagnostics", route => route.fulfill({ status: 204 }));
   page.on("websocket", socket => {
     if (!socket.url().endsWith("/relay")) return;
     socket.on("framesent", frame => { if (typeof frame.payload !== "string") relayFrames.push(frame.payload[0]!); });
   });
   await page.goto(session);
   const composer = page.locator(".aui-composer-root");
+  const startup = page.waitForRequest("**/live/*/diagnostics");
   await composer.getByRole("button", { name: "Start Live", exact: true }).click();
   const video = page.getByRole("button", { name: "Start video" });
   await expect(video).toBeEnabled({ timeout: 15_000 });
@@ -35,6 +45,13 @@ test("runs a stub Gemini Live call with camera and keeps voice controls independ
   // Audio (0x01) and at least one camera frame (0x02) reach the relay.
   await expect.poll(() => relayFrames.includes(0x02), { timeout: 5_000 }).toBe(true);
   expect(relayFrames).toContain(0x01);
+  const report = (await startup).postDataJSON();
+  expect(report).toMatchObject({
+    signal: "startup", grantId, transport: "relay", outcome: "ready",
+    timings: { audioGraphMs: expect.any(Number), relayOpenMs: expect.any(Number), relayAcceptedMs: expect.any(Number),
+      readyMs: expect.any(Number), firstOutboundMs: expect.any(Number), playbackMs: expect.any(Number) },
+  });
+  expect(report.timings.firstOutboundMs).toBeGreaterThanOrEqual(report.timings.readyMs);
   await page.getByRole("button", { name: "Turn the microphone off" }).click();
   await expect(page.getByRole("button", { name: "Stop video" })).toBeVisible();
   await page.getByRole("button", { name: "Stop video" }).click();
@@ -43,12 +60,17 @@ test("runs a stub Gemini Live call with camera and keeps voice controls independ
   await expect(composer.getByRole("button", { name: "Start Live", exact: true })).toBeEnabled();
 });
 
-for (const native of [true, false]) test(`reports a provider disconnect once via ${native ? "the Live API" : "the preview fallback"} and leaves a visible reference`, async ({ page }) => {
+for (const { source, native } of [
+  { source: "bootstrap", native: true },
+  { source: "standalone", native: true },
+  { source: "standalone", native: false },
+] as const) test(`uses ${source} Live settings and reports a provider disconnect via ${native ? "the Live API" : "the preview fallback"}`, async ({ page }) => {
   test.skip(process.env.CALTRA_DEMO_MODE === "real", "Uses a loopback WebRTC peer.");
   await page.setViewportSize({ width: 375, height: 812 });
   let connectionId = "";
   const grantId = crypto.randomUUID();
   let reports = 0;
+  let standaloneReads = 0;
   const settings = { enabled: true, model: "gpt-live-1.2", transport: "webrtc", video: true };
   page.on("request", request => { if (/\/(?:api\/live-diagnostics|live\/[^/]+\/diagnostics)$/u.test(request.url())) reports++; });
   // The stub only implements the relay. Answer the SDK's offer in this browser so
@@ -57,12 +79,23 @@ for (const native of [true, false]) test(`reports a provider disconnect once via
     const response = await route.fetch();
     if (!response.ok()) return route.fulfill({ response });
     const bootstrap = await response.json();
-    await route.fulfill({ json: { ...bootstrap, live: { ...settings, connection: null } } });
+    expect(route.request().headers()["x-caltra-live-transports"]).toBe("webrtc, relay, webrtc-dcid-4");
+    const live = source === "bootstrap" ? { ...settings, connection: null, webrtc_data_channel_id: 4 } : null;
+    await route.fulfill({ json: { ...bootstrap, live } });
   });
   await page.route("**/sessions/*/live", async route => {
-    if (route.request().method() === "GET") return route.fulfill({ json: { ...settings, connection: null } });
+    if (route.request().method() === "GET") {
+      standaloneReads++;
+      expect(route.request().headers()["x-caltra-live-transports"]).toBe("webrtc, relay");
+      return route.fulfill({ json: { ...settings, connection: null,
+        ...(native ? { webrtc_data_channel_id: 4 } : {}) } });
+    }
+    expect(standaloneReads).toBe(source === "bootstrap" ? 0 : 1);
     const { connection_id, sdp_offer } = route.request().postDataJSON();
     connectionId = connection_id;
+    // The provider receives dcid independently from the browser's original SDP.
+    const mapping = 'a=dcmap:4 label="oai-events"\r\n';
+    expect(sdp_offer.endsWith(mapping)).toBe(native);
     const answer = await peer.evaluate(async (remote, sdp: string) => {
       await remote.pc.setRemoteDescription({ type: "offer", sdp });
       await remote.pc.setLocalDescription(await remote.pc.createAnswer());
@@ -70,8 +103,8 @@ for (const native of [true, false]) test(`reports a provider disconnect once via
         remote.pc.onicegatheringstatechange = () => { if (remote.pc.iceGatheringState === "complete") resolve(); };
       });
       return remote.pc.localDescription!.sdp;
-    }, sdp_offer);
-    const diagnostics = native ? { enhanced_until: new Date(Date.now() + 60_000).toISOString(), grant_id: grantId } : undefined;
+    }, native ? sdp_offer.slice(0, -mapping.length) : sdp_offer);
+    const diagnostics = native ? { enhanced_until: new Date(Date.now() + 60_000).toISOString(), grant_id: grantId, startup: true, webrtc_startup: true } : undefined;
     await route.fulfill({ json: { ...settings, diagnostics, sdp_answer: answer, connection: {
       id: connectionId, session_id: session.split("=")[1], status: "active", state_revision: 1,
       created_at: new Date().toISOString(), connected_at: new Date().toISOString(), ended_at: null, end_code: null,
@@ -81,16 +114,56 @@ for (const native of [true, false]) test(`reports a provider disconnect once via
   await page.route("**/live/*/diagnostics", route => route.fulfill({ status: 204 }));
   await page.route("**/live/*/video-usage", route => route.fulfill({ status: 204 }));
   await page.goto(session);
-  const peer = await page.evaluateHandle(() => {
-    const remote = { pc: new RTCPeerConnection(), channel: null as RTCDataChannel | null };
-    remote.pc.ondatachannel = ({ channel }) => {
-      remote.channel = channel;
-      channel.send(JSON.stringify({ type: "session.started" }));
+  const providerDelayMs = native ? 500 : 0;
+  const peer = await page.evaluateHandle(({delayMs, negotiated}) => {
+    const remote = { pc: new RTCPeerConnection(), channel: null as RTCDataChannel | null, audio: new Audio() };
+    // Chromium only decodes the received samples when a sink consumes the stream.
+    remote.pc.ontrack = ({ track }) => {
+      if (track.kind !== "audio") return;
+      remote.audio.srcObject = new MediaStream([track]);
+      void remote.audio.play();
     };
+    const ready = (channel: RTCDataChannel) => {
+      remote.channel = channel;
+      // Separate a known provider wait from the actual loopback transport handshake.
+      window.setTimeout(() => channel.send(JSON.stringify({ type: "session.started" })), delayMs);
+    };
+    if (negotiated) {
+      const channel = remote.pc.createDataChannel("oai-events", { negotiated: true, id: 4 });
+      channel.onopen = () => ready(channel);
+    } else remote.pc.ondatachannel = ({ channel }) => ready(channel);
     return remote;
-  });
+  }, {delayMs: providerDelayMs, negotiated: native});
   const start = page.locator(".aui-composer-root").getByRole("button", { name: "Start Live", exact: true });
+  const startup = native ? page.waitForRequest("**/live/*/diagnostics") : undefined;
   await start.click();
+  if (startup) {
+    const report = (await startup).postDataJSON();
+    expect(report).toMatchObject({
+      signal: "startup", connectionId, grantId, transport: "webrtc", outcome: "ready",
+      timings: { microphoneMs: expect.any(Number), offerMs: expect.any(Number), iceMs: expect.any(Number),
+        fetchMs: expect.any(Number), responseMs: expect.any(Number), remoteDescriptionMs: expect.any(Number),
+        iceConnectedMs: expect.any(Number), dtlsConnectedMs: expect.any(Number),
+        dataChannelOpenMs: expect.any(Number), firstMessageMs: expect.any(Number),
+        readyMs: expect.any(Number), firstOutboundMs: expect.any(Number) },
+    });
+    expect(report.timings.firstMessageMs - report.timings.dataChannelOpenMs).toBeGreaterThanOrEqual(providerDelayMs - 100);
+    expect(report.timings.readyMs).toBeGreaterThanOrEqual(report.timings.firstMessageMs);
+    expect(report.timings.readyMs).toBeGreaterThanOrEqual(report.timings.responseMs);
+    expect(report.timings.fetchMs).toBeGreaterThanOrEqual(Math.max(report.timings.microphoneMs, report.timings.iceMs));
+  }
+  // A trackless offer can negotiate successfully even if the microphone was never
+  // attached. Check that the other peer actually receives the fake microphone tone.
+  await expect.poll(() => peer.evaluate(async remote => {
+    const audio = remote.pc.getReceivers().find(receiver => receiver.track.kind === "audio");
+    if (!audio) return false;
+    const stats = await audio.getStats();
+    let heard = false;
+    stats.forEach(sample => {
+      if (sample.type === "inbound-rtp" && sample.packetsReceived > 0 && sample.totalAudioEnergy > 0) heard = true;
+    });
+    return heard;
+  }), { timeout: 5000 }).toBe(true);
   await page.getByRole("button", { name: "Start video" }).click({ timeout: 15_000 });
   const camera = page.getByRole("dialog", { name: "Live camera" });
   await expect(camera).toBeVisible();
@@ -114,8 +187,8 @@ for (const native of [true, false]) test(`reports a provider disconnect once via
   const alert = page.getByRole("alert");
   await expect(alert).toBeInViewport({ ratio: 1 });
   await expect(alert).toContainText(connectionId.slice(0, 8));
-  expect(reports).toBe(1);
-  await peer.evaluate(remote => remote.pc.close());
+  expect(reports).toBe(native ? 2 : 1);
+  await peer.evaluate(remote => { remote.audio.pause(); remote.audio.srcObject = null; remote.pc.close(); });
 });
 
 test("updates camera and speech settings for GPT Live in the demo", async ({ page }) => {

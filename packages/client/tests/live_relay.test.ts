@@ -76,6 +76,64 @@ beforeEach(()=>{
 afterEach(()=>{vi.unstubAllGlobals();vi.useRealTimers();});
 
 describe('relay transport',()=>{
+ it('reports the relay handshake, playback recovery and first PCM frame sent for a granted startup',async()=>{
+  const upload=vi.fn<CaltraClient['reportLiveStartup']>(async()=>{});
+  const client={...transport(),reportLiveStartup:upload};
+  const grantId=crypto.randomUUID();
+  const start=client.startLiveRelay.getMockImplementation()!;
+  client.startLiveRelay.mockImplementationOnce(async(...args)=>({
+    ...await start(...args),diagnostics:{startup:true,enhanced_until:new Date(Date.now()+60_000).toISOString(),grant_id:grantId},
+  }));
+  const live=new CaltraLive(client,sessionId,()=>{});
+  await live.refresh();
+  await live.start();
+  const owner=live.owner!;
+  const socket=Socket.last;
+  Context.current.state='suspended';
+  socket.open();
+  socket.text({type:'accepted'});
+  Context.current.speak(0.5,4800);
+  expect(socket.frames(0x01)).toHaveLength(0);
+  socket.text({type:'ready',video:'available'});
+  await vi.waitFor(()=>expect(live.getSnapshot().playbackBlocked).toBe(true));
+  Context.current.speak(0.5,4800);
+  expect(socket.frames(0x01)).toHaveLength(1);
+  expect(upload).not.toHaveBeenCalled();
+  Context.current.state='running';
+  await live.play();
+  expect(upload).toHaveBeenCalledExactlyOnceWith(sessionId,owner,{
+    signal:'startup',connectionId:owner.connectionId,transport:'relay',grantId,outcome:'ready',
+    timings:{
+      microphoneMs:expect.any(Number),audioGraphMs:expect.any(Number),requestMs:expect.any(Number),
+      responseMs:expect.any(Number),relayOpenMs:expect.any(Number),relayAcceptedMs:expect.any(Number),
+      readyMs:expect.any(Number),firstOutboundMs:expect.any(Number),playbackBlockedMs:expect.any(Number),
+      playbackMs:expect.any(Number),elapsedMs:expect.any(Number),
+    },
+  });
+  await live.stop();
+  expect(upload).toHaveBeenCalledOnce();
+ });
+ it('marks a refused relay startup as failed without a readiness or outbound milestone',async()=>{
+  const upload=vi.fn<CaltraClient['reportLiveStartup']>(async()=>{});
+  const client={...transport(),reportLiveStartup:upload};
+  const start=client.startLiveRelay.getMockImplementation()!;
+  client.startLiveRelay.mockImplementationOnce(async(...args)=>({
+    ...await start(...args),diagnostics:{
+      startup:true,enhanced_until:new Date(Date.now()+60_000).toISOString(),grant_id:crypto.randomUUID(),
+    },
+  }));
+  const live=new CaltraLive(client,sessionId,()=>{});
+  await live.refresh();
+  await live.start();
+  Socket.last.open();
+  Socket.last.drop(4403);
+  await vi.waitFor(()=>expect(live.getSnapshot().status).toBe('idle'));
+  expect(upload).toHaveBeenCalledOnce();
+  const report=upload.mock.calls[0]![2];
+  expect(report).toMatchObject({outcome:'failed',timings:{relayOpenMs:expect.any(Number)}});
+  expect(report.timings).not.toHaveProperty('readyMs');
+  expect(report.timings).not.toHaveProperty('firstOutboundMs');
+ });
  it('reports the relay lifecycle without WebRTC counters when the start authorizes enhanced diagnostics',async()=>{
   const client=transport();
   const start=client.startLiveRelay.getMockImplementation()!;
