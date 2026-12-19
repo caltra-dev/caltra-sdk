@@ -11,9 +11,10 @@ const turnId = "60000000-0000-4000-8000-000000000001";
 class StubEventConnection implements AsyncIterable<CaltraSessionEvent> {
   private release?: () => void;
 
-  constructor(private readonly events: CaltraSessionEvent[]) {}
+  constructor(private readonly events: CaltraSessionEvent[], private readonly afterSend?: Promise<void>) {}
 
   async *[Symbol.asyncIterator](): AsyncIterator<CaltraSessionEvent> {
+    if (this.afterSend) await this.afterSend;
     for (const event of this.events) yield event;
     await new Promise<void>((resolve) => {
       this.release = resolve;
@@ -213,6 +214,8 @@ describe("CaltraSessionRuntime", () => {
     const calls: string[] = [];
     let historyLoads = 0;
     let metadataLoads = 0;
+    // The assistant reply belongs to this send, independent of how fast startup reads resolve.
+    const sent = Promise.withResolvers<void>();
     const connection = new StubEventConnection([
       {
         data: { message_id: assistantMessageId, session_id: sessionId, turn_id: turnId },
@@ -235,7 +238,7 @@ describe("CaltraSessionRuntime", () => {
         id: "stream:completed",
       },
       { data: { session_id: sessionId }, event: "session.updated", id: "metadata:1" },
-    ]);
+    ], sent.promise);
     const client = {
       invalidateToken: vi.fn(),
       openSessionEvents: vi.fn(async () => {
@@ -262,6 +265,7 @@ describe("CaltraSessionRuntime", () => {
       })),
       sendMessage: vi.fn(async () => {
         calls.push("send");
+        sent.resolve();
         return { message_id: userMessageId, turn_id: turnId };
       }),
     };

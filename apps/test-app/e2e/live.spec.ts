@@ -60,19 +60,37 @@ test("runs a stub Gemini Live call with camera and keeps voice controls independ
   await expect(composer.getByRole("button", { name: "Start Live", exact: true })).toBeEnabled();
 });
 
-for (const native of [true, false]) test(`reports a provider disconnect once via ${native ? "the Live API" : "the preview fallback"} and leaves a visible reference`, async ({ page }) => {
+for (const { source, native } of [
+  { source: "bootstrap", native: true },
+  { source: "standalone", native: true },
+  { source: "standalone", native: false },
+] as const) test(`uses ${source} Live settings and reports a provider disconnect via ${native ? "the Live API" : "the preview fallback"}`, async ({ page }) => {
   test.skip(process.env.CALTRA_DEMO_MODE === "real", "Uses a loopback WebRTC peer.");
   await page.setViewportSize({ width: 375, height: 812 });
   let connectionId = "";
   const grantId = crypto.randomUUID();
   let reports = 0;
+  let standaloneReads = 0;
   const settings = { enabled: true, model: "gpt-live-1.2", transport: "webrtc", video: true };
   page.on("request", request => { if (/\/(?:api\/live-diagnostics|live\/[^/]+\/diagnostics)$/u.test(request.url())) reports++; });
   // The stub only implements the relay. Answer the SDK's offer in this browser so
   // the actual WebRTC data channel and camera track exercise the GPT Live path.
+  await page.route("**/sessions/*/bootstrap?*", async route => {
+    const response = await route.fetch();
+    if (!response.ok()) return route.fulfill({ response });
+    const bootstrap = await response.json();
+    expect(route.request().headers()["x-caltra-live-transports"]).toBe("webrtc, relay, webrtc-dcid-4");
+    const live = source === "bootstrap" ? { ...settings, connection: null, webrtc_data_channel_id: 4 } : null;
+    await route.fulfill({ json: { ...bootstrap, live } });
+  });
   await page.route("**/sessions/*/live", async route => {
-    if (route.request().method() === "GET") return route.fulfill({ json: { ...settings, connection: null,
-      ...(native ? { webrtc_data_channel_id: 4 } : {}) } });
+    if (route.request().method() === "GET") {
+      standaloneReads++;
+      expect(route.request().headers()["x-caltra-live-transports"]).toBe("webrtc, relay");
+      return route.fulfill({ json: { ...settings, connection: null,
+        ...(native ? { webrtc_data_channel_id: 4 } : {}) } });
+    }
+    expect(standaloneReads).toBe(source === "bootstrap" ? 0 : 1);
     const { connection_id, sdp_offer } = route.request().postDataJSON();
     connectionId = connection_id;
     // The provider receives dcid independently from the browser's original SDP.

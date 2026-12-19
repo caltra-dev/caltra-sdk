@@ -20,7 +20,7 @@ const nativeComponents = { ComposerControls: () => <><ModelControls /><CaltraDic
 export function Chat({ client, session, localStub, connectionSettings }: {
   client: CaltraClient; session: CaltraSession; localStub: boolean; connectionSettings: ReactNode;
 }) {
-  const runtime = useMemo(() => client.createSessionRuntime({ sessionId: session.id, toolHistory: localStub ? "count" : "summary" }), [client, session.id, localStub]);
+  const runtime = useMemo(() => client.createSessionRuntime({ sessionId: session.id, toolHistory: "count" }), [client, session.id]);
   useEffect(() => {
     // Older servers only receive a summary via the demo. Avoid duplicating native API reports.
     const unsubscribe = runtime.live?.onDisconnect(report => {

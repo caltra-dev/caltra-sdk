@@ -20,7 +20,14 @@ export class CaltraClientTokenProvider {
     private readonly apiUrl: string,
     private readonly fetchImplementation: typeof fetch,
     private readonly provider: CaltraAuthorizationCodeProvider | CaltraAuthProvider,
+    private readonly syncIdentity?: () => void,
+    private readonly tokenReplaced?: (workspaceChanged: boolean) => void,
   ) {}
+
+  /** A transcript cannot grant itself access beyond the token refresh boundary. */
+  hasCurrentToken(identity?: string | null): boolean {
+    return this.session === identity && !!this.configuration && Date.now() < this.configuration.refreshAfter.getTime();
+  }
 
   async getToken(): Promise<string> {
     return (await this.getConfiguration()).clientToken;
@@ -36,6 +43,7 @@ export class CaltraClientTokenProvider {
     let sessionToken: string | undefined;
     let sessionKey: string | null | undefined;
     if (provider?.getSessionKey) {
+      this.syncIdentity?.();
       sessionKey = provider.getSessionKey();
     } else if (provider) {
       try {
@@ -61,7 +69,9 @@ export class CaltraClientTokenProvider {
       if (this.pending !== pending || (provider?.getSessionKey && provider.getSessionKey() !== sessionKey)) {
         throw new Error("The session changed while authorizing the Caltra workspace.");
       }
+      const previous = this.configuration;
       this.configuration = result;
+      if (previous) this.tokenReplaced?.(previous.workspaceId !== result.workspaceId);
       return result;
     }).finally(() => {
       if (this.pending === pending) this.pending = undefined;

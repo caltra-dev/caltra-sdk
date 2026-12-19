@@ -76,6 +76,7 @@ export class CaltraLive {
   private peer?:RTCPeerConnection;private stream?:MediaStream;private audio?:HTMLAudioElement;private channel?:RTCDataChannel;
   private playbackMeter?:AnalyserNode;private audioContext?:AudioContext;private frame?:number;private abort?:AbortController;
   private pending?:Promise<void>;private stopping?:Promise<void>;private generation=0;private lastSpeakerAt=0;private readiness?:ReturnType<typeof setTimeout>;private disconnected?:ReturnType<typeof setTimeout>;
+  private connectionRequest=0;
   private relay?:CaltraLiveRelay;private pcm?:CaltraLivePcmAudio;private videoAvailable=false;private videoAttempt=0;private watchingCameras=false;
   private videoSender?: RTCRtpSender;
   private videoNegotiated=false;
@@ -96,18 +97,30 @@ export class CaltraLive {
     this.disconnectListeners.add(listener);
     return ()=>{this.disconnectListeners.delete(listener);};
   }
-  async refresh():Promise<void> { await this.refreshConnection(); }
+  async refresh(signal?: AbortSignal):Promise<void> { await this.refreshConnection(false, signal); }
 
-  private async refreshConnection(finishing=false):Promise<boolean> {
+  /** Reuses an initial session read. Null asks for an independent Live read, while undefined skips hydration. */
+  async hydrate(initial: Promise<CaltraLiveResponse | null | undefined>, signal: AbortSignal): Promise<void> {
+    await this.refreshConnection(false, signal, initial);
+  }
+
+  private async refreshConnection(finishing=false, signal?: AbortSignal, initial?: Promise<CaltraLiveResponse | null | undefined>):Promise<boolean> {
     const generation=this.generation;
+    const request=++this.connectionRequest;
+    // Both the bootstrap and standalone reads can race a newer SSE invalidation or local call change.
+    const current=()=>generation===this.generation&&request===this.connectionRequest&&!signal?.aborted;
     try {
-      const { connection, enabled, transport = null, video, model = null, webrtc_data_channel_id } = await this.client.getLiveConnection(this.sessionId);
-      if(generation!==this.generation)return false;
+      const state=initial?await initial:null;
+      if(!current()||state===undefined)return false;
+      const response=state??await this.client.getLiveConnection(this.sessionId,signal);
+      if(!current())return false;
+      const { connection, enabled, transport = null, video, model = null, webrtc_data_channel_id } = response;
       this.negotiatedEvents=enabled===true&&transport==='webrtc'&&model==='gpt-live-1.2'&&webrtc_data_channel_id===4;
       const open = connection && ['starting','active','ending'].includes(connection.status);
       const relay=Boolean(this.client.startLiveRelay&&this.client.getLiveRelayAccess);
       const available=video===true&&(transport==='webrtc'||(transport==='relay'&&relay));
-      const idle=finishing||this.snapshot.status==='idle';
+      // An SSE refresh can supersede the final stop read after ownership was released.
+      const idle=finishing||this.snapshot.status==='idle'||(this.snapshot.status==='ending'&&!this.owner);
       // Only idle calls follow the latest settings. Reserved calls use their pinned media capability.
       if(idle){
         this.videoAvailable=available;
@@ -131,7 +144,7 @@ export class CaltraLive {
       return expectedClose;
     } catch {
       // Older APIs have no Live surface. Never reuse an unconfirmed channel hint.
-      if(generation===this.generation)this.negotiatedEvents=false;
+      if(current())this.negotiatedEvents=false;
     }
     return false;
   }

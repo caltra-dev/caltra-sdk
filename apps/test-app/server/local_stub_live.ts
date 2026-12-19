@@ -43,33 +43,47 @@ export class LocalStubLive {
     return this.liveSettings();
   }
 
+  /** Reads the current call and applies the same transport negotiation as the Client API. */
+  liveStatus(sessionId: string, headers: IncomingMessage["headers"]) {
+    const view = this.view(this.current(sessionId));
+    const header = headers["x-caltra-live-transports"];
+    const transports = (Array.isArray(header) ? header.join(",") : header ?? "").split(",").map(value => value.trim().toLowerCase());
+    return view.transport === "relay" && !transports.includes("relay") ? { ...view, enabled: false, video: false } : view;
+  }
+
   /** Handles GET/POST /live and POST /live/:id/stop; returns undefined for other routes. */
   respond(sessionId: string, suffix: string, method: string, headers: IncomingMessage["headers"], body: Record<string, unknown>): { status: number; body: unknown } | undefined {
-    const relay = this.settings.liveModel === "gemini-4-live";
-    const view = (call?: StubCall) => ({ enabled: true, transport: relay ? "relay" : "webrtc", video: call?.video ?? this.settings.videoEnabled, model: this.settings.liveModel,
-      connection: call ? { id: call.id, session_id: call.sessionId, status: call.status, state_revision: 1, created_at: call.createdAt, connected_at: call.createdAt, ended_at: call.status === "ended" ? new Date().toISOString() : null, end_code: call.endCode } : null });
-    const current = () => [...this.calls.values()].find(call => call.sessionId === sessionId && call.status === "active");
-    if (suffix === "/live" && method === "GET") return { status: 200, body: view(current()) };
+    if (suffix === "/live" && method === "GET") return { status: 200, body: this.liveStatus(sessionId, headers) };
     if (suffix === "/live" && method === "POST") {
-      if (!relay) return LocalStubLive.problem(409, "live_unavailable", "Local stub: GPT Live (WebRTC) is not simulated. Choose Gemini Live to try the relay.");
+      if (this.settings.liveModel !== "gemini-4-live") return LocalStubLive.problem(409, "live_unavailable", "Local stub: GPT Live (WebRTC) is not simulated. Choose Gemini Live to try the relay.");
       if (body.transport !== "relay") return LocalStubLive.problem(409, "live_transport_mismatch", "This runtime uses the relay transport.");
       const controlToken = headers["x-caltra-live-control-token"];
       const parsed = z.object({ connection_id: z.uuid() }).safeParse(body);
       if (!parsed.success || typeof controlToken !== "string" || !/^[a-f0-9]{64}$/u.test(controlToken)) return LocalStubLive.problem(400, "invalid_request", "connection_id and a control token are required.");
-      if (current()) return LocalStubLive.problem(409, "live_active", "Live is already active in another tab.");
+      if (this.current(sessionId)) return LocalStubLive.problem(409, "live_active", "Live is already active in another tab.");
       const call: StubCall = { id: parsed.data.connection_id, sessionId, controlToken, status: "active", endCode: null,
         createdAt: new Date().toISOString(), attached: false, video: this.settings.videoEnabled };
       this.calls.set(call.id, call);
-      return { status: 201, body: { ...view(call), relay_path: `/client/v1/sessions/${sessionId}/live/${call.id}/relay` } };
+      return { status: 201, body: { ...this.view(call), relay_path: `/client/v1/sessions/${sessionId}/live/${call.id}/relay` } };
     }
     const stop = /^\/live\/([^/]+)\/stop$/.exec(suffix);
     if (stop && method === "POST") {
       const call = this.calls.get(stop[1]!);
       if (!call || call.sessionId !== sessionId || call.controlToken !== headers["x-caltra-live-control-token"]) return LocalStubLive.problem(404, "live_not_found", "Unknown Live connection.");
       this.end(call, "user_stopped");
-      return { status: 200, body: view(call) };
+      return { status: 200, body: this.view(call) };
     }
     return undefined;
+  }
+
+  private current(sessionId: string) {
+    return [...this.calls.values()].find(call => call.sessionId === sessionId && call.status === "active");
+  }
+
+  private view(call?: StubCall) {
+    const transport = this.settings.liveModel === "gemini-4-live" ? "relay" : "webrtc";
+    return { enabled: true, transport, video: call?.video ?? this.settings.videoEnabled, model: this.settings.liveModel,
+      connection: call ? { id: call.id, session_id: call.sessionId, status: call.status, state_revision: 1, created_at: call.createdAt, connected_at: call.createdAt, ended_at: call.status === "ended" ? new Date().toISOString() : null, end_code: call.endCode } : null };
   }
 
   /** Accepts relay upgrades under the stub's mount path and leaves every other upgrade (Vite HMR) alone. */

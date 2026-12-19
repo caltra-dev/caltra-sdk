@@ -16,7 +16,7 @@ export function EarlierHistory({ session, labels }: { session: CaltraSessionRunt
   useEffect(() => {
     const target = sentinel.current;
     const viewport = target?.closest('[data-slot="aui_thread-viewport"]');
-    if (!automatic || !target || !viewport || !snapshot.hasOlderMessages || loading || snapshot.olderError) return;
+    if (!automatic || !target || !viewport || snapshot.connection !== "connected" || !snapshot.hasOlderMessages || loading || snapshot.olderError) return;
     let disposed = false;
     const observer = new IntersectionObserver(entries => {
       // A notification already queued at disconnect must not load another session/page.
@@ -26,7 +26,7 @@ export function EarlierHistory({ session, labels }: { session: CaltraSessionRunt
     }, { root: viewport, rootMargin: "256px 0px 0px 0px" });
     observer.observe(target);
     return () => { disposed = true; observer.disconnect(); };
-  }, [aui, automatic, session, snapshot.hasOlderMessages, snapshot.olderError, loading]);
+  }, [aui, automatic, session, snapshot.connection, snapshot.hasOlderMessages, snapshot.olderError, loading]);
 
   if (!snapshot.hasOlderMessages && !loading) return null;
   return <div ref={sentinel} data-slot="caltra-earlier-history" className="min-h-px shrink-0" aria-busy={loading}>
@@ -37,7 +37,7 @@ export function EarlierHistory({ session, labels }: { session: CaltraSessionRunt
     </div>}
     {(snapshot.olderError || !automatic) && <div className="flex justify-center pb-6">
       <ThreadPrimitive.LoadEarlier asChild>
-        <Button variant="ghost" size="sm">{snapshot.olderError ? labels.retry : labels.loadOlder}</Button>
+        <Button variant="ghost" size="sm" disabled={snapshot.connection !== "connected"}>{snapshot.olderError ? labels.retry : labels.loadOlder}</Button>
       </ThreadPrimitive.LoadEarlier>
     </div>}
   </div>;

@@ -2,12 +2,15 @@ import { demoQuestionMessageId, demoQuestionSessionId } from "../src/demo/questi
 import { z } from "zod";
 import { Readable } from "node:stream";
 import type { IncomingMessage, ServerResponse } from "node:http";
+import type { CaltraSessionHistoryInput } from "@caltra/client";
 import type { Plugin } from "vite";
 import { DemoClient, demoSessionId } from "../src/demo/client.js";
 import { LocalStubLive } from "./local_stub_live.js";
 
 /** In-process HTTP API simulator. The browser still uses the unmodified Caltra SDK transport. */
 export class LocalStub {
+  private static readonly BootstrapQuery = z.object({ include_tools: z.enum(["count", "summary"]).default("count") }).strict();
+  private static readonly attachmentSettings = { enabled: false };
   private readonly sessions = new Map([[demoQuestionSessionId, new DemoClient(demoQuestionSessionId)], [demoSessionId, new DemoClient()]]);
   private readonly live = new LocalStubLive();
   toVitePlugin(mountPath = "/"): Plugin {
@@ -57,15 +60,22 @@ export class LocalStub {
       request.resume();
       return json({ text: "" });
     }
-    if (suffix === "/attachments" && request.method === "GET") return json({ enabled: false });
+    if (suffix === "/attachments" && request.method === "GET") return json(LocalStub.attachmentSettings);
     if (suffix === "/model-choices" && request.method === "GET") return json(await client.getSessionModelChoices(id));
     if (!suffix && request.method === "GET") return json(await client.getSessionById(id));
+    if (suffix === "/bootstrap" && request.method === "GET") {
+      const { include_tools: tools } = LocalStub.BootstrapQuery.parse(Object.fromEntries(url.searchParams));
+      const [session, messages] = await Promise.all([
+        client.getSessionById(id),
+        this.historyPage(client, id, { tools, limit: 20 }, request.headers.accept),
+      ]);
+      return json({ session, messages, attachments: LocalStub.attachmentSettings, live: this.live.liveStatus(id, request.headers) });
+    }
     if (suffix === "/messages" && request.method === "GET") {
-      const page = await client.listSessionMessages(id, {
+      return json(await this.historyPage(client, id, {
         ...(url.searchParams.has("cursor") ? { cursor: url.searchParams.get("cursor")! } : {}),
         ...(url.searchParams.get("include_tools") === "count" ? { tools: "count" as const } : {}),
-      }, request.headers.accept?.split(",").some(value => value.trim() === "application/vnd.caltra.compaction-status+json") ?? false);
-      return json(page);
+      }, request.headers.accept));
     }
     if (suffix === "/messages" && request.method === "POST") {
       const queued = request.headers.accept?.split(",").some(value => value.trim() === "application/vnd.caltra.queued-message+json");
@@ -123,6 +133,7 @@ export class LocalStub {
       const stream = client.eventResponse({ signal: controller.signal, reasoning: Boolean(reasoning) });
       response.setHeader("content-type", "text/event-stream");
       response.setHeader("x-accel-buffering", "no");
+      if (suffix === "/events") response.setHeader("x-caltra-session-bootstrap", "1");
       response.flushHeaders();
       response.write(": connected\n\n");
       response.on("close", () => controller.abort());
@@ -131,6 +142,17 @@ export class LocalStub {
     }
     return json({ error: "Unsupported stub operation" }, 404);
   }
+
+  /** Applies the same transcript negotiation whether history loads alone or in bootstrap. */
+  private async historyPage(client: DemoClient, id: string, input: CaltraSessionHistoryInput, accept = "") {
+    const mediaTypes = accept.split(",").map(value => value.trim());
+    const page = await client.listSessionMessages(id, input, mediaTypes.includes("application/vnd.caltra.compaction-status+json"));
+    if (!mediaTypes.includes("application/vnd.caltra.message-parts+json")) {
+      for (const message of page.data) delete message.parts;
+    }
+    return page;
+  }
+
   private async body(request: IncomingMessage): Promise<Record<string, unknown>> {
     let content = "";
     for await (const chunk of request) { content += chunk; if (content.length > 65_536) throw new Error("Request too large"); }

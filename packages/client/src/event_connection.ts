@@ -13,6 +13,8 @@ const SessionUpdatedDataSchema = z.object({ session_id: z.string().uuid() }).str
 
 /** Converts one authenticated fetch response into validated Caltra lifecycle events. */
 export class CaltraSessionEventConnection implements AsyncIterable<CaltraSessionEvent> {
+  /** The API can serve an initial chat snapshot on this stream's server version. */
+  readonly supportsBootstrap: boolean;
   private readonly events: CaltraSessionEvent[] = [];
   private readonly waiters: Array<{
     reject: (reason: unknown) => void;
@@ -24,6 +26,7 @@ export class CaltraSessionEventConnection implements AsyncIterable<CaltraSession
 
   constructor(response: Response) {
     if (!response.body) throw new Error("Caltra's event response does not contain a body.");
+    this.supportsBootstrap = response.headers.get("x-caltra-session-bootstrap") === "1";
     this.reader = response.body.getReader();
     void this.read();
   }

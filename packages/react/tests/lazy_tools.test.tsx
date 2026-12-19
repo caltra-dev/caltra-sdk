@@ -6,31 +6,70 @@ import { CaltraChat } from "../src/ui/chat.js";
 beforeAll(() => { vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} }); Element.prototype.scrollTo = vi.fn(); });
 afterEach(cleanup);
 
-it("loads a count first, then summaries on group expansion and details on individual expansion", async () => {
+it("defaults to counts, loads group summaries on expansion, and loads details only for the selected call", async () => {
   const tool = { id: "call", name: "demo.echo", status: "completed" as const };
+  const ask = { id: "ask", name: "ask_user_questions", status: "completed" as const };
+  const liveTool = { id: "live", name: "demo.read", status: "running" as const };
+  const created_at = "2026-10-24T00:00:00Z";
+  const step = { role: "assistant", status: "completed", created_at, text: "" };
+  let releaseSummaries!: (groups: { data: { message_id: string; tool_calls: (typeof tool)[] }[] }) => void;
   const client = {
     openSessionEvents: async () => ({ async *[Symbol.asyncIterator]() { await new Promise(() => undefined); }, close: async () => undefined }),
-    listSessionMessages: vi.fn(async () => ({ data: [{ id: "step", role: "assistant", status: "completed",
-      text: "Answer", tool_call_count: 1, created_at: "2026-10-24T00:00:00Z" }], next_cursor: null })),
+    listSessionMessages: vi.fn(async () => ({ data: [
+      { ...step, id: "question-only", tool_call_count: 0, has_question_tool: true },
+      { ...step, id: "user", role: "user", text: "Go ahead" },
+      { ...step, id: "step", tool_call_count: 1, has_question_tool: true },
+      { ...step, id: "live", tool_call_count: 0, tool_calls: [liveTool] },
+      { ...step, id: "answer", text: "Answer" },
+    ], next_cursor: null })),
     getSessionById: async () => ({ id: "counted", is_running: false }),
-    listSessionToolSummaries: vi.fn(async () => ({ data: [{ message_id: "step", tool_calls: [tool] }] })),
-    getSessionToolDetails: vi.fn(async () => ({ ...tool, arguments: {}, result: "Deferred result" })),
+    listSessionToolSummaries: vi.fn(() => new Promise(resolve => { releaseSummaries = resolve; })),
+    getSessionToolDetails: vi.fn(async (_sessionId: string, _messageId: string, toolId: string) => ({
+      ...(toolId === "live" ? liveTool : tool),
+      arguments: {},
+      result: toolId === "live" ? "Live result" : "Deferred result",
+    })),
   };
-  const runtime = new CaltraSessionRuntime(client as never, "counted", { toolHistory: "count" });
-  await runtime.start();
-  const view = render(<CaltraChat runtime={runtime} />);
-  expect(screen.getByText("Answer")).toBeTruthy();
+  const view = render(<CaltraChat client={client as never} sessionId="counted" />);
+  await screen.findByText("Answer");
+  expect(view.container.querySelectorAll('[data-role="assistant"]')).toHaveLength(1);
   expect(client.listSessionMessages).toHaveBeenCalledWith("counted", { limit: 20, tools: "count" });
   expect(client.listSessionToolSummaries).not.toHaveBeenCalled();
+  expect(client.getSessionToolDetails).not.toHaveBeenCalled();
   expect(screen.queryByText(/demo.echo/)).toBeNull();
-  fireEvent.click(screen.getByRole("button", { name: "1 tool call" }));
-  const call = await screen.findByRole("button", { name: "Used tool: demo.echo" });
+  fireEvent.click(screen.getByRole("button", { name: "2 tool calls" }));
+  expect(screen.getByText("demo.read")).toBeTruthy();
   expect(client.listSessionToolSummaries).toHaveBeenCalledWith("counted", ["step"], expect.any(AbortSignal));
   expect(client.getSessionToolDetails).not.toHaveBeenCalled();
+  await act(async () => releaseSummaries({ data: [{ message_id: "step", tool_calls: [tool, ask] }] }));
+  expect(screen.queryByText("ask_user_questions")).toBeNull();
+  const call = screen.getByRole("button", { name: "Used tool: demo.echo" });
   fireEvent.click(call);
   expect(await screen.findByText(/Deferred result/)).toBeTruthy();
   expect(client.getSessionToolDetails).toHaveBeenCalledExactlyOnceWith("counted", "step", "call");
-  view.unmount(); await runtime.stop();
+  fireEvent.click(screen.getByRole("button", { name: /demo\.read/ }));
+  expect(await screen.findByText(/Live result/)).toBeTruthy();
+  expect(client.getSessionToolDetails).toHaveBeenLastCalledWith("counted", "live", "live");
+});
+
+it.each(["explicit summary", "custom renderer", "older transport"] as const)("keeps summary history for %s", async mode => {
+  const tool = { id: "call", name: "demo.echo", status: "completed" };
+  const client = {
+    openSessionEvents: async () => ({ async *[Symbol.asyncIterator]() { await new Promise(() => undefined); }, close: async () => undefined }),
+    listSessionMessages: vi.fn(async () => ({ data: [{ id: "step", role: "assistant", status: "completed",
+      text: "Saved answer", tool_calls: [tool], created_at: "2026-10-24T00:00:00Z" }], next_cursor: null })),
+    getSessionById: async () => ({ id: "session", is_running: false }),
+    listSessionToolSummaries: mode === "older transport" ? undefined : vi.fn(),
+    getSessionToolDetails: vi.fn(),
+  };
+  render(<CaltraChat client={client as never} sessionId="session"
+    toolHistory={mode === "explicit summary" ? "summary" : undefined}
+    components={mode === "custom renderer" ? { Tool: ({ toolName }) => <span>Custom: {toolName}</span> } : undefined} />);
+  fireEvent.click(await screen.findByRole("button", { name: "1 tool call" }));
+  expect(client.listSessionMessages).toHaveBeenCalledWith("session", { limit: 20 });
+  if (client.listSessionToolSummaries) expect(client.listSessionToolSummaries).not.toHaveBeenCalled();
+  if (mode === "custom renderer") expect(screen.getByText("Custom: demo.echo")).toBeTruthy();
+  else expect(screen.getByRole("button", { name: "Used tool: demo.echo" })).toBeTruthy();
 });
 
 it("keeps terminal status collapsed, fetches only on expansion, caches and retries reads", async () => {
