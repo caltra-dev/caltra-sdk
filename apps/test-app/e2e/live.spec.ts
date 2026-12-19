@@ -82,7 +82,7 @@ for (const native of [true, false]) test(`reports a provider disconnect once via
       });
       return remote.pc.localDescription!.sdp;
     }, sdp_offer);
-    const diagnostics = native ? { enhanced_until: new Date(Date.now() + 60_000).toISOString(), grant_id: grantId, startup: true } : undefined;
+    const diagnostics = native ? { enhanced_until: new Date(Date.now() + 60_000).toISOString(), grant_id: grantId, startup: true, webrtc_startup: true } : undefined;
     await route.fulfill({ json: { ...settings, diagnostics, sdp_answer: answer, connection: {
       id: connectionId, session_id: session.split("=")[1], status: "active", state_revision: 1,
       created_at: new Date().toISOString(), connected_at: new Date().toISOString(), ended_at: null, end_code: null,
@@ -92,7 +92,8 @@ for (const native of [true, false]) test(`reports a provider disconnect once via
   await page.route("**/live/*/diagnostics", route => route.fulfill({ status: 204 }));
   await page.route("**/live/*/video-usage", route => route.fulfill({ status: 204 }));
   await page.goto(session);
-  const peer = await page.evaluateHandle(() => {
+  const providerDelayMs = native ? 500 : 0;
+  const peer = await page.evaluateHandle((delayMs) => {
     const remote = { pc: new RTCPeerConnection(), channel: null as RTCDataChannel | null, audio: new Audio() };
     // Chromium only decodes the received samples when a sink consumes the stream.
     remote.pc.ontrack = ({ track }) => {
@@ -102,10 +103,11 @@ for (const native of [true, false]) test(`reports a provider disconnect once via
     };
     remote.pc.ondatachannel = ({ channel }) => {
       remote.channel = channel;
-      channel.send(JSON.stringify({ type: "session.started" }));
+      // Separate a known provider wait from the actual loopback transport handshake.
+      window.setTimeout(() => channel.send(JSON.stringify({ type: "session.started" })), delayMs);
     };
     return remote;
-  });
+  }, providerDelayMs);
   const start = page.locator(".aui-composer-root").getByRole("button", { name: "Start Live", exact: true });
   const startup = native ? page.waitForRequest("**/live/*/diagnostics") : undefined;
   await start.click();
@@ -115,8 +117,12 @@ for (const native of [true, false]) test(`reports a provider disconnect once via
       signal: "startup", connectionId, grantId, transport: "webrtc", outcome: "ready",
       timings: { microphoneMs: expect.any(Number), offerMs: expect.any(Number), iceMs: expect.any(Number),
         fetchMs: expect.any(Number), responseMs: expect.any(Number), remoteDescriptionMs: expect.any(Number),
+        iceConnectedMs: expect.any(Number), dtlsConnectedMs: expect.any(Number),
+        dataChannelOpenMs: expect.any(Number), firstMessageMs: expect.any(Number),
         readyMs: expect.any(Number), firstOutboundMs: expect.any(Number) },
     });
+    expect(report.timings.firstMessageMs - report.timings.dataChannelOpenMs).toBeGreaterThanOrEqual(providerDelayMs - 100);
+    expect(report.timings.readyMs).toBeGreaterThanOrEqual(report.timings.firstMessageMs);
     expect(report.timings.readyMs).toBeGreaterThanOrEqual(report.timings.responseMs);
     expect(report.timings.fetchMs).toBeGreaterThanOrEqual(Math.max(report.timings.microphoneMs, report.timings.iceMs));
   }

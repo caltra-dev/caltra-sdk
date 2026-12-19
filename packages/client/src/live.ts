@@ -16,7 +16,7 @@ export const LiveResponseSchema=z.object({enabled:z.boolean().optional(),sdp_ans
 }).nullable(),
   // Only a successful start can authorize reporting. Invalid or missing hints never block calls.
   diagnostics:z.object({enhanced_until:z.iso.datetime({offset:true}).nullable(),grant_id:z.uuidv4().nullish().catch(undefined),
-    startup:z.boolean().optional().catch(undefined)}).optional().catch(undefined),
+    startup:z.boolean().optional().catch(undefined),webrtc_startup:z.boolean().optional().catch(undefined)}).optional().catch(undefined),
   // Optional so responses from servers that predate relay calls still parse.
   transport:z.enum(['webrtc','relay']).nullable().optional(),video:z.boolean().optional(),model:z.string().nullable().optional(),relay_path:z.string().optional()});
 export type CaltraLiveResponse=z.infer<typeof LiveResponseSchema>;
@@ -166,10 +166,13 @@ export class CaltraLive {
       if(!this.videoAvailable)this.resetVideo();
       if(result.model!==undefined)this.update({model:result.model});
       this.waitForReadiness(generation,startup);
-      await peer.setRemoteDescription({type:'answer',sdp:result.sdp_answer});
+      const applyingAnswer=peer.setRemoteDescription({type:'answer',sdp:result.sdp_answer});
+      startup.sampleWebRtc(peer,this.channel);
+      await applyingAnswer;
       // Stopping while the browser applies SDP must not restart audio or its meter.
       if(generation!==this.generation)return;
       startup.record('remoteDescriptionMs');
+      startup.sampleWebRtc(peer,this.channel);
       if(videoTransceiver&&this.videoAvailable) {
         this.videoNegotiated=videoTransceiver.currentDirection==='sendonly'||videoTransceiver.currentDirection==='sendrecv';
         if(!this.videoNegotiated) {
@@ -235,6 +238,7 @@ export class CaltraLive {
       catch { this.videoAvailable=false;this.resetVideo(); }
     }
     const channel=peer.createDataChannel('oai-events');this.channel=channel;
+    startup.observeWebRtc(peer,channel);
     channel.onclose=()=>void this.lost(generation,'channel-closed');
     channel.onerror=()=>void this.lost(generation,'channel-error');
     channel.onmessage=event=>{if(generation===this.generation)this.receive(event.data);};
