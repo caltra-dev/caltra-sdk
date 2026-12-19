@@ -24,6 +24,7 @@ import { italian } from "./italian-labels.js";
 import { LazyTool } from "./lazy_tool.js";
 import { CountedTools } from "./counted_tools.js";
 import { EarlierHistory } from "./earlier_history.js";
+import { useCachedViewportProps } from "./viewport_scroll.js";
 import { ToolFallback } from "./upstream/components/assistant-ui/elements/tool-fallback.aui.js";
 import { Thread, AssistantMessage, UserMessage, ThreadWelcome, ThreadHistorySkeleton, Composer, type ThreadComponents } from "./upstream/components/assistant-ui/elements/thread.aui.js";
 import { ThreadLocaleProvider, ThreadTextOverrides, type ThreadLocale, type ThreadLabel } from "./upstream/lib/thread-i18n.js";
@@ -161,9 +162,10 @@ function ChatSession(props: CaltraChatProps) {
   const toolSettings = useMemo(() => ({ labels, session, Tool: components.Tool, Question: components.Question, locale: props.locale,
     reasoningDisplay: hidden ? "hidden" as const : (props.reasoningDisplay ?? "auto"), Reasoning: components.Reasoning }),
   [labels, session, components.Tool, components.Question, components.Reasoning, hidden, props.reasoningDisplay, props.locale]);
+  const viewportProps = useCachedViewportProps(session, slotProps.viewport);
   const thread = useMemo(() => <Thread components={nativeComponents} autoFocus={props.autoFocus} rootStyle={threadStyle}
-    viewportProps={slotProps.viewport} composerInputProps={slotProps.composerInput} submitMode={submitMode} />,
-  [nativeComponents, props.autoFocus, slotProps.viewport, slotProps.composerInput, submitMode]);
+    viewportProps={viewportProps} composerInputProps={slotProps.composerInput} submitMode={submitMode} />,
+  [nativeComponents, props.autoFocus, viewportProps, slotProps.composerInput, submitMode]);
   const Connection = components.Connection ?? CaltraConnection;
   const startWithVideo=props.live?.startWithVideo===true;
   const liveContext=useMemo(()=>({live:session.live,Controls:components.ComposerControls,startWithVideo,labels}),[session.live,components.ComposerControls,startWithVideo,labels]);
