@@ -76,6 +76,23 @@ beforeEach(()=>{
 afterEach(()=>{vi.unstubAllGlobals();vi.useRealTimers();});
 
 describe('relay transport',()=>{
+ it('reports the relay lifecycle without WebRTC counters when the start authorizes enhanced diagnostics',async()=>{
+  const client=transport();
+  const start=client.startLiveRelay.getMockImplementation()!;
+  client.startLiveRelay.mockImplementationOnce(async(...args)=>({
+    ...await start(...args),diagnostics:{enhanced_until:new Date(Date.now()+60_000).toISOString()},
+  }));
+  const upload=vi.fn(async()=>{});
+  const transportWithReports={...client,reportLiveDisconnect:upload};
+  const {live,socket}=await call(transportWithReports);
+  const owner=live.owner!;
+  await live.startVideo();
+  socket.text({type:'ended',end_code:'provider_error'});
+  expect(upload).toHaveBeenCalledWith(sessionId,owner,expect.objectContaining({
+    signal:'relay-ended',transport:'relay',video:'on',
+    events:expect.arrayContaining([expect.objectContaining({kind:'camera',video:'on',rttMs:null,peer:null})]),
+  }));
+ });
  it('authenticates first, then streams microphone PCM16 at 16 kHz with the audio tag',async()=>{
   const {live,socket}=await call();
   expect(socket.url).toBe(`wss://api.test/client/v1/sessions/${sessionId}/live/${live.owner!.connectionId}/relay`);

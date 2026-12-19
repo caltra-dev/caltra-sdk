@@ -43,13 +43,13 @@ test("runs a stub Gemini Live call with camera and keeps voice controls independ
   await expect(composer.getByRole("button", { name: "Start Live", exact: true })).toBeEnabled();
 });
 
-test("reports a provider disconnect once and leaves a visible reference after full-screen video closes", async ({ page }) => {
+for (const native of [true, false]) test(`reports a provider disconnect once via ${native ? "the Live API" : "the preview fallback"} and leaves a visible reference`, async ({ page }) => {
   test.skip(process.env.CALTRA_DEMO_MODE === "real", "Uses a loopback WebRTC peer.");
   await page.setViewportSize({ width: 375, height: 812 });
   let connectionId = "";
   let reports = 0;
   const settings = { enabled: true, model: "gpt-live-1.2", transport: "webrtc", video: true };
-  page.on("request", request => { if (request.url().endsWith("/api/live-diagnostics")) reports++; });
+  page.on("request", request => { if (/\/(?:api\/live-diagnostics|live\/[^/]+\/diagnostics)$/u.test(request.url())) reports++; });
   // The stub only implements the relay. Answer the SDK's offer in this browser so
   // the actual WebRTC data channel and camera track exercise the GPT Live path.
   await page.route("**/sessions/*/live", async route => {
@@ -64,12 +64,14 @@ test("reports a provider disconnect once and leaves a visible reference after fu
       });
       return remote.pc.localDescription!.sdp;
     }, sdp_offer);
-    await route.fulfill({ json: { ...settings, sdp_answer: answer, connection: {
+    const diagnostics = native ? { enhanced_until: new Date(Date.now() + 60_000).toISOString() } : undefined;
+    await route.fulfill({ json: { ...settings, diagnostics, sdp_answer: answer, connection: {
       id: connectionId, session_id: session.split("=")[1], status: "active", state_revision: 1,
       created_at: new Date().toISOString(), connected_at: new Date().toISOString(), ended_at: null, end_code: null,
     } } });
   });
   await page.route("**/live/*/stop", route => route.fulfill({ json: { ...settings, connection: null } }));
+  await page.route("**/live/*/diagnostics", route => route.fulfill({ status: 204 }));
   await page.route("**/live/*/video-usage", route => route.fulfill({ status: 204 }));
   await page.goto(session);
   const peer = await page.evaluateHandle(() => {
@@ -85,7 +87,7 @@ test("reports a provider disconnect once and leaves a visible reference after fu
   await page.getByRole("button", { name: "Start video" }).click({ timeout: 15_000 });
   const camera = page.getByRole("dialog", { name: "Live camera" });
   await expect(camera).toBeVisible();
-  const logged = page.waitForResponse("**/api/live-diagnostics", { timeout: 10_000 });
+  const logged = page.waitForResponse(native ? "**/live/*/diagnostics" : "**/api/live-diagnostics", { timeout: 10_000 });
   await peer.evaluate(remote => remote.channel!.send(JSON.stringify({ type: "session.closed", detail: "private" })));
   const response = await logged;
   expect(response.status()).toBe(204);
@@ -93,6 +95,12 @@ test("reports a provider disconnect once and leaves a visible reference after fu
     connectionId, signal: "provider-closed", video: "on", transport: "webrtc", channel: "open",
   });
   expect(response.request().postData()).not.toContain("private");
+  if (native) {
+    expect(response.request().postDataJSON().events).toEqual(expect.arrayContaining([
+      expect.objectContaining({ kind: "active" }), expect.objectContaining({ kind: "camera", video: "on" }),
+      expect.objectContaining({ kind: "disconnect", peer: "connected" }),
+    ]));
+  } else expect(response.request().postDataJSON()).not.toHaveProperty("events");
   await expect(camera).toBeHidden();
   await expect(start).toBeEnabled();
   const alert = page.getByRole("alert");

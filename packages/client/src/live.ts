@@ -7,11 +7,14 @@ import { CaltraLivePcmAudio } from './live_audio.js';
 import { CaltraLiveRelay, type CaltraLiveRelayClose, type CaltraLiveRelayEvent } from './live_relay.js';
 import { CaltraLiveVideoUsage } from './live_video_usage.js';
 import { LiveDisconnectCode, type CaltraLiveDisconnect } from './live_disconnect.js';
+import { CaltraLiveDiagnostics } from './live_diagnostics.js';
 
 export const LiveResponseSchema=z.object({enabled:z.boolean().optional(),sdp_answer:z.string().nullable().optional(),connection:z.object({
   id:z.string().uuid(),session_id:z.string().uuid(),status:z.enum(['starting','active','ending','ended','failed']),state_revision:z.number(),
   created_at:z.string(),connected_at:z.string().nullable(),ended_at:z.string().nullable(),end_code:z.string().nullable(),
 }).nullable(),
+  // Only a successful start can authorize reporting. Invalid or missing hints never block calls.
+  diagnostics:z.object({enhanced_until:z.iso.datetime({offset:true}).nullable()}).optional().catch(undefined),
   // Optional so responses from servers that predate relay calls still parse.
   transport:z.enum(['webrtc','relay']).nullable().optional(),video:z.boolean().optional(),model:z.string().nullable().optional(),relay_path:z.string().optional()});
 export type CaltraLiveResponse=z.infer<typeof LiveResponseSchema>;
@@ -40,7 +43,7 @@ export interface CaltraLiveSnapshot {
   cameraZoom?:CameraZoom;
 }
 type Transport=Pick<CaltraClient,'getLiveConnection'|'startLiveConnection'|'stopLiveConnection'>
-  & Partial<Pick<CaltraClient,'startLiveRelay'|'getLiveRelayAccess'|'reportLiveVideoUsage'>>;
+  & Partial<Pick<CaltraClient,'startLiveRelay'|'getLiveRelayAccess'|'reportLiveVideoUsage'|'reportLiveDisconnect'>>;
 export interface CaltraLiveStartOptions {
   /** Ask for the camera as the call starts when the runtime allows video. */
   video?:boolean;
@@ -60,6 +63,8 @@ export class CaltraLive {
   private readonly listeners=new Set<()=>void>();
   private readonly disconnectListeners=new Set<(event:CaltraLiveDisconnect)=>void>();
   private loss?:CaltraLiveDisconnect;
+  private diagnostics?:CaltraLiveDiagnostics;
+  private reporting=false;
   private startedAt=0;
   private peer?:RTCPeerConnection;private stream?:MediaStream;private audio?:HTMLAudioElement;private channel?:RTCDataChannel;
   private playbackMeter?:AnalyserNode;private audioContext?:AudioContext;private frame?:number;private abort?:AbortController;
@@ -77,7 +82,9 @@ export class CaltraLive {
   constructor(private readonly client:Transport,private readonly sessionId:string,private readonly ownerChanged:()=>void) {}
   readonly subscribe=(listener:()=>void)=>{this.listeners.add(listener);return()=>this.listeners.delete(listener);};
   readonly getSnapshot=()=>this.snapshot;
-  /** Listen for unexpected call loss only. The SDK never uploads diagnostics itself. */
+  /** Indicates whether this call uses the authenticated API for automatic disconnect reports. */
+  get reportsDisconnect():boolean { return this.reporting; }
+  /** Observe the compact summary only. Enhanced event history stays private to the API transport. */
   onDisconnect(listener:(event:CaltraLiveDisconnect)=>void):()=>void {
     this.disconnectListeners.add(listener);
     return ()=>{this.disconnectListeners.delete(listener);};
@@ -168,6 +175,7 @@ export class CaltraLive {
       if(generation!==this.generation)return;
       this.ownerChanged();
       if(result.connection?.status!=='active'||!result.sdp_answer)throw new Error('Live could not start. Please retry once the connection has closed.');
+      this.configureDiagnostics(result);
       this.videoAvailable=Boolean(this.videoSender&&result.video===true);
       if(!this.videoAvailable)this.resetVideo();
       if(result.model!==undefined)this.update({model:result.model});
@@ -216,6 +224,7 @@ export class CaltraLive {
       if(generation!==this.generation)return;
       this.ownerChanged();
       if(result.connection?.status!=='active'||!result.relay_path)throw new Error('Live could not start. Please retry once the connection has closed.');
+      this.configureDiagnostics(result);
       if(result.model!==undefined)this.update({model:result.model});
       if(result.video!==undefined)this.setRelayVideoAvailable(result.video);
       if(result.video===true)requestCamera();
@@ -288,8 +297,14 @@ export class CaltraLive {
     }
     await this.lost(this.generation,reason.kind==='refused'?'relay-refused':'relay-lost');
   }
+  private configureDiagnostics(result:CaltraLiveResponse):void {
+    if(!result.diagnostics||!this.client.reportLiveDisconnect||result.connection?.id!==this.owner?.connectionId)return;
+    this.reporting=true;
+    this.diagnostics=CaltraLiveDiagnostics.start(result.diagnostics.enhanced_until,this.getSnapshot,this.peer,this.channel);
+  }
   private captureLoss(signal:CaltraLiveDisconnect['signal']):void {
     if(this.loss||!this.owner)return;
+    this.diagnostics?.freeze();
     this.loss={
       connectionId:this.owner.connectionId,signal,transport:this.snapshot.transport??'webrtc',
       video:this.snapshot.video,peer:this.peer?.connectionState??null,ice:this.peer?.iceConnectionState??null,
@@ -309,9 +324,16 @@ export class CaltraLive {
       ?'The Live call ended unexpectedly.':'The Live connection was lost.';
     this.update({error:message+' Start Live again to reconnect.'+reference});
     if(!this.loss)return;
+    if(this.reporting&&this.owner)void this.uploadLoss(this.owner,this.loss);
     for(const listener of this.disconnectListeners){
       try { listener({...this.loss}); } catch { /* Reporting must never block media cleanup. */ }
     }
+  }
+  private async uploadLoss(owner:CaltraLiveOwner,loss:CaltraLiveDisconnect):Promise<void> {
+    try {
+      const events=this.diagnostics?.events();
+      await this.client.reportLiveDisconnect?.(this.sessionId,owner,{...loss,...(events?{events}:{})});
+    } catch { /* Even a synchronous failure from a custom transport must not interrupt cleanup. */ }
   }
   private async lost(generation:number,signal:CaltraLiveDisconnect['signal']):Promise<void> {
     if(generation!==this.generation||this.loss)return;
@@ -519,6 +541,7 @@ export class CaltraLive {
     return Math.min(1, Math.sqrt(sum / samples.length) * 4);
   }
   private cleanup(peerAwaitingStats?:RTCPeerConnection):void {
+    this.diagnostics?.close();this.diagnostics=undefined;this.reporting=false;
     clearTimeout(this.readiness);clearTimeout(this.disconnected);
     if(this.frame!==undefined)cancelAnimationFrame(this.frame);void this.audioContext?.close();this.audioContext=undefined;this.playbackMeter=undefined;
     this.stream?.getTracks().forEach(track=>track.stop());this.stream=undefined;
@@ -532,5 +555,14 @@ export class CaltraLive {
     this.relay?.close();this.relay=undefined;this.pcm?.close();this.pcm=undefined;
     this.setVideoError(null);
   }
-  private update(update:Partial<CaltraLiveSnapshot>):void {this.snapshot={...this.snapshot,...update};for(const listener of this.listeners)listener();}
+  private update(update:Partial<CaltraLiveSnapshot>):void {
+    const previous=this.snapshot;
+    this.snapshot={...previous,...update};
+    if(this.diagnostics){
+      if(previous.status!=='active'&&this.snapshot.status==='active')this.diagnostics.record('active');
+      if(previous.video!==this.snapshot.video)this.diagnostics.record('camera');
+      if(previous.muted!==this.snapshot.muted)this.diagnostics.record('microphone');
+    }
+    for(const listener of this.listeners)listener();
+  }
 }
