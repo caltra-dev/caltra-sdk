@@ -47,7 +47,10 @@ function fixture(initiallyRunning = false) {
     })),
     getSessionReasoning: vi.fn(async () => ({
       message_id: "analysis-step", stream_id: "stream", sequence: 1, status: running ? "streaming" : "completed",
-      parts: [{ position: 0, text: "**Counting the patterns**\n\nCompare the independent totals.", status: running ? "streaming" : "completed" }],
+      parts: [
+        { position: 0, text: "**Counting the patterns**\n\nCompare the independent totals.", status: "completed" },
+        { position: 1, text: "**Verifying the gap count**", status: running ? "streaming" : "completed" },
+      ],
     })),
     listSessionMessages: vi.fn(async () => ({
       data: [user, step(), ...(!running ? [finalAnswer()] : [])], next_cursor: null,
@@ -85,6 +88,7 @@ describe("turn activity", () => {
       const summaryHeading = await screen.findByText("Counting the patterns");
       expect(summaryHeading.tagName).toBe("STRONG");
       expect(screen.getByText("Compare the independent totals.")).toBeTruthy();
+      expect(screen.queryByText("Verifying the gap count")).toBeNull();
       expect(screen.getByText("I’ll verify the count with a tool.")).toBeTruthy();
       const tool = await screen.findByRole("button", { name: "Used tool: demo.calculate" });
       expect(client.getSessionToolDetails).not.toHaveBeenCalled();
@@ -100,7 +104,7 @@ describe("turn activity", () => {
     await runtime.start();
     try {
       render(<CaltraChat runtime={runtime} />);
-      const liveTitle = await screen.findByText("Counting the patterns");
+      const liveTitle = await screen.findByText("Verifying the gap count");
       const marker = screen.getByLabelText("Assistant is working");
       expect(marker.textContent).toBe("●");
       expect(marker.nextElementSibling).toBe(liveTitle);
@@ -112,13 +116,14 @@ describe("turn activity", () => {
       await act(async () => complete());
       const disclosure = await screen.findByRole("button", { name: "Worked for 7s" });
       expect(screen.queryByLabelText("Assistant is working")).toBeNull();
-      expect(screen.queryByText("Counting the patterns")).toBeNull();
+      expect(screen.queryByText("Verifying the gap count")).toBeNull();
       expect(screen.getByText("The result is 132.")).toBeTruthy();
 
       fireEvent.click(disclosure);
       const activity = disclosure.closest(".caltra-turn-activity") as HTMLElement;
       expect((await within(activity).findByText("Counting the patterns")).tagName).toBe("STRONG");
       expect(within(activity).getByText("Compare the independent totals.")).toBeTruthy();
+      expect(within(activity).queryByText("Verifying the gap count")).toBeNull();
       expect(client.openSessionReasoningEvents).toHaveBeenCalledTimes(1);
     } finally { await runtime.stop(); }
   });

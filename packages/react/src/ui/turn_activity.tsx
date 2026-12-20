@@ -69,12 +69,18 @@ function TurnReasoning({ session, messageId, labels }: {
   labels: CaltraChatLabels;
 }) {
   const reasoning = useCaltraReasoning(session, messageId, true);
+  // Providers can send a short formatted title on its own for the live indicator.
+  // Keep the full summary when the same part also includes a body.
+  const summaries = reasoning.parts.filter(part => !standaloneStatusHeading.test(part.text.trim()));
+  if (!summaries.length && !reasoning.loading && !reasoning.error) return null;
   return <section aria-label={labels.thought} className="space-y-1">
-    {reasoning.loading && !reasoning.parts.length && <DetailsLoading label={labels.reasoningLoading} />}
+    {reasoning.loading && !summaries.length && <DetailsLoading label={labels.reasoningLoading} />}
     {reasoning.error && <div role="alert">{labels.reasoningFailed} <button type="button" onClick={() => void reasoning.retry()}>{labels.retry}</button></div>}
-    {reasoning.parts.map(part => <ActivityMarkdown key={part.position} text={part.text} />)}
+    {summaries.map(part => <ActivityMarkdown key={part.position} text={part.text} />)}
   </section>;
 }
+
+const standaloneStatusHeading = /^(?:#{1,6}[ \t]+[^\r\n]{1,90}|\*\*[^*\r\n]{1,90}\*\*|__[^_\r\n]{1,90}__)$/;
 
 function ActivityMarkdown({ text }: { text: string }) {
   return <div className="caltra-activity-markdown wrap-break-word">
