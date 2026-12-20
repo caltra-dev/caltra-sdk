@@ -12,6 +12,7 @@
     "dev": "rsbuild dev --no-env --config-loader jiti",
     "test": "vitest run tests",
     "test:e2e": "playwright test",
+    "test:e2e:stub": "playwright test --config playwright.stub.config.ts",
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
