@@ -133,6 +133,26 @@ describe("tool step projection", () => {
       caltraReasoningMessages: [{ messageId: "one", status: "completed" }, { messageId: "two", status: "streaming" }],
     });
   });
+
+  it("keeps activity in one disclosure when a steering message splits the assistant rows", () => {
+    const projection = new MessageProjection(undefined, { turnActivity: true });
+    const turn = { id: "turn", started_at: "2026-10-24T00:00:00Z", completed_at: "2026-10-24T00:00:07Z", commentary: "" };
+    const progress = step("progress", { reasoning: { status: "completed" }, turn_activity: { ...turn, commentary: "Checking records" } });
+    const steer = step("steer", { role: "user", text: "Use the archived records", tool_calls: undefined });
+    const answer = step("answer", { text: "Here is the result", tool_calls: undefined, turn_activity: turn });
+    const result = projection.project([progress, steer, answer]);
+
+    expect(result[0]?.content).toEqual([]);
+    expect(result[1]?.content).toEqual([{ type: "text", text: steer.text }]);
+    expect(result[2]?.content).toEqual([
+      { type: "data", id: "turn", name: "caltra-turn-activity", data: {
+        id: "turn", startedAt: turn.started_at, completedAt: turn.completed_at,
+        steps: [{ messageId: "progress", reasoning: true, commentary: "Checking records",
+          tools: { messageId: "progress", count: 1, status: "completed", toolCalls: progress.tool_calls } }],
+      } },
+      { type: "text", text: answer.text },
+    ]);
+  });
 });
 
 it("keeps a compaction notice inline without marking the assistant response failed", () => {

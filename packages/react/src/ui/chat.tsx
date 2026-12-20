@@ -14,7 +14,7 @@ import {
 import { TriangleAlert } from "lucide-react";
 import { createContext, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentType, type ComponentPropsWithoutRef, type CSSProperties } from "react";
 import { CaltraSessionRuntime, type CaltraMessageContext, type CaltraQuestionAnswersPart, type CaltraSessionMessage } from "@caltra/client";
-import { useAssistantUiRuntime, useCaltraReasoningMessages, type CaltraPhotoUploadOptions, type CountedToolMessage } from "@caltra/assistant-ui";
+import { useAssistantUiRuntime, useCaltraReasoningMessages, type CaltraPhotoUploadOptions, type CountedToolMessage, type TurnActivity } from "@caltra/assistant-ui";
 import { type UseCaltraRuntimeOptions, type UseCaltraRuntimeResult } from "../use_caltra_runtime.js";
 import { caltraThemes, type CaltraColorMode, type CaltraTheme, type CaltraThemeName } from "../themes/index.js";
 import { themeStyle, type CaltraChatStyle } from "./theme_style.js";
@@ -23,6 +23,7 @@ import { italian } from "./italian-labels.js";
 
 import { LazyTool } from "./lazy_tool.js";
 import { CountedTools } from "./counted_tools.js";
+import { LiveThinkingDescription, TurnActivityView } from "./turn_activity.js";
 import { EarlierHistory } from "./earlier_history.js";
 import { useCachedViewportProps } from "./viewport_scroll.js";
 import { ToolFallback } from "./upstream/components/assistant-ui/elements/tool-fallback.aui.js";
@@ -132,7 +133,9 @@ function ChatSession(props: CaltraChatProps) {
     return () => { void session.stop(); };
   }, [session, props.runtime]);
   const snapshot = useSyncExternalStore(session.subscribe, session.getSnapshot, session.getSnapshot);
-  const runtime = useAssistantUiRuntime(session, { getContext: props.getContext, initializing: props.initializing, questionParts: true, compactionParts: true, photoUpload: props.photoUpload });
+  const turnActivity = !components.Message && !components.Reasoning && !components.Tool;
+  const runtime = useAssistantUiRuntime(session, { getContext: props.getContext, initializing: props.initializing,
+    questionParts: true, compactionParts: true, turnActivity, photoUpload: props.photoUpload });
   const labels = useMemo(() => ({ ...defaultCaltraChatLabels, ...(props.locale === "it" ? italian : {}), ...props.labels }), [props.labels, props.locale]);
   const resolvedTheme = typeof theme === "string" ? caltraThemes[theme] : theme;
   const [container, setContainer] = useState<HTMLDivElement | null>(null);
@@ -156,7 +159,8 @@ function ChatSession(props: CaltraChatProps) {
     Composer: ComposerSlot,
     ComposerControls: CaltraComposerControls,
     ToolFallback: ToolRenderer,
-  }), [components, props.labels?.welcomeDescription]);
+    WorkingStatus: turnActivity ? WorkingStatus : undefined,
+  }), [components, props.labels?.welcomeDescription, turnActivity]);
   const textOverrides = useMemo(() => nativeLabels(props.labels), [props.labels]);
   const slots = useMemo(() => ({ labels, components, submitMode, inputProps: slotProps.composerInput }), [labels, components, submitMode, slotProps.composerInput]);
   const toolSettings = useMemo(() => ({ labels, session, Tool: components.Tool, Question: components.Question, locale: props.locale,
@@ -175,6 +179,7 @@ function ChatSession(props: CaltraChatProps) {
     <ToolContext.Provider value={toolSettings}>
       <QuestionAnswersRenderer />
       <CountedToolsRenderer />
+      <TurnActivityRenderer />
       <CompactionRenderer />
     <ThreadPortalContainer.Provider value={container}><PopoverPortalContainer.Provider value={container}>
       <div ref={setContainer} className={`caltra-chat${dark ? " dark" : ""}${className ? ` ${className}` : ""}`} style={{ ...themeStyle(resolvedTheme), ...style }} data-theme={resolvedTheme.name} data-color-mode={colorMode} hidden={hidden} aria-label={labels.chat} lang={props.locale}>
@@ -263,6 +268,27 @@ const CountedToolsRenderer = makeAssistantDataUI<{ messages: CountedToolMessage[
     return session ? <CountedTools messages={data.messages} revision={data.revision} session={session} labels={labels} /> : null;
   },
 });
+
+const TurnActivityRenderer = makeAssistantDataUI<TurnActivity>({
+  name: "caltra-turn-activity",
+  render: function Activity({ data }) {
+    const { session, labels, locale, reasoningDisplay = "auto" } = useContext(ToolContext);
+    return session ? <TurnActivityView activity={data} session={session}
+      labels={labels} locale={locale} reasoningDisplay={reasoningDisplay} /> : null;
+  },
+});
+
+function WorkingStatus() {
+  const { session, locale, reasoningDisplay } = useContext(ToolContext);
+  const working = useAuiState(state => state.message.metadata.custom.caltraWorking === true);
+  const messageId = useAuiState(state => state.message.metadata.custom.caltraWorkingReasoningId);
+  if (!working || !session) return null;
+  const fallback = locale === "it" ? "Sto ragionando" : "Thinking";
+  return <span aria-hidden="true" className="ms-2 text-sm text-muted-foreground wrap-break-word">
+    {(reasoningDisplay === "auto" || reasoningDisplay === "expanded") && typeof messageId === "string"
+      ? <LiveThinkingDescription session={session} messageId={messageId} fallback={fallback} /> : fallback}
+  </span>;
+}
 
 type CompactionNoticeData = { status: NonNullable<CaltraSessionMessage["compaction_status"]> };
 

@@ -27,7 +27,8 @@ import type {
 } from "./types.js";
 
 const messagePartsAccept = "application/json, application/vnd.caltra.message-parts+json";
-const transcriptAccept = `${messagePartsAccept}, application/vnd.caltra.compaction-status+json`;
+const turnActivityAccept = "application/vnd.caltra.turn-activity+json";
+const transcriptAccept = `${messagePartsAccept}, application/vnd.caltra.compaction-status+json, ${turnActivityAccept}`;
 const queuedMessageAccept = "application/vnd.caltra.queued-message+json";
 // Declares the Live transports this SDK supports. Cross-origin, the header is allowed only by
 // APIs whose CORS allow-list names it, which is every API that has the relay; an older API fails
@@ -70,6 +71,8 @@ const MessageSchema = z.object({
   tool_call_count: z.number().int().nonnegative().optional(),
   has_question_tool: z.boolean().optional(),
   reasoning: z.object({ status: z.enum(["streaming", "completed"]) }).strict().optional(),
+  turn_activity: z.object({ id: z.uuid(), started_at: z.string().nullable(), completed_at: z.string().nullable(),
+    commentary: z.string() }).strict().optional(),
 }).strict();
 
 const SubmissionSchema = z.object({
@@ -391,7 +394,7 @@ export class CaltraClient {
     const response = await this.fetchImplementation(this.url(
       `/sessions/${encodeURIComponent(sessionId)}/events?include_metadata=true&include_tools=true&include_reasoning_metadata=true`,
     ), {
-      headers: await this.headers({ accept: "text/event-stream", 'x-caltra-live-state':'true', ...(options.liveOwner ? {'x-caltra-live-connection-id':options.liveOwner.connectionId,'x-caltra-live-control-token':options.liveOwner.controlToken}: {}) }),
+      headers: await this.headers({ accept: `text/event-stream, ${turnActivityAccept}`, 'x-caltra-live-state':'true', ...(options.liveOwner ? {'x-caltra-live-connection-id':options.liveOwner.connectionId,'x-caltra-live-control-token':options.liveOwner.controlToken}: {}) }),
       method: "GET",
       signal: options.signal,
     });
