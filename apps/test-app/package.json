@@ -8,8 +8,8 @@
     "predev": "npm run build --workspace=@caltra/server --workspace=@caltra/react",
     "pretest": "npm run build --workspace=@caltra/server --workspace=@caltra/react",
     "pretypecheck": "npm run build --workspace=@caltra/server --workspace=@caltra/react",
-    "build": "vite build",
-    "dev": "vite --host 0.0.0.0",
+    "build": "rsbuild build --no-env --config-loader jiti",
+    "dev": "rsbuild dev --no-env --config-loader jiti",
     "test": "vitest run tests",
     "test:e2e": "playwright test",
     "typecheck": "tsc -p tsconfig.json --noEmit"
@@ -17,10 +17,10 @@
   "dependencies": {
     "@assistant-ui/react": "0.15.30",
     "@base-ui/react": "1.9.0",
-    "@caltra/assistant-ui": "0.9.6",
-    "@caltra/client": "0.20.5",
-    "@caltra/react": "0.20.8",
-    "@caltra/server": "0.14.0",
+    "@caltra/assistant-ui": "0.9.10",
+    "@caltra/client": "0.24.0",
+    "@caltra/react": "0.25.0",
+    "@caltra/server": "0.16.0",
     "@fontsource-variable/recursive": "5.3.0",
     "lucide-react": "1.34.0",
     "react": "19.2.8",
@@ -29,14 +29,16 @@
   },
   "devDependencies": {
     "@playwright/test": "1.62.1",
+    "@rsbuild/core": "2.3.10",
+    "@rsbuild/plugin-react": "2.1.1",
     "@testing-library/react": "16.3.2",
     "@types/node": "25.9.3",
     "@types/react": "19.2.17",
     "@types/react-dom": "19.2.3",
-    "@vitejs/plugin-react": "6.1.0",
+    "@types/ws": "8.18.2",
     "jsdom": "30.0.1",
     "typescript": "5.9.3",
-    "vite": "8.2.2",
-    "vitest": "4.1.11"
+    "vitest": "4.1.11",
+    "ws": "8.23.2"
   }
 }

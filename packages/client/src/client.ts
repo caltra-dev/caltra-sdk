@@ -1,5 +1,7 @@
 import { OpenSessionQuestionsSchema, QuestionAnswersPartSchema, SessionQuestionBatchSchema, SessionQuestionHistorySchema, type CaltraSessionQuestionAnswer } from "./session_questions.js";
 import { LiveResponseSchema, type CaltraLiveOwner } from "./live.js";
+import { LiveDiagnosticReportSchema, type CaltraLiveDiagnosticReport } from "./live_diagnostics.js";
+import { LiveStartupReportSchema, type CaltraLiveStartupReport } from "./live_startup.js";
 import type { CaltraModelChoice } from "./types.js";
 import { CaltraSessionRuntime, type CaltraSessionRuntimeOptions } from "./session_runtime.js";
 import { CaltraAgentsClient } from "./agents.js";
@@ -7,6 +9,7 @@ import { z } from "zod";
 import { CaltraApiError } from "./error.js";
 import { CaltraSessionEventConnection } from "./event_connection.js";
 import { CaltraClientTokenProvider } from "./token_provider.js";
+import { SessionHistoryCache } from "./session_history_cache.js";
 import { CaltraAuthorizationCodeEndpointProvider } from "./authorization_code_provider.js";
 import { CaltraSessionsClient } from "./sessions.js";
 import { CaltraBrowserProfilesClient } from "./browser_profiles.js";
@@ -26,6 +29,11 @@ import type {
 const messagePartsAccept = "application/json, application/vnd.caltra.message-parts+json";
 const transcriptAccept = `${messagePartsAccept}, application/vnd.caltra.compaction-status+json`;
 const queuedMessageAccept = "application/vnd.caltra.queued-message+json";
+// Declares the Live transports this SDK supports. Cross-origin, the header is allowed only by
+// APIs whose CORS allow-list names it, which is every API that has the relay; an older API fails
+// the preflight of every Live request, so the API must be deployed before this SDK is released.
+const liveTransportsHeader = "x-caltra-live-transports";
+const liveTransports = "webrtc, relay";
 const PageSchema = <T extends z.ZodType>(item: T) => z.object({
   data: z.array(item),
   next_cursor: z.string().nullable(),
@@ -69,6 +77,15 @@ const SubmissionSchema = z.object({
   turn_id: z.string().uuid().optional(),
 }).strict();
 
+const AttachmentSettingsSchema = z.object({ enabled: z.boolean() }).strict();
+const SessionBootstrapSchema = z.object({
+  session: SessionSchema.required({ is_running: true }),
+  messages: PageSchema(MessageSchema),
+  attachments: AttachmentSettingsSchema,
+  live: LiveResponseSchema.pick({ enabled: true, transport: true, model: true, video: true, connection: true, webrtc_data_channel_id: true })
+    .required({ enabled: true, transport: true, model: true, video: true }).strict().nullable().catch(null),
+}).strict();
+
 /** Calls the versioned Caltra Client API without coupling applications to a React runtime. */
 export class CaltraClient {
   readonly agents: CaltraAgentsClient;
@@ -83,13 +100,25 @@ export class CaltraClient {
   constructor(options: CaltraClientOptions) {
     this.apiUrl = (options.apiUrl ?? "https://api.caltra.dev").replace(/\/+$/, "");
     this.fetchImplementation = options.fetch ?? globalThis.fetch.bind(globalThis);
-    const authorizationCodeProvider = options.auth ?? options.authorizationCodeProvider
+    const auth = options.auth;
+    const authorizationCodeProvider = auth ?? options.authorizationCodeProvider
       ?? this.endpointAuthorizationCodeProvider(options);
     this.tokenProvider = new CaltraClientTokenProvider(
       this.apiUrl,
       this.fetchImplementation,
       authorizationCodeProvider,
+      () => SessionHistoryCache.forClient(this)?.syncIdentity(),
+      changed => {
+        const history = SessionHistoryCache.forClient(this);
+        if (changed) history?.clear();
+        else if (!auth) history?.forgetTranscripts();
+      },
     );
+    // An asynchronous upstream token alone cannot identify the user at render time.
+    if (!auth || auth.getSessionKey) {
+      new SessionHistoryCache(this, auth ? () => auth.getSessionKey!() : undefined,
+        identity => this.tokenProvider.hasCurrentToken(identity));
+    }
     this.agents = new CaltraAgentsClient(this);
     this.sessions = new CaltraSessionsClient(this);
     this.browserProfiles = new CaltraBrowserProfilesClient(this);
@@ -154,9 +183,9 @@ export class CaltraClient {
     sessionId: string,
     input: CaltraSessionHistoryInput = {},
   ): Promise<CaltraPage<CaltraSessionMessage>> {
-    const list = (tools: "count" | "summary") => this.getPage(
+    const list = (tools: "count" | "summary") => this.sessionRead(sessionId, () => this.getPage(
       `/sessions/${encodeURIComponent(sessionId)}/messages?include_tools=${tools}&include_reasoning_metadata=true&include_attachments=true`,
-      input, PageSchema(MessageSchema), { headers: { accept: transcriptAccept } });
+      input, PageSchema(MessageSchema), { headers: { accept: transcriptAccept } }));
     if (input.tools !== "count" || this.countHistoryUnsupported) return await list("summary");
     try { return await list("count"); }
     catch (error) {
@@ -243,9 +272,46 @@ export class CaltraClient {
   }
 
   async getSessionById(sessionId: string): Promise<CaltraSession> {
-    return await this.request(`/sessions/${encodeURIComponent(sessionId)}`, SessionSchema, {
+    return await this.sessionRead(sessionId, () => this.request(`/sessions/${encodeURIComponent(sessionId)}`, SessionSchema, {
       method: "GET",
+    }), session => session);
+  }
+
+  private async sessionRead<T>(sessionId: string, read: () => Promise<T>, metadata?: (result: T) => CaltraSession | undefined): Promise<T> {
+    const deny = SessionHistoryCache.forClient(this)?.onDenied(sessionId);
+    try {
+      const result = await read();
+      const session = metadata?.(result);
+      if (session && (session.id !== sessionId || session.status === "expired" || session.status === "revoked")) deny?.();
+      return result;
+    } catch (error) {
+      if (error instanceof CaltraApiError && [401, 403, 404].includes(error.status)) deny?.();
+      throw error;
+    }
+  }
+
+  /** Loads the first transcript page and session capabilities after the event stream is established. */
+  async getSessionBootstrap(sessionId: string, tools: "count" | "summary", signal?: AbortSignal) {
+    return await this.sessionRead(sessionId, () => this.loadBootstrap(sessionId, tools, signal), data => data?.session);
+  }
+
+  private async loadBootstrap(sessionId: string, tools: "count" | "summary", signal?: AbortSignal) {
+    const path = `/sessions/${encodeURIComponent(sessionId)}/bootstrap?include_tools=${tools}`;
+    const response = await this.fetchImplementation(this.url(path), {
+      // Older SDKs strictly parse the bootstrap Live state. Only opted-in clients can receive the hint here.
+      method: "GET", signal, headers: await this.headers({ accept: transcriptAccept, [liveTransportsHeader]: `${liveTransports}, webrtc-dcid-4` }),
     });
+    if (!response.ok) {
+      if (response.status === 404) {
+        // A rolling rollback can pair an advertised stream with an older HTTP server.
+        // Only Fastify's unmatched route response proves the route itself is absent.
+        const unmatched = z.object({ statusCode: z.literal(404), error: z.literal("Not Found"),
+          message: z.literal(`Route GET:/client/v1${path} not found`) }).strict();
+        if (unmatched.safeParse(await response.clone().json().catch(() => undefined)).success) return null;
+      }
+      throw await CaltraApiError.fromResponse(response);
+    }
+    return SessionBootstrapSchema.parse(await response.json());
   }
 
   /** Cancels the session's active turn; an idle session returns a null turn_id. */
@@ -256,21 +322,72 @@ export class CaltraClient {
       });
   }
 
-  async getLiveConnection(sessionId: string) {
-    return this.request(`/sessions/${encodeURIComponent(sessionId)}/live`,LiveResponseSchema,{signal:AbortSignal.timeout(10000)});
+  async getLiveConnection(sessionId: string, signal?: AbortSignal) {
+    const timeout = AbortSignal.timeout(10000);
+    return this.request(`/sessions/${encodeURIComponent(sessionId)}/live`,LiveResponseSchema,{signal:signal?AbortSignal.any([signal,timeout]):timeout,headers:{[liveTransportsHeader]:liveTransports}});
   }
-  async startLiveConnection(sessionId: string, owner: CaltraLiveOwner, sdp: string, signal?: AbortSignal) {
+  async startLiveConnection(sessionId: string, owner: CaltraLiveOwner, sdp: string, signal?: AbortSignal, onRequestSent?: () => void) {
     return this.request(`/sessions/${encodeURIComponent(sessionId)}/live`,LiveResponseSchema,{method:'POST',signal:signal?AbortSignal.any([signal,AbortSignal.timeout(25000)]):AbortSignal.timeout(25000),
-      headers:{'content-type':'application/json','x-caltra-live-control-token':owner.controlToken},body:JSON.stringify({connection_id:owner.connectionId,sdp_offer:sdp})});
+      headers:{'content-type':'application/json','x-caltra-live-control-token':owner.controlToken,[liveTransportsHeader]:liveTransports},body:JSON.stringify({connection_id:owner.connectionId,sdp_offer:sdp})},onRequestSent);
+  }
+  /** Reserves a relay call (Gemini Live). The response names the relay WebSocket path to attach to. */
+  async startLiveRelay(sessionId: string, owner: CaltraLiveOwner, signal?: AbortSignal, onRequestSent?: () => void) {
+    return this.request(`/sessions/${encodeURIComponent(sessionId)}/live`,LiveResponseSchema,{method:'POST',signal:signal?AbortSignal.any([signal,AbortSignal.timeout(25000)]):AbortSignal.timeout(25000),
+      headers:{'content-type':'application/json','x-caltra-live-control-token':owner.controlToken,[liveTransportsHeader]:liveTransports},body:JSON.stringify({connection_id:owner.connectionId,transport:'relay'})},onRequestSent);
+  }
+  /**
+   * Resolves the relay WebSocket URL and a current access token for its first (auth) message.
+   * Browsers cannot attach headers to a WebSocket, and secrets never go in its URL.
+   */
+  async getLiveRelayAccess(relayPath: string): Promise<{ url: string; token: string }> {
+    if (!/^\/client\/v1\/sessions\/[^/?#]+\/live\/[^/?#]+\/relay$/u.test(relayPath)) throw new Error('Caltra returned an invalid Live relay path.');
+    const url = new URL(`${this.apiUrl}${relayPath}`);
+    url.protocol = url.protocol === 'http:' ? 'ws:' : 'wss:';
+    return { url: url.toString(), token: await this.tokenProvider.getToken() };
   }
   async stopLiveConnection(sessionId: string, owner: CaltraLiveOwner) {
     return this.request(`/sessions/${encodeURIComponent(sessionId)}/live/${encodeURIComponent(owner.connectionId)}/stop`,LiveResponseSchema,{method:'POST',signal:AbortSignal.timeout(15000),
       headers:{'content-type':'application/json','x-caltra-live-control-token':owner.controlToken},body:'{}'});
   }
+  /** Reports the browser's cumulative estimate for video sent on one WebRTC call. */
+  async reportLiveVideoUsage(sessionId: string, owner: CaltraLiveOwner, milliseconds: number): Promise<void> {
+    await this.requestNoContent(`/sessions/${encodeURIComponent(sessionId)}/live/${encodeURIComponent(owner.connectionId)}/video-usage`, {
+      method: "POST",
+      signal: AbortSignal.timeout(2000),
+      keepalive: true,
+      headers: { "content-type": "application/json", "x-caltra-live-control-token": owner.controlToken },
+      body: JSON.stringify({ video_milliseconds: milliseconds }),
+    });
+  }
+  /** Authenticated and bound to the owning tab, like final video usage. Never retry a dropped call report. */
+  async reportLiveDisconnect(sessionId: string, owner: CaltraLiveOwner, report: CaltraLiveDiagnosticReport): Promise<void> {
+    if (owner.connectionId !== report.connectionId) throw new Error("Live connection mismatch.");
+    await this.postLiveDiagnostics(sessionId, owner, LiveDiagnosticReportSchema.parse(report));
+  }
+  /** Sends startup timing data under the grant returned to the owning tab at admission. */
+  async reportLiveStartup(sessionId: string, owner: CaltraLiveOwner, report: CaltraLiveStartupReport): Promise<void> {
+    if (owner.connectionId !== report.connectionId) throw new Error("Live connection mismatch.");
+    await this.postLiveDiagnostics(sessionId, owner, LiveStartupReportSchema.parse(report));
+  }
+  private async postLiveDiagnostics(sessionId: string, owner: CaltraLiveOwner,
+    report: CaltraLiveDiagnosticReport | CaltraLiveStartupReport): Promise<void> {
+    await this.requestNoContent(`/sessions/${encodeURIComponent(sessionId)}/live/${encodeURIComponent(owner.connectionId)}/diagnostics`, {
+      method: "POST",
+      signal: AbortSignal.timeout(2000),
+      keepalive: true,
+      headers: { "content-type": "application/json", "x-caltra-live-control-token": owner.controlToken },
+      body: JSON.stringify(report),
+    });
+  }
+
   async openSessionEvents(
     sessionId: string,
     options: { signal?: AbortSignal; liveOwner?: CaltraLiveOwner } = {},
   ): Promise<CaltraSessionEventConnection> {
+    return await this.sessionRead(sessionId, () => this.connectEvents(sessionId, options));
+  }
+
+  private async connectEvents(sessionId: string, options: { signal?: AbortSignal; liveOwner?: CaltraLiveOwner }) {
     const response = await this.fetchImplementation(this.url(
       `/sessions/${encodeURIComponent(sessionId)}/events?include_metadata=true&include_tools=true&include_reasoning_metadata=true`,
     ), {
@@ -314,6 +431,7 @@ export class CaltraClient {
 
   async invalidateToken(): Promise<void> {
     this.tokenProvider.invalidate();
+    SessionHistoryCache.forClient(this)?.clear();
   }
 
   /** Reads the current runtime's dictation setting for an authorized session. */
@@ -328,7 +446,7 @@ export class CaltraClient {
   }
 
   async getAttachmentSettings(sessionId: string): Promise<{ enabled: boolean }> {
-    return this.request(`/sessions/${encodeURIComponent(sessionId)}/attachments`, z.object({ enabled: z.boolean() }).strict());
+    return this.request(`/sessions/${encodeURIComponent(sessionId)}/attachments`, AttachmentSettingsSchema);
   }
 
   /** Resolve a fresh, short-lived URL after checking live session and file access. */
@@ -370,14 +488,12 @@ export class CaltraClient {
     path: string | URL,
     schema: z.ZodType<T>,
     init: RequestInit = {},
+    onRequestSent?: () => void,
   ): Promise<T> {
-    const response = await this.fetchImplementation(
-      typeof path === "string" ? this.url(path) : path,
-      {
-        ...init,
-        headers: await this.headers(init.headers),
-      },
-    );
+    const url = typeof path === "string" ? this.url(path) : path;
+    const headers = await this.headers(init.headers);
+    try { onRequestSent?.(); } catch { /* Timing observers must not interrupt the request. */ }
+    const response = await this.fetchImplementation(url, { ...init, headers });
     if (!response.ok) throw await CaltraApiError.fromResponse(response);
     return schema.parse(await response.json());
   }

@@ -1,21 +1,166 @@
 import {afterEach,beforeEach,expect,it,vi} from 'vitest';
-import {CaltraLive,type CaltraLiveOwner,type CaltraLiveResponse} from '../src/live.js';
+import {CaltraLive,LiveResponseSchema,type CaltraLiveOwner,type CaltraLiveResponse} from '../src/live.js';
+import {CaltraClient} from '../src/client.js';
+import {CaltraLiveDisconnectSchema} from '../src/live_disconnect.js';
+import {LiveDiagnosticReportSchema} from '../src/live_diagnostics.js';
+import type {CaltraLiveStartupReport} from '../src/live_startup.js';
 const sessionId='40000000-0000-4000-8000-000000000001';
-class Peer {
- static current:Peer; constructor(){Peer.current=this;}
- iceGatheringState='complete';connectionState='new';localDescription={sdp:'offer'};
- channel={onmessage:undefined as undefined|((event:{data:string})=>void),onclose:undefined as undefined|(()=>void),onerror:undefined as undefined|(()=>void),readyState:'open',send:vi.fn(),close:vi.fn()};
+class Sender {
+ replaceTrack=vi.fn(async(_track:unknown)=>{});
+ getStats=vi.fn(async()=>new Map<string,unknown>());
+}
+class Channel extends EventTarget {
+ negotiated=false;
+ id:number|null=null;
+ onmessage?: (event:{data:string})=>void;
+ onclose?: ()=>void;
+ onerror?: ()=>void;
+ readyState='open';
+ send=vi.fn();
+ close=vi.fn();
+}
+class Dtls extends EventTarget {
+ state='new';
+}
+class Sctp extends EventTarget {
+ state='connecting';
+ transport=new Dtls();
+}
+class Peer extends EventTarget {
+ static current:Peer; constructor(){super();Peer.current=this;}
+ getStats=vi.fn(async()=>new Map<string,unknown>());
+ iceGatheringState='complete';iceConnectionState='new';connectionState='new';localDescription={sdp:'offer'};
+ channel=new Channel();
+ sctp?:Sctp;
  ontrack?:unknown;onconnectionstatechange?:()=>void;
- createDataChannel(){return this.channel;}addTrack=vi.fn();createOffer=async()=>({type:'offer',sdp:'offer'});
+ createDataChannel=vi.fn((_label:string,options?:RTCDataChannelInit)=>{
+   this.channel.negotiated=options?.negotiated??false;
+   this.channel.id=options?.id??null;
+   return this.channel;
+ });
+ addTrack=vi.fn();createOffer=async()=>({type:'offer',sdp:'offer'});
+ audioSender=new Sender();
+ sender=new Sender();
+ addTransceiver=vi.fn((kind:string,_options:RTCRtpTransceiverInit)=>kind==='audio'
+   ?{sender:this.audioSender,currentDirection:'sendrecv'}
+   :{sender:this.sender,currentDirection:'sendonly'});
  setLocalDescription=vi.fn(async()=>{});setRemoteDescription=vi.fn(async()=>{});close=vi.fn();
- event(type:string){this.channel.onmessage?.({data:JSON.stringify({type})});}
+ event(type:string){
+   this.channel.dispatchEvent(new Event('message'));
+   this.channel.onmessage?.({data:JSON.stringify({type})});
+ }
 }
 class AudioStub {autoplay=false;srcObject=null;play=vi.fn(async()=>{});pause=vi.fn();}
 const track={enabled:true,stop:vi.fn()};const stream={getTracks:()=>[track],getAudioTracks:()=>[track]};
 const connection=(owner:CaltraLiveOwner)=>({id:owner.connectionId,session_id:sessionId,status:'active' as const,state_revision:1,created_at:'now',connected_at:'now',ended_at:null,end_code:null});
-const transport=()=>({getLiveConnection:vi.fn<()=>Promise<CaltraLiveResponse>>(async()=>({enabled:true,connection:null})),startLiveConnection:vi.fn(async(_session:string,owner:CaltraLiveOwner)=>({connection:connection(owner),sdp_answer:'answer'})),stopLiveConnection:vi.fn(async()=>({connection:null}))});
-beforeEach(()=>{vi.stubGlobal('RTCPeerConnection',Peer);vi.stubGlobal('Audio',AudioStub);vi.stubGlobal('navigator',{mediaDevices:{getUserMedia:vi.fn(async()=>stream)}});track.enabled=true;track.stop.mockClear();});
+const transport=()=>({getLiveConnection:vi.fn<()=>Promise<CaltraLiveResponse>>(async()=>({enabled:true,connection:null})),startLiveConnection:vi.fn<CaltraClient['startLiveConnection']>(async(_session,owner)=>({connection:connection(owner),sdp_answer:'answer'})),stopLiveConnection:vi.fn(async()=>({connection:null}))});
+beforeEach(()=>{
+ vi.stubGlobal('RTCPeerConnection',Peer);vi.stubGlobal('RTCRtpSender',{prototype:{replaceTrack:vi.fn()}});
+ vi.stubGlobal('MediaStream',class {});
+ vi.stubGlobal('Audio',AudioStub);vi.stubGlobal('navigator',{mediaDevices:{getUserMedia:vi.fn(async()=>stream)}});
+ track.enabled=true;track.stop.mockClear();
+});
 afterEach(()=>{vi.unstubAllGlobals();vi.useRealTimers();});
+const webRtcSettings={enabled:true,model:'gpt-live-1.2',transport:'webrtc',webrtc_data_channel_id:4,connection:null} as const;
+const applicationOffer='v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\na=sctp-port:5000\r\n';
+const channelMapping='a=dcmap:4 label="oai-events"\r\n';
+
+it('pins the advertised channel through a status refresh and only annotates the submitted SDP',async()=>{
+  const client=transport(),live=new CaltraLive(client,sessionId,()=>{});
+  client.getLiveConnection.mockResolvedValueOnce(LiveResponseSchema.parse(webRtcSettings));
+  await live.refresh();
+  const start=live.start();
+  const peer=Peer.current;
+  peer.localDescription.sdp=applicationOffer;
+  await live.refresh();
+  await start;
+  expect(peer.createDataChannel).toHaveBeenCalledExactlyOnceWith('oai-events',{negotiated:true,id:4});
+  expect(peer.localDescription.sdp).toBe(applicationOffer);
+  expect(client.startLiveConnection).toHaveBeenCalledOnce();
+  expect(client.startLiveConnection.mock.calls[0]![2]).toBe(applicationOffer+channelMapping);
+  expect(live.getSnapshot().status).toBe('connecting');
+  peer.event('session.started');
+  expect(live.getSnapshot().status).toBe('active');
+  await live.stop();
+  expect(peer.channel.close).toHaveBeenCalledOnce();
+  await live.start();
+  expect(Peer.current.createDataChannel).toHaveBeenCalledExactlyOnceWith('oai-events');
+  expect(client.startLiveConnection.mock.calls[1]![2]).toBe('offer');
+  await live.stop();
+});
+
+it.each([
+  {enabled:false},{model:'gpt-live-1.1'},{transport:null},{webrtc_data_channel_id:undefined},
+  {webrtc_data_channel_id:3},{webrtc_data_channel_id:'4'},
+])('keeps in-band negotiation when a required capability is missing or incompatible %j',async override=>{
+  const client=transport(),live=new CaltraLive(client,sessionId,()=>{});
+  client.getLiveConnection.mockResolvedValueOnce(LiveResponseSchema.parse({...webRtcSettings,...override}));
+  await live.refresh();await live.start();
+  expect(Peer.current.createDataChannel).toHaveBeenCalledExactlyOnceWith('oai-events');
+  expect(client.startLiveConnection.mock.calls[0]![2]).toBe('offer');
+  await live.stop();
+});
+
+it.each(['rejects','ignores'])('falls back before making a single offer when the browser %s negotiation options',async behavior=>{
+  vi.stubGlobal('RTCPeerConnection',class extends Peer {
+    constructor(){
+      super();
+      this.createDataChannel.mockImplementationOnce(()=>{
+        if(behavior==='rejects')throw new Error('Unsupported channel options');
+        return this.channel;
+      });
+    }
+  });
+  const client=transport(),live=new CaltraLive(client,sessionId,()=>{});
+  client.getLiveConnection.mockResolvedValueOnce(webRtcSettings);
+  await live.refresh();await live.start();
+  const peer=Peer.current;
+  expect(peer.createDataChannel).toHaveBeenCalledTimes(behavior==='rejects'?2:1);
+  expect(peer.channel.close).not.toHaveBeenCalled();
+  expect(peer.setLocalDescription).toHaveBeenCalledOnce();
+  expect(client.startLiveConnection).toHaveBeenCalledOnce();
+  expect(client.startLiveConnection.mock.calls[0]![2]).toBe('offer');
+  peer.event('session.started');
+  expect(live.getSnapshot().status).toBe('active');
+  await live.stop();
+});
+
+it.each([
+  ['missing application section','v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n'],
+  ['rejected application section',applicationOffer.replace('application 9','application 0')],
+  ['trailing video section',applicationOffer+'m=video 9 UDP/TLS/RTP/SAVPF 96\r\n'],
+  ['existing mapping',applicationOffer+channelMapping],
+  ['unterminated SDP',applicationOffer.slice(0,-2)],
+  ['mixed line endings',applicationOffer.replace('\r\n','\n')],
+  ['oversized submission',applicationOffer+'a='+'x'.repeat(65536-applicationOffer.length-channelMapping.length-3)+'\r\n'],
+])('aborts negotiated startup before reserving a paid connection for %s',async(_name,sdp)=>{
+  const client=transport(),live=new CaltraLive(client,sessionId,()=>{});
+  client.getLiveConnection.mockResolvedValueOnce(webRtcSettings);
+  await live.refresh();
+  const start=live.start();
+  Peer.current.localDescription.sdp=sdp;
+  await start;
+  expect(client.startLiveConnection).not.toHaveBeenCalled();
+  expect(client.stopLiveConnection).not.toHaveBeenCalled();
+  expect(live.owner).toBeUndefined();
+  expect(Peer.current.close).toHaveBeenCalledOnce();
+  expect(track.stop).toHaveBeenCalledOnce();
+  expect(live.getSnapshot()).toMatchObject({status:'idle',error:expect.any(String)});
+});
+
+it('never retries a negotiated start after submitting the offer',async()=>{
+  const client=transport(),live=new CaltraLive(client,sessionId,()=>{});
+  client.getLiveConnection.mockResolvedValueOnce(webRtcSettings);
+  client.startLiveConnection.mockRejectedValueOnce(new Error('Lost start response'));
+  await live.refresh();
+  const start=live.start();
+  Peer.current.localDescription.sdp=applicationOffer;
+  await start;
+  expect(client.startLiveConnection).toHaveBeenCalledOnce();
+  expect(client.stopLiveConnection).toHaveBeenCalledExactlyOnceWith(sessionId,client.startLiveConnection.mock.calls[0]![1]);
+  expect(live.getSnapshot().status).toBe('idle');
+});
+
 it('creates one owner, waits for provider readiness, mutes, and releases every media resource',async()=>{
  const client=transport(),changed=vi.fn(),live=new CaltraLive(client,sessionId,changed);
  const first=live.start();expect(live.start()).toBe(first);await first;
@@ -29,6 +174,109 @@ it('cancels while microphone permission is pending without reserving a connectio
  const client=transport(),live=new CaltraLive(client,sessionId,()=>{});const start=live.start();await live.stop();release(stream);await start;
  expect(track.stop).toHaveBeenCalledOnce();expect(client.startLiveConnection).not.toHaveBeenCalled();expect(live.getSnapshot().status).toBe('idle');
 });
+it.each(['microphone','ICE'])('prepares WebRTC in parallel and waits for %s and attachment before POST',async last=>{
+ let grant!:(value:typeof stream)=>void;
+ let attach!:()=>void;
+ vi.stubGlobal('navigator',{mediaDevices:{getUserMedia:()=>new Promise(resolve=>{grant=resolve;})}});
+ const client=transport(),live=new CaltraLive(client,sessionId,()=>{});
+ const start=live.start();
+ const peer=Peer.current;
+ peer.iceGatheringState='gathering';
+ const listen=vi.spyOn(peer,'addEventListener');
+ peer.audioSender.replaceTrack.mockImplementation(audioTrack=>{
+   expect(audioTrack).toBe(track);
+   expect(track.enabled).toBe(false);
+   return new Promise<void>(resolve=>{attach=resolve;});
+ });
+ await vi.waitFor(()=>expect(listen).toHaveBeenCalledWith('icegatheringstatechange',expect.any(Function)));
+ expect(peer.addTransceiver).toHaveBeenCalledWith('audio',{direction:'sendrecv',streams:[expect.any(MediaStream)]});
+ expect(peer.setLocalDescription).toHaveBeenCalledOnce();
+ expect(peer.addTrack).not.toHaveBeenCalled();
+ const finishIce=()=>{
+   peer.iceGatheringState='complete';
+   peer.dispatchEvent(new Event('icegatheringstatechange'));
+ };
+ if(last==='ICE')grant(stream);else finishIce();
+ await Promise.resolve();
+ expect(peer.audioSender.replaceTrack).not.toHaveBeenCalled();
+ expect(client.startLiveConnection).not.toHaveBeenCalled();
+ if(last==='ICE')finishIce();else grant(stream);
+ await vi.waitFor(()=>expect(attach).toBeDefined());
+ live.setMuted(false);
+ expect(track.enabled).toBe(false);
+ expect(client.startLiveConnection).not.toHaveBeenCalled();
+ attach();
+ await start;
+ expect(client.startLiveConnection).toHaveBeenCalledOnce();
+ expect(track.enabled).toBe(true);
+ await live.stop();
+});
+
+it('falls back to the microphone stream association when the browser lacks transceiver track replacement',async()=>{
+ let grant!:(value:typeof stream)=>void;
+ vi.stubGlobal('RTCRtpSender',undefined);
+ vi.stubGlobal('navigator',{mediaDevices:{getUserMedia:()=>new Promise(resolve=>{grant=resolve;})}});
+ const client=transport(),live=new CaltraLive(client,sessionId,()=>{});
+ const start=live.start();
+ const peer=Peer.current;
+ expect(peer.setLocalDescription).not.toHaveBeenCalled();
+ grant(stream);
+ await start;
+ expect(peer.addTrack).toHaveBeenCalledWith(track,stream);
+ expect(peer.addTransceiver).not.toHaveBeenCalled();
+ expect(client.startLiveConnection).toHaveBeenCalledOnce();
+ await live.stop();
+});
+
+it('cancels pending ICE and closes the peer when the microphone is denied',async()=>{
+ let deny!:(error:Error)=>void;
+ vi.stubGlobal('navigator',{mediaDevices:{getUserMedia:()=>new Promise((_resolve,reject)=>{deny=reject;})}});
+ const upload=vi.fn<CaltraClient['reportLiveStartup']>(async()=>{});
+ const client={...transport(),reportLiveStartup:upload},live=new CaltraLive(client,sessionId,()=>{});
+ const start=live.start();
+ const peer=Peer.current;
+ peer.iceGatheringState='gathering';
+ const listen=vi.spyOn(peer,'addEventListener');
+ const remove=vi.spyOn(peer,'removeEventListener');
+ const removeChannel=vi.spyOn(peer.channel,'removeEventListener');
+ await vi.waitFor(()=>expect(listen).toHaveBeenCalledWith('icegatheringstatechange',expect.any(Function)));
+ deny(new DOMException('Denied','NotAllowedError'));
+ await start;
+ expect(remove).toHaveBeenCalledWith('icegatheringstatechange',expect.any(Function));
+ expect(remove).toHaveBeenCalledWith('iceconnectionstatechange',expect.any(Function));
+ expect(removeChannel).toHaveBeenCalledWith('open',expect.any(Function));
+ expect(peer.close).toHaveBeenCalledOnce();
+ expect(client.startLiveConnection).not.toHaveBeenCalled();
+ expect(upload).not.toHaveBeenCalled();
+ expect(live.getSnapshot().error).toBe('Allow microphone access to start Live.');
+});
+
+it('stops a late microphone stream after synchronous peer construction failure',async()=>{
+ let grant!:(value:typeof stream)=>void;
+ vi.stubGlobal('navigator',{mediaDevices:{getUserMedia:()=>new Promise(resolve=>{grant=resolve;})}});
+ vi.stubGlobal('RTCPeerConnection',class { constructor(){throw new Error('Peer unavailable');} });
+ const client=transport(),live=new CaltraLive(client,sessionId,()=>{});
+ await live.start();
+ expect(live.getSnapshot().error).toBe('Peer unavailable');
+ grant(stream);
+ await vi.waitFor(()=>expect(track.stop).toHaveBeenCalledOnce());
+ expect(client.startLiveConnection).not.toHaveBeenCalled();
+});
+
+it('does not POST when stopped during microphone track replacement',async()=>{
+ let attach!:()=>void;
+ const client=transport(),live=new CaltraLive(client,sessionId,()=>{});
+ const start=live.start();
+ const peer=Peer.current;
+ peer.audioSender.replaceTrack.mockImplementation(()=>new Promise<void>(resolve=>{attach=resolve;}));
+ await vi.waitFor(()=>expect(attach).toBeDefined());
+ await live.stop();
+ attach();
+ await start;
+ expect(track.stop).toHaveBeenCalledOnce();
+ expect(peer.close).toHaveBeenCalledOnce();
+ expect(client.startLiveConnection).not.toHaveBeenCalled();
+});
 it('cleans up a rejected start and reports ownership in another tab',async()=>{
  const client=transport();client.startLiveConnection.mockRejectedValue(new Error('Live already active'));
  client.getLiveConnection.mockResolvedValue({enabled:true,connection:connection({connectionId:crypto.randomUUID(),controlToken:'other'})} as never);
@@ -37,6 +285,180 @@ it('cleans up a rejected start and reports ownership in another tab',async()=>{
 it('ends a connection that never becomes ready',async()=>{
  vi.useFakeTimers();const client=transport(),live=new CaltraLive(client,sessionId,()=>{});await live.start();await vi.advanceTimersByTimeAsync(20001);
  expect(live.getSnapshot()).toMatchObject({status:'idle',error:expect.stringContaining('timed out')});expect(client.stopLiveConnection).toHaveBeenCalledOnce();
+});
+
+it('reports WebRTC startup after observing audio RTP and playback, once per attempt',async()=>{
+  vi.useFakeTimers();
+  const upload=vi.fn<CaltraClient['reportLiveStartup']>(async()=>{});
+  const client={...transport(),reportLiveStartup:upload};
+  const grantId=crypto.randomUUID();
+  client.startLiveConnection.mockImplementation(async(_session,owner,_sdp,_signal,fetchStarted)=>{
+    fetchStarted?.();
+    return {connection:connection(owner),sdp_answer:'answer',
+      diagnostics:{startup:true,enhanced_until:new Date(Date.now()+60_000).toISOString(),grant_id:grantId}};
+  });
+  const live=new CaltraLive(client,sessionId,()=>{});
+  await live.start();
+  const owner=live.owner!;
+  const videoRtp={type:'outbound-rtp',kind:'video',packetsSent:10};
+  Peer.current.getStats
+    .mockResolvedValueOnce(new Map([['video',videoRtp]]))
+    .mockResolvedValueOnce(new Map([['audio',{...videoRtp,kind:'audio'}]]));
+  Peer.current.event('session.started');
+  await live.play();
+  expect(upload).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(150);
+  expect(upload).toHaveBeenCalledExactlyOnceWith(sessionId,owner,{
+    signal:'startup',connectionId:owner.connectionId,transport:'webrtc',grantId,outcome:'ready',
+    timings:{
+      microphoneMs:expect.any(Number),offerMs:expect.any(Number),iceMs:expect.any(Number),
+      requestMs:expect.any(Number),fetchMs:expect.any(Number),responseMs:expect.any(Number),
+      remoteDescriptionMs:expect.any(Number),readyMs:expect.any(Number),playbackMs:expect.any(Number),
+      firstOutboundMs:expect.any(Number),elapsedMs:expect.any(Number),
+    },
+  });
+  Peer.current.event('session.started');
+  await live.stop();
+  await vi.advanceTimersByTimeAsync(2000);
+  expect(upload).toHaveBeenCalledOnce();
+});
+
+it.each([true,false])('keeps transport milestones local and uploads them only with support (%s)',async webRtcStartup=>{
+  vi.stubGlobal('RTCPeerConnection',class extends Peer {
+    constructor(){super();this.channel.readyState='connecting';}
+  });
+  const upload=vi.fn<CaltraClient['reportLiveStartup']>(async()=>{});
+  const client={...transport(),reportLiveStartup:upload};
+  const sctp=new Sctp();
+  client.startLiveConnection.mockImplementation(async(_session,owner)=>{
+    const peer=Peer.current;
+    peer.setRemoteDescription.mockImplementation(async()=>{
+      peer.sctp=sctp;
+      peer.iceConnectionState='checking';
+      sctp.transport.state='connecting';
+      await Promise.resolve();
+      // These states are visible without receiving a change event on every browser.
+      peer.iceConnectionState=webRtcStartup?'completed':'connected';
+      sctp.transport.state='connected';
+    });
+    return {connection:connection(owner),sdp_answer:'answer',diagnostics:{
+      startup:true,webrtc_startup:webRtcStartup,enhanced_until:new Date(Date.now()+60_000).toISOString(),
+      grant_id:crypto.randomUUID(),
+    }};
+  });
+  const live=new CaltraLive(client,sessionId,()=>{});
+  await live.start();
+  const peer=Peer.current;
+  const removePeer=vi.spyOn(peer,'removeEventListener');
+  const removeChannel=vi.spyOn(peer.channel,'removeEventListener');
+  const removeSctp=vi.spyOn(sctp,'removeEventListener');
+  const removeDtls=vi.spyOn(sctp.transport,'removeEventListener');
+  sctp.state='connected';
+  sctp.dispatchEvent(new Event('statechange'));
+  peer.connectionState='connected';
+  peer.dispatchEvent(new Event('connectionstatechange'));
+  peer.channel.readyState='open';
+  peer.channel.dispatchEvent(new Event('open'));
+  peer.event('session.updated');
+  expect(live.getSnapshot().status).toBe('connecting');
+  peer.event('session.started');
+  await live.stop();
+
+  expect(upload).toHaveBeenCalledOnce();
+  const report=upload.mock.calls[0]![2];
+  expect(report).toMatchObject({outcome:'ready',timings:{requestMs:expect.any(Number),readyMs:expect.any(Number)}});
+  for(const key of ['iceCheckingMs','iceConnectedMs','dtlsConnectingMs','dtlsConnectedMs','peerConnectedMs',
+    'sctpConnectedMs','dataChannelOpenMs','firstMessageMs'] as const){
+    if(webRtcStartup)expect(report.timings[key]).toEqual(expect.any(Number));
+    else expect(report.timings).not.toHaveProperty(key);
+    const name=`caltra.live.startup.webrtc.ready.${key}`;
+    expect(performance.getEntriesByName(name,'measure')).toHaveLength(1);
+    performance.clearMeasures(name);
+  }
+  expect(removePeer).toHaveBeenCalledWith('signalingstatechange',expect.any(Function));
+  expect(removePeer).toHaveBeenCalledWith('iceconnectionstatechange',expect.any(Function));
+  expect(removePeer).toHaveBeenCalledWith('connectionstatechange',expect.any(Function));
+  expect(removeChannel).toHaveBeenCalledWith('open',expect.any(Function));
+  expect(removeChannel).toHaveBeenCalledWith('message',expect.any(Function));
+  expect(removeSctp).toHaveBeenCalledWith('statechange',expect.any(Function));
+  expect(removeDtls).toHaveBeenCalledWith('statechange',expect.any(Function));
+});
+
+it.each(['legacy','expired','invalid','wrong-owner'])('keeps startup local when the grant is %s',async scenario=>{
+  vi.useFakeTimers();
+  const upload=vi.fn<CaltraClient['reportLiveStartup']>(async()=>{});
+  const client={...transport(),reportLiveStartup:upload};
+  client.startLiveConnection.mockImplementation(async(_session,owner)=>({
+    connection:{...connection(owner),id:scenario==='wrong-owner'?crypto.randomUUID():owner.connectionId},
+    sdp_answer:'answer',diagnostics:{
+      startup:scenario==='legacy'?undefined:true,
+      enhanced_until:new Date(Date.now()+(scenario==='expired'?-1:60_000)).toISOString(),
+      grant_id:scenario==='invalid'?'invalid-grant':crypto.randomUUID(),
+    },
+  }));
+  const live=new CaltraLive(client,sessionId,()=>{});
+  await live.start();
+  Peer.current.event('session.started');
+  await vi.advanceTimersByTimeAsync(1500);
+  expect(upload).not.toHaveBeenCalled();
+  expect(Peer.current.getStats).not.toHaveBeenCalled();
+  await live.stop();
+});
+
+it('keeps a bounded local startup measure for microphone failure before the POST',async()=>{
+  const name='caltra.live.startup.webrtc.failed.elapsedMs';
+  performance.clearMeasures(name);
+  vi.stubGlobal('navigator',{mediaDevices:{getUserMedia:async()=>{throw new DOMException('Denied','NotAllowedError');}}});
+  const upload=vi.fn<CaltraClient['reportLiveStartup']>(async()=>{});
+  const client={...transport(),reportLiveStartup:upload},live=new CaltraLive(client,sessionId,()=>{});
+  await live.start();
+  await live.start();
+  expect(client.startLiveConnection).not.toHaveBeenCalled();
+  expect(upload).not.toHaveBeenCalled();
+  expect(performance.getEntriesByName(name,'measure')).toHaveLength(1);
+  performance.clearMeasures(name);
+});
+
+it('reports cancellation for the original owner while remote SDP is pending',async()=>{
+  let release!:()=>void;
+  const upload=vi.fn<CaltraClient['reportLiveStartup']>(async()=>{});
+  const client={...transport(),reportLiveStartup:upload};
+  const grantId=crypto.randomUUID();
+  client.startLiveConnection.mockImplementationOnce(async(_session,owner)=>{
+    Peer.current.setRemoteDescription.mockImplementation(()=>new Promise<void>(resolve=>{release=resolve;}));
+    return {connection:connection(owner),sdp_answer:'answer',
+      diagnostics:{startup:true,enhanced_until:new Date(Date.now()+60_000).toISOString(),grant_id:grantId}};
+  });
+  const live=new CaltraLive(client,sessionId,()=>{});
+  const first=live.start();
+  await vi.waitFor(()=>expect(release).toBeDefined());
+  const owner=live.owner!;
+  await live.stop();
+  await live.start();
+  expect(live.owner).not.toEqual(owner);
+  release();
+  await first;
+  expect(upload).toHaveBeenCalledExactlyOnceWith(sessionId,owner,expect.objectContaining({
+    outcome:'cancelled',connectionId:owner.connectionId,grantId,timings:expect.anything(),
+  }));
+  expect(upload.mock.calls[0]![2].timings).not.toHaveProperty('remoteDescriptionMs');
+  await live.stop();
+});
+
+it('drops a startup report if the grant expires during post-ready observation',async()=>{
+  vi.useFakeTimers();
+  const upload=vi.fn<CaltraClient['reportLiveStartup']>(async()=>{});
+  const client={...transport(),reportLiveStartup:upload};
+  client.startLiveConnection.mockImplementation(async(_session,owner)=>({
+    connection:connection(owner),sdp_answer:'answer',
+    diagnostics:{startup:true,enhanced_until:new Date(Date.now()+500).toISOString(),grant_id:crypto.randomUUID()},
+  }));
+  const live=new CaltraLive(client,sessionId,()=>{});
+  await live.start();
+  Peer.current.event('session.started');
+  await vi.advanceTimersByTimeAsync(1500);
+  expect(upload).not.toHaveBeenCalled();
+  await live.stop();
 });
 
 it('allows a new start after cancelling an unresolved microphone request',async()=>{
@@ -66,6 +488,47 @@ it('releases local audio immediately even when server stop is delayed',async()=>
  release({connection:null});await stop;
 });
 
+it('restores current media settings if an event overtakes the final stop read',async()=>{
+ const client=transport(),live=new CaltraLive(client,sessionId,()=>{});
+ await live.start();Peer.current.event('session.started');
+ const finalRead=Promise.withResolvers<CaltraLiveResponse>();
+ client.getLiveConnection.mockReturnValueOnce(finalRead.promise);
+ const ending=live.stop();
+ await vi.waitFor(()=>expect(client.getLiveConnection).toHaveBeenCalledOnce());
+ client.getLiveConnection.mockResolvedValueOnce({enabled:true,transport:'webrtc',video:true,connection:null});
+ await live.refresh();
+ finalRead.resolve({enabled:false,connection:null});
+ await ending;
+ expect(live.getSnapshot()).toMatchObject({status:'idle',enabled:true,transport:'webrtc',video:'off'});
+});
+
+it('keeps new calls exclusive with stop until the final refresh completes',async()=>{
+ const client=transport(),live=new CaltraLive(client,sessionId,()=>{});
+ await live.start();Peer.current.event('session.started');
+ const owner=live.owner!;
+ let finishStop!:(value:{connection:null})=>void;
+ client.stopLiveConnection.mockImplementationOnce(()=>new Promise(resolve=>{finishStop=resolve;}));
+ const ending=live.stop();
+ client.getLiveConnection.mockResolvedValueOnce({enabled:true,connection:{
+  ...connection(owner),status:'ended',end_code:'user_stopped',
+ }});
+ await live.refresh();
+ await live.start();
+ expect(live.getSnapshot().status).toBe('ending');
+ expect(client.startLiveConnection).toHaveBeenCalledOnce();
+ let finishRefresh!:(value:CaltraLiveResponse)=>void;
+ client.getLiveConnection.mockImplementationOnce(()=>new Promise(resolve=>{finishRefresh=resolve;}));
+ finishStop({connection:null});
+ await vi.waitFor(()=>expect(finishRefresh).toBeDefined());
+ await live.start();
+ expect(client.startLiveConnection).toHaveBeenCalledOnce();
+ finishRefresh({enabled:true,connection:null});
+ await ending;
+ await live.start();Peer.current.event('session.started');await live.stop();
+ expect(track.stop).toHaveBeenCalledTimes(2);
+ expect(client.stopLiveConnection).toHaveBeenCalledTimes(2);
+});
+
 it.each(['failed','closed','channel-close','channel-error'])('closes failed transport during startup: %s',async failure=>{
  const client=transport(),live=new CaltraLive(client,sessionId,()=>{});await live.start();
  if(failure==='channel-close')Peer.current.channel.onclose?.();
@@ -85,26 +548,32 @@ it('allows brief disconnection but ends a persistent one',async()=>{
  expect(client.stopLiveConnection).toHaveBeenCalledOnce();expect(live.getSnapshot().status).toBe('idle');
 });
 
-it('keeps playing the goodbye and closes quietly when the media event arrives before the terminal server state',async()=>{
+it.each(['session.closed','channel-close'])('keeps playing the goodbye and closes quietly when %s arrives before the terminal server state',async signal=>{
  const client=transport(),live=new CaltraLive(client,sessionId,()=>{});
+ const report=vi.fn();live.onDisconnect(report);
  await live.start();Peer.current.event('session.started');
  client.getLiveConnection.mockResolvedValue({enabled:true,
   connection:{...connection(live.owner!),status:'ending',end_code:'silence_timeout'}});
  await live.refresh();
  expect(live.getSnapshot()).toMatchObject({status:'active',error:null});
  expect(track.stop).not.toHaveBeenCalled();
- Peer.current.channel.onclose?.();
+ if(signal==='session.closed')Peer.current.event(signal);
+ else Peer.current.channel.onclose?.();
  await vi.waitFor(()=>expect(live.getSnapshot()).toMatchObject({status:'idle',error:null}));
+ expect(report).not.toHaveBeenCalled();
  expect(track.stop).toHaveBeenCalledOnce();
 });
 
 it.each(['silence_timeout','provider_error'])('shows an alert only for an unexpected terminal server state: %s',async endCode=>{
  const client=transport(),live=new CaltraLive(client,sessionId,()=>{});
+ const report=vi.fn();live.onDisconnect(report);
  await live.start();Peer.current.event('session.started');
  client.getLiveConnection.mockResolvedValue({enabled:true,connection:{...connection(live.owner!),
   status:endCode==='silence_timeout'?'ended':'failed',end_code:endCode,ended_at:'now'}});
  await live.refresh();
  expect(live.getSnapshot()).toMatchObject({status:'idle',error:endCode==='silence_timeout'?null:expect.stringContaining('ended')});
+ if(endCode==='silence_timeout')expect(report).not.toHaveBeenCalled();
+ else expect(report).toHaveBeenCalledWith(expect.objectContaining({signal:'server-ended',serverStatus:'failed',endCode}));
  expect(track.stop).toHaveBeenCalledOnce();
 });
 
@@ -140,4 +609,449 @@ it('meters the louder voice and keeps measuring replies with a muted microphone'
   expect(live.getSnapshot().amplitude).toBe(0);
   await live.stop();
   expect(close).toHaveBeenCalledOnce();
+});
+
+class CameraTrack extends EventTarget {
+  stop=vi.fn();
+  get stream() { return {getTracks:()=>[this],getVideoTracks:()=>[this]}; }
+}
+
+function videoTransport(video=true) {
+  const client={...transport(),reportLiveVideoUsage:vi.fn(async(_session:string,_owner:CaltraLiveOwner,_ms:number)=>{})};
+  client.getLiveConnection.mockResolvedValue({enabled:true,connection:null,video:true,transport:'webrtc',model:'gpt-live-1.2'});
+  client.startLiveConnection.mockImplementation(async(_session,owner)=>({connection:connection(owner),sdp_answer:'answer',video}));
+  return client;
+}
+
+it('preserves the first WebRTC signal and camera state across a racing server failure and cleanup',async()=>{
+  const camera=new CameraTrack(),client=videoTransport(),report=vi.fn();
+  vi.stubGlobal('navigator',{onLine:true,mediaDevices:{getUserMedia:async(c:MediaStreamConstraints)=>c.video?camera.stream:stream}});
+  const live=new CaltraLive(client,sessionId,()=>{});
+  live.onDisconnect(()=>{throw new Error('unavailable logger');});
+  const unsubscribe=live.onDisconnect(report);
+  await live.refresh();await live.start({video:true});Peer.current.event('session.started');
+  await vi.waitFor(()=>expect(live.getSnapshot().video).toBe('on'));
+  const owner=live.owner!;
+  client.getLiveConnection.mockResolvedValueOnce({enabled:true,connection:{
+    ...connection(owner),status:'failed',end_code:'provider_error',
+  }});
+  Object.assign(Peer.current,{connectionState:'connected',iceConnectionState:'completed'});
+  Peer.current.event('session.closed');
+  Peer.current.channel.onclose?.();
+  Peer.current.connectionState='failed';Peer.current.onconnectionstatechange?.();
+  expect(camera.stop).toHaveBeenCalledOnce();
+  await vi.waitFor(()=>expect(live.getSnapshot().status).toBe('idle'));
+  expect(report).toHaveBeenCalledOnce();
+  expect(CaltraLiveDisconnectSchema.parse(report.mock.calls[0]![0])).toMatchObject({
+    connectionId:owner.connectionId,signal:'provider-closed',transport:'webrtc',video:'on',
+    peer:'connected',ice:'completed',channel:'open',online:true,serverStatus:'failed',endCode:'provider_error',
+  });
+  expect(client.stopLiveConnection).not.toHaveBeenCalled();
+  await live.refresh();
+  expect(live.getSnapshot().error).toContain(owner.connectionId.slice(0,8));
+  unsubscribe();
+  await live.start();expect(live.getSnapshot().error).toBeNull();
+  await live.stop();
+});
+
+it('redacts arbitrary provider data and preserves the reference if the server stop fails',async()=>{
+  const client=transport(),live=new CaltraLive(client,sessionId,()=>{}),report=vi.fn();
+  live.onDisconnect(report);
+  await live.start();Peer.current.event('session.started');
+  const owner=live.owner!;
+  client.getLiveConnection.mockResolvedValueOnce({connection:{...connection(owner),end_code:'private server message'}});
+  client.stopLiveConnection.mockRejectedValueOnce(new Error('stop failed'));
+  Peer.current.channel.onmessage?.({data:JSON.stringify({type:'error',message:'private provider message',token:owner.controlToken})});
+  await vi.waitFor(()=>expect(live.getSnapshot().status).toBe('idle'));
+  expect(report).toHaveBeenCalledWith(expect.objectContaining({signal:'provider-error',endCode:'unknown'}));
+  expect(JSON.stringify(report.mock.calls)).not.toContain('private');
+  expect(JSON.stringify(report.mock.calls)).not.toContain(owner.controlToken);
+  expect(live.getSnapshot().error).toContain(owner.connectionId.slice(0,8));
+});
+
+it('reports a lost channel even when the status lookup hangs and ignores its late answer',async()=>{
+  vi.useFakeTimers();
+  const client=transport(),live=new CaltraLive(client,sessionId,()=>{}),report=vi.fn();
+  live.onDisconnect(report);
+  await live.start();Peer.current.event('session.started');
+  const owner=live.owner!;
+  let release!:(response:CaltraLiveResponse)=>void;
+  client.getLiveConnection.mockImplementationOnce(()=>new Promise(resolve=>{release=resolve;}));
+  Peer.current.channel.onerror?.();
+  await vi.advanceTimersByTimeAsync(1501);
+  expect(report).toHaveBeenCalledWith(expect.objectContaining({signal:'channel-error',serverStatus:null}));
+  expect(track.stop).toHaveBeenCalledOnce();
+  await live.start();Peer.current.event('session.started');
+  release({enabled:true,connection:connection(owner)});
+  await vi.advanceTimersByTimeAsync(0);
+  expect(live.getSnapshot()).toMatchObject({elsewhere:false,status:'active',error:null});
+  await live.stop();
+  expect(report).toHaveBeenCalledOnce();
+});
+
+it('offers native video before negotiation, attaches only once ready, and switches cameras',async()=>{
+  const front=new CameraTrack(),back=new CameraTrack();
+  const getUserMedia=vi.fn(async(constraints:MediaStreamConstraints)=>constraints.video
+    ? (typeof constraints.video==='object'&&typeof constraints.video.facingMode==='object'?back:front).stream
+    : stream);
+  const createElement=vi.fn();
+  vi.stubGlobal('document',{createElement});
+  vi.stubGlobal('navigator',{mediaDevices:{getUserMedia,enumerateDevices:async()=>[{kind:'videoinput'},{kind:'videoinput'}]}});
+  const client=videoTransport(),live=new CaltraLive(client,sessionId,()=>{});
+  await live.refresh();
+  expect(live.getSnapshot()).toMatchObject({model:'gpt-live-1.2',video:'off'});
+  await live.start({video:true});
+  expect(Peer.current.addTransceiver).toHaveBeenCalledWith('video',{direction:'sendonly'});
+  expect(Peer.current.addTransceiver.mock.invocationCallOrder.at(-1)).toBeLessThan(Peer.current.setLocalDescription.mock.invocationCallOrder[0]!);
+  expect(Peer.current.sender.replaceTrack).not.toHaveBeenCalled();
+  Peer.current.event('session.started');
+  await vi.waitFor(()=>expect(Peer.current.sender.replaceTrack).toHaveBeenCalledWith(front));
+  expect(live.getSnapshot()).toMatchObject({status:'active',video:'on',canSwitchCamera:true});
+  await live.switchCamera();
+  expect(Peer.current.sender.replaceTrack).toHaveBeenLastCalledWith(back);
+  expect(front.stop).toHaveBeenCalledOnce();
+  expect(createElement).not.toHaveBeenCalled();
+  live.setMuted(true);
+  expect(track.enabled).toBe(false);
+  expect(live.getSnapshot().video).toBe('on');
+  back.dispatchEvent(new Event('ended'));
+  expect(Peer.current.sender.replaceTrack).toHaveBeenLastCalledWith(null);
+  expect(back.stop).toHaveBeenCalledOnce();
+  expect(live.getSnapshot()).toMatchObject({status:'active',video:'off',videoError:'stopped'});
+  await live.stop();
+});
+
+it('sends the mobile preview track to WebRTC and applies pinch crops without replacing the sender',async()=>{
+  const raw=new CameraTrack(),outgoing=new CameraTrack(),drawImage=vi.fn();
+  const canvas={width:0,height:0,getContext:()=>({drawImage}),captureStream:()=>outgoing.stream};
+  let draw!:()=>void;
+  const video={videoWidth:1080,videoHeight:1920,readyState:2,play:async()=>{},pause:vi.fn(),
+    requestVideoFrameCallback:(callback:()=>void)=>{draw=callback;return 1;},cancelVideoFrameCallback:vi.fn()};
+  vi.stubGlobal('window',{matchMedia:()=>({matches:true}),innerWidth:360,innerHeight:800});
+  vi.stubGlobal('document',{createElement:(tag:string)=>tag==='canvas'?canvas:video});
+  const getUserMedia=vi.fn(async(constraints:MediaStreamConstraints)=>constraints.video?raw.stream:stream);
+  vi.stubGlobal('navigator',{mediaDevices:{getUserMedia,enumerateDevices:async()=>[{kind:'videoinput'}]}});
+  const live=new CaltraLive(videoTransport(),sessionId,()=>{});
+  await live.refresh();await live.start();Peer.current.event('session.started');
+  await live.startVideo();
+  expect(getUserMedia).toHaveBeenLastCalledWith({audio:false,video:expect.objectContaining({facingMode:'environment'})});
+  expect(live.getSnapshot().videoStream?.getVideoTracks()[0]).toBe(outgoing);
+  expect(Peer.current.sender.replaceTrack).toHaveBeenLastCalledWith(outgoing);
+  draw();
+  expect(drawImage).toHaveBeenLastCalledWith(video,108,0,864,1920,0,0,432,960);
+  live.setCameraZoom(2);
+  draw();
+  expect(drawImage).toHaveBeenLastCalledWith(video,324,480,432,960,0,0,432,960);
+  expect(Peer.current.sender.replaceTrack).toHaveBeenCalledOnce();
+  live.stopVideo();
+  expect(live.getSnapshot().cameraZoom).toBeUndefined();
+  expect(raw.stop).toHaveBeenCalledOnce();
+  expect(outgoing.stop).toHaveBeenCalledOnce();
+  expect(video.cancelVideoFrameCallback).toHaveBeenCalledWith(1);
+  expect(track.stop).not.toHaveBeenCalled();
+  await live.stop();
+});
+
+it('retries a busy phone camera after releasing the old one and ends only video on a failed retry',async()=>{
+  const raw=new CameraTrack();
+  vi.stubGlobal('window',{matchMedia:()=>({matches:true}),innerWidth:390,innerHeight:844});
+  vi.stubGlobal('document',{createElement:()=>({getContext:()=>null})});
+  const getUserMedia=vi.fn(async(constraints:MediaStreamConstraints)=>{
+    if(!constraints.video)return stream;
+    if(typeof constraints.video==='object'&&typeof constraints.video.facingMode==='object'){
+      throw new DOMException('Busy','NotReadableError');
+    }
+    return raw.stream;
+  });
+  vi.stubGlobal('navigator',{mediaDevices:{getUserMedia,enumerateDevices:async()=>[{kind:'videoinput'},{kind:'videoinput'}]}});
+  const live=new CaltraLive(videoTransport(),sessionId,()=>{});
+  await live.refresh();await live.start();Peer.current.event('session.started');
+  await live.startVideo();await live.switchCamera();
+  expect(getUserMedia).toHaveBeenCalledTimes(4);
+  expect(raw.stop.mock.invocationCallOrder[0]).toBeLessThan(getUserMedia.mock.invocationCallOrder.at(-1)!);
+  expect(live.getSnapshot()).toMatchObject({status:'active',video:'off',videoError:'stopped',videoStream:null});
+  expect(track.stop).not.toHaveBeenCalled();
+  await live.stop();
+});
+
+it.each([false, true])('keeps voice available when the camera is refused (pinned video=%s)',async video=>{
+  const denied=vi.fn(async(constraints:MediaStreamConstraints)=>{
+    if(constraints.video)throw new DOMException('Denied','NotAllowedError');
+    return stream;
+  });
+  vi.stubGlobal('navigator',{mediaDevices:{getUserMedia:denied}});
+  const live=new CaltraLive(videoTransport(video),sessionId,()=>{});
+  await live.refresh();await live.start({video:true});Peer.current.event('session.started');
+  await vi.waitFor(()=>expect(live.getSnapshot()).toMatchObject({
+    status:'active',video:video?'off':'unavailable',videoError:video?'denied':null,
+  }));
+  expect(denied).toHaveBeenCalledTimes(video?2:1);
+  expect(track.enabled).toBe(true);
+  await live.stop();
+});
+
+it('drops camera permission that resolves after ending a WebRTC call',async()=>{
+  const camera=new CameraTrack();
+  let release!:(value:typeof camera.stream)=>void;
+  vi.stubGlobal('navigator',{mediaDevices:{getUserMedia:async(constraints:MediaStreamConstraints)=>
+    constraints.video?new Promise<typeof camera.stream>(resolve=>{release=resolve;}):stream}});
+  const live=new CaltraLive(videoTransport(),sessionId,()=>{});
+  await live.refresh();await live.start({video:true});Peer.current.event('session.started');
+  await live.stop();
+  release(camera.stream);
+  await vi.waitFor(()=>expect(camera.stop).toHaveBeenCalledOnce());
+  expect(Peer.current.sender.replaceTrack).not.toHaveBeenCalledWith(camera);
+});
+
+it('reports advancing video counters cumulatively and stops the camera before server cleanup',async()=>{
+  vi.useFakeTimers({toFake:['setTimeout','clearTimeout','setInterval','clearInterval','performance']});
+  const camera=new CameraTrack();
+  vi.stubGlobal('navigator',{mediaDevices:{
+    getUserMedia:async(constraints:MediaStreamConstraints)=>constraints.video?camera.stream:stream,
+    enumerateDevices:async()=>[],
+  }});
+  const client=videoTransport(),live=new CaltraLive(client,sessionId,()=>{});
+  await live.refresh();await live.start();Peer.current.event('session.started');
+  expect(live.getSnapshot().video).toBe('off');
+  await live.startVideo();
+  const owner=live.owner!;
+  let bytesSent=10;
+  Peer.current.sender.getStats.mockImplementation(async()=>new Map([
+    ['camera',{id:'camera',type:'outbound-rtp',kind:'video',bytesSent}],
+    ['microphone',{id:'microphone',type:'outbound-rtp',kind:'audio',bytesSent:performance.now()}],
+  ]));
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(client.reportLiveVideoUsage).toHaveBeenLastCalledWith(sessionId,owner,5000);
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(client.reportLiveVideoUsage).toHaveBeenCalledOnce();
+  bytesSent=25;
+  await vi.advanceTimersByTimeAsync(1000);
+  const stop=live.stop();
+  expect(camera.stop).toHaveBeenCalledOnce();
+  await stop;
+  expect(client.reportLiveVideoUsage).toHaveBeenLastCalledWith(sessionId,owner,6000);
+  expect(client.reportLiveVideoUsage.mock.invocationCallOrder.at(-1)).toBeLessThan(client.stopLiveConnection.mock.invocationCallOrder[0]!);
+  await vi.advanceTimersByTimeAsync(10000);
+  expect(client.reportLiveVideoUsage).toHaveBeenCalledTimes(2);
+});
+
+it('uploads only approved call states and aggregated counters once, before losing ownership',async()=>{
+  vi.useFakeTimers();
+  const document=Object.assign(new EventTarget(),{visibilityState:'visible'});
+  const window=new EventTarget();
+  vi.stubGlobal('document',document);vi.stubGlobal('window',window);
+  const upload=vi.fn<CaltraClient['reportLiveDisconnect']>(()=>{throw new Error('offline');});
+  const client={...transport(),reportLiveDisconnect:upload};
+  const live=new CaltraLive(client,sessionId,()=>{});
+  const until=new Date(Date.now()+60_000).toISOString();
+  const grantId=crypto.randomUUID();
+  client.startLiveConnection.mockImplementation(async(_session,owner)=>({
+    connection:connection(owner),sdp_answer:'answer',diagnostics:{enhanced_until:until,grant_id:grantId},
+  }));
+  const local=vi.fn();live.onDisconnect(local);
+  await live.start();
+  const peer=Peer.current,owner=live.owner!;
+  peer.event('session.started');
+  peer.getStats.mockResolvedValue(new Map<string,unknown>([
+    ['audio',{type:'inbound-rtp',packetsLost:12,ssrc:123,trackIdentifier:'private'}],
+    ['candidate',{type:'candidate-pair',nominated:true,state:'succeeded',currentRoundTripTime:0.115,localCandidateId:'private'}],
+    ['address',{type:'local-candidate',address:'private'}],
+  ]));
+  peer.channel.onmessage?.({data:JSON.stringify({type:'session.output_transcript.delta',delta:'private'})});
+  live.setMuted(true);
+  document.visibilityState='hidden';document.dispatchEvent(new Event('visibilitychange'));
+  window.dispatchEvent(new Event('offline'));
+  peer.connectionState='disconnected';peer.dispatchEvent(new Event('connectionstatechange'));
+  peer.dispatchEvent(new Event('iceconnectionstatechange'));
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(upload).not.toHaveBeenCalled();
+  peer.event('session.closed');peer.channel.onclose?.();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(live.getSnapshot().status).toBe('idle');
+  expect(upload).toHaveBeenCalledOnce();
+  expect(upload.mock.invocationCallOrder[0]).toBeLessThan(client.stopLiveConnection.mock.invocationCallOrder[0]!);
+  expect(upload).toHaveBeenCalledWith(sessionId,owner,expect.objectContaining({connectionId:owner.connectionId}));
+  const report=LiveDiagnosticReportSchema.parse(upload.mock.calls[0]![2]);
+  expect(report.grantId).toBe(grantId);
+  expect(report.events!.map(event=>event.kind)).toEqual(['start','active','microphone','visibility','network','peer','ice','stats','disconnect']);
+  expect(report.events!.at(-2)).toMatchObject({packetsLost:12,rttMs:115,muted:true,visibility:'hidden',peer:'disconnected'});
+  expect(report.events![0]!.ageMs).toBe(5000);
+  expect(JSON.stringify(report)).not.toContain('private');
+  expect(JSON.stringify(report)).not.toContain(owner.controlToken);
+  expect(local.mock.calls[0]![0]).not.toHaveProperty('events');
+  expect(JSON.stringify(local.mock.calls)).not.toContain(grantId);
+  expect(JSON.stringify(live.getSnapshot())).not.toContain(grantId);
+  await vi.advanceTimersByTimeAsync(30_000);
+  expect(peer.getStats).toHaveBeenCalledOnce();
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+it('keeps only the last 30 events from the preceding 30 seconds',async()=>{
+  vi.useFakeTimers();
+  const upload=vi.fn<CaltraClient['reportLiveDisconnect']>(async()=>{});
+  const client={...transport(),reportLiveDisconnect:upload};
+  const live=new CaltraLive(client,sessionId,()=>{});
+  client.startLiveConnection.mockImplementation(async(_session,owner)=>({
+    connection:connection(owner),sdp_answer:'answer',diagnostics:{enhanced_until:new Date(Date.now()+90_000).toISOString(),grant_id:crypto.randomUUID()},
+  }));
+  await live.start();Peer.current.event('session.started');
+  await vi.advanceTimersByTimeAsync(31_000);
+  live.setMuted(true);Peer.current.event('session.closed');
+  await vi.advanceTimersByTimeAsync(0);
+  const first=LiveDiagnosticReportSchema.parse(upload.mock.calls[0]![2]);
+  expect(first.events!.map(event=>event.kind)).toEqual(['microphone','disconnect']);
+  await live.start();Peer.current.event('session.started');
+  for(let i=0;i<60;i++)live.setMuted(i%2===0);
+  Peer.current.event('session.closed');
+  await vi.advanceTimersByTimeAsync(0);
+  const second=LiveDiagnosticReportSchema.parse(upload.mock.calls[1]![2]);
+  expect(second.grantId).not.toBe(first.grantId);
+  expect(second.events).toHaveLength(30);
+  expect(second.events!.at(-1)?.kind).toBe('disconnect');
+  expect(JSON.stringify(second).length).toBeLessThan(12*1024);
+});
+
+it('retains the original grant through reconciliation after the server replaces the override',async()=>{
+  const upload=vi.fn<CaltraClient['reportLiveDisconnect']>(async()=>{});
+  const client={...transport(),reportLiveDisconnect:upload};
+  const live=new CaltraLive(client,sessionId,()=>{});
+  const enhanced_until=new Date(Date.now()+60_000).toISOString();
+  const old=crypto.randomUUID(),replacement=crypto.randomUUID();
+  client.startLiveConnection.mockImplementationOnce(async(_session,owner)=>({
+    connection:connection(owner),sdp_answer:'answer',diagnostics:{enhanced_until,grant_id:old},
+  }));
+  await live.start();Peer.current.event('session.started');
+  client.getLiveConnection.mockResolvedValue({
+    connection:connection(live.owner!),diagnostics:{enhanced_until,grant_id:replacement},
+  });
+  await live.refresh();
+  Peer.current.event('session.closed');
+  await vi.waitFor(()=>expect(live.getSnapshot().status).toBe('idle'));
+  expect(upload.mock.calls[0]![2]).toMatchObject({grantId:old,events:expect.any(Array)});
+  expect(JSON.stringify(upload.mock.calls[0]![2])).not.toContain(replacement);
+});
+
+it.each(['legacy','summary','missing-id','invalid-id','expired','mid-reconciliation','normal-stop','normal-timeout'])('respects %s policy without leaking history into the next call',async scenario=>{
+  vi.useFakeTimers();
+  const upload=vi.fn<CaltraClient['reportLiveDisconnect']>(async()=>{});
+  const client={...transport(),reportLiveDisconnect:upload};
+  const live=new CaltraLive(client,sessionId,()=>{});
+  const enhanced_until=scenario==='summary'?null:new Date(Date.now()+6000).toISOString();
+  const grant_id=scenario==='missing-id'?undefined:scenario==='invalid-id'?'invalid':crypto.randomUUID();
+  client.startLiveConnection.mockImplementationOnce(async(_session,owner)=>({
+    connection:connection(owner),sdp_answer:'answer',...(scenario==='legacy'?{}:{diagnostics:{enhanced_until,grant_id}}),
+  }));
+  await live.start();Peer.current.event('session.started');
+  const peer=Peer.current;
+  await vi.advanceTimersByTimeAsync(scenario==='expired'?16_000:5500);
+  expect(peer.getStats).toHaveBeenCalledTimes(['legacy','summary','missing-id','invalid-id'].includes(scenario)?0:1);
+  if(scenario==='normal-timeout')client.getLiveConnection.mockResolvedValueOnce({
+    connection:{...connection(live.owner!),status:'ended',end_code:'silence_timeout'},
+  });
+  if(scenario==='mid-reconciliation')client.getLiveConnection.mockImplementationOnce(
+    ()=>new Promise(resolve=>setTimeout(()=>resolve({connection:null}),750)),
+  );
+  if(scenario==='normal-stop')await live.stop();
+  else peer.event('session.closed');
+  await vi.advanceTimersByTimeAsync(2000);
+  expect(live.getSnapshot().status).toBe('idle');
+  const expected=['summary','missing-id','invalid-id','expired','mid-reconciliation'].includes(scenario)?1:0;
+  expect(upload).toHaveBeenCalledTimes(expected);
+  if(expected){
+    expect(upload.mock.calls[0]![2]).not.toHaveProperty('events');
+    expect(upload.mock.calls[0]![2]).not.toHaveProperty('grantId');
+  }
+  expect(vi.getTimerCount()).toBe(0);
+  await live.start();Peer.current.event('session.started');Peer.current.event('session.closed');
+  await vi.advanceTimersByTimeAsync(0);
+  expect(upload).toHaveBeenCalledTimes(expected);
+});
+
+it('uses the authenticated owner for a bounded diagnostic POST and rejects unexpected payload keys',async()=>{
+  const request=vi.fn(async(url:URL|RequestInfo)=>{
+    if(String(url).endsWith('/auth/authenticate'))return Response.json({
+      client_token:'client-token',expires_at:'9999-01-01T00:00:00Z',refresh_after:'9998-12-31T23:59:00Z',
+    });
+    return new Response(null,{status:204});
+  });
+  const client=new CaltraClient({apiUrl:'https://caltra.example',authorizationCodeProvider:async()=> 'code',fetch:request});
+  const owner={connectionId:crypto.randomUUID(),controlToken:'control'};
+  const report=LiveDiagnosticReportSchema.parse({
+    connectionId:owner.connectionId,signal:'provider-closed',transport:'webrtc',video:'off',peer:'connected',ice:'completed',
+    channel:'open',visibility:'visible',online:true,elapsedMs:1000,serverStatus:null,endCode:null,
+  });
+  await client.reportLiveDisconnect('session/path',owner,report);
+  const [url,init]=request.mock.lastCall as unknown as [URL,RequestInit];
+  expect(String(url)).toBe(`https://caltra.example/client/v1/sessions/session%2Fpath/live/${owner.connectionId}/diagnostics`);
+  expect(init).toMatchObject({method:'POST',keepalive:true,signal:expect.any(AbortSignal)});
+  expect(JSON.parse(String(init.body))).toEqual(report);
+  expect(new Headers(init.headers).get('authorization')).toBe('Bearer client-token');
+  expect(new Headers(init.headers).get('x-caltra-live-control-token')).toBe('control');
+  await expect(client.reportLiveDisconnect('session',owner,{...report,connectionId:crypto.randomUUID()})).rejects.toThrow();
+  const bad={...report,sdp:'private'};
+  await expect(client.reportLiveDisconnect('session',owner,bad)).rejects.toThrow();
+  await expect(client.reportLiveDisconnect('session',owner,{...report,events:[]})).rejects.toThrow();
+  expect(request).toHaveBeenCalledTimes(2);
+  const grantId=crypto.randomUUID();
+  await client.reportLiveDisconnect('session',owner,{...report,events:[],grantId});
+  expect(JSON.parse(String((request.mock.lastCall as unknown as [URL,RequestInit])[1].body))).toMatchObject({grantId,events:[]});
+});
+
+it('marks actual Live fetch after authentication and posts a strict startup report with the same owner',async()=>{
+  const progress:string[]=[];
+  const connectionId=crypto.randomUUID();
+  const grantId=crypto.randomUUID();
+  const owner={connectionId,controlToken:'control'};
+  const request=vi.fn(async(url:URL|RequestInfo,_init?:RequestInit)=>{
+    if(String(url).endsWith('/auth/authenticate')){
+      progress.push('authenticate');
+      return Response.json({
+        client_token:'client-token',expires_at:'9999-01-01T00:00:00Z',refresh_after:'9998-12-31T23:59:00Z',
+      });
+    }
+    if(String(url).endsWith('/live')){
+      progress.push('live');
+      return Response.json({connection:connection(owner),sdp_answer:'answer',
+        diagnostics:{startup:true,webrtc_startup:true,enhanced_until:'9999-01-01T00:00:00Z',grant_id:grantId}});
+    }
+    return new Response(null,{status:204});
+  });
+  const client=new CaltraClient({apiUrl:'https://caltra.example',authorizationCodeProvider:async()=> 'code',fetch:request});
+  const response=await client.startLiveConnection('session/path',owner,'offer',undefined,()=>progress.push('timing'));
+  expect(progress).toEqual(['authenticate','timing','live']);
+  expect(response.diagnostics).toMatchObject({startup:true,webrtc_startup:true,grant_id:grantId});
+  const report:CaltraLiveStartupReport={signal:'startup',connectionId,transport:'webrtc',grantId,outcome:'ready',
+    timings:{requestMs:0,fetchMs:50,dtlsConnectedMs:85,readyMs:90,elapsedMs:100}};
+  await client.reportLiveStartup('session/path',owner,report);
+  const [url,init]=request.mock.lastCall!;
+  expect(String(url)).toBe(`https://caltra.example/client/v1/sessions/session%2Fpath/live/${connectionId}/diagnostics`);
+  expect(init).toMatchObject({method:'POST',keepalive:true,signal:expect.any(AbortSignal)});
+  expect(JSON.parse(String(init?.body))).toEqual(report);
+  expect(new Headers(init?.headers).get('authorization')).toBe('Bearer client-token');
+  expect(new Headers(init?.headers).get('x-caltra-live-control-token')).toBe(owner.controlToken);
+  const privateData={...report,timings:{...report.timings,sdp:'private'}};
+  await expect(client.reportLiveStartup(sessionId,owner,privateData)).rejects.toThrow();
+  await expect(client.reportLiveStartup(sessionId,owner,{...report,timings:{elapsedMs:3_600_001}})).rejects.toThrow();
+  await expect(client.reportLiveStartup(sessionId,owner,{...report,timings:{firstMessageMs:3_600_001}})).rejects.toThrow();
+  await expect(client.reportLiveStartup(sessionId,owner,{...report,connectionId:crypto.randomUUID()})).rejects.toThrow();
+  expect(request).toHaveBeenCalledTimes(3);
+});
+
+it('sends authenticated cumulative WebRTC video usage and accepts 204',async()=>{
+  const request=vi.fn(async(url:URL|RequestInfo)=>{
+    if(String(url).endsWith('/auth/authenticate'))return Response.json({
+      client_token:'client-token',expires_at:'9999-01-01T00:00:00Z',refresh_after:'9998-12-31T23:59:00Z',
+    });
+    return new Response(null,{status:204});
+  });
+  const client=new CaltraClient({apiUrl:'https://caltra.example',authorizationCodeProvider:async()=> 'code',fetch:request});
+  await client.reportLiveVideoUsage('session/path',{connectionId:'connection/path',controlToken:'control'},3500);
+  expect(request).toHaveBeenLastCalledWith(new URL('https://caltra.example/client/v1/sessions/session%2Fpath/live/connection%2Fpath/video-usage'),expect.objectContaining({
+    method:'POST',keepalive:true,body:'{"video_milliseconds":3500}',
+    headers:expect.any(Headers),
+  }));
+  const [,init]=request.mock.lastCall as unknown as [URL,RequestInit];
+  const headers=new Headers(init.headers);
+  expect(headers.get('authorization')).toBe('Bearer client-token');
+  expect(headers.get('x-caltra-live-control-token')).toBe('control');
 });

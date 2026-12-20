@@ -1,10 +1,16 @@
 import { ExportedMessageRepository, type ThreadMessage, type ThreadMessageLike, type ToolCallMessagePart } from "@assistant-ui/react";
-import type { CaltraSessionMessage } from "@caltra/client";
+import type { CaltraSessionMessage, CaltraToolCall } from "@caltra/client";
 
 type TranscriptPart = Exclude<NonNullable<ThreadMessageLike["content"]>, string>[number];
 type TranscriptOptions = { questionParts?: boolean; compactionParts?: boolean };
 
-export type CountedToolMessage = { messageId: string; count: number; status: CaltraSessionMessage["status"] };
+export type CountedToolMessage = {
+  messageId: string;
+  count: number;
+  status: CaltraSessionMessage["status"];
+  /** Neighboring calls already known from events or a summary page. */
+  toolCalls?: readonly CaltraToolCall[];
+};
 
 /** Projects execution steps into UI messages without changing the canonical transcript.
  * A user-delimited response stays one message from its first empty step through
@@ -130,37 +136,44 @@ export class MessageProjection {
     const last = group.at(-1)!;
     const revision = isRunning ? `${last.id}:${last.status}` : "settled";
     const parts: TranscriptPart[] = [];
-    let countGroup: CountedToolMessage[] | undefined;
+    let toolGroup: CountedToolMessage[] = [];
+    const flushTools = () => {
+      if (!toolGroup.length) return;
+      // A loaded count and a neighboring live tool are one disclosure. Keep
+      // ordinary tool parts when every call is already known to the adapter.
+      if (toolGroup.some(message => !message.toolCalls)) {
+        parts.push({ type: "data", name: "caltra-tool-count", data: { messages: toolGroup, revision } });
+      } else {
+        for (const { messageId, toolCalls } of toolGroup) {
+          parts.push(...(toolCalls ?? []).map(tool => ({
+            type: "tool-call" as const, toolCallId: tool.id, toolName: tool.name,
+            args: (tool.arguments ?? {}) as ToolCallMessagePart["args"],
+            argsText: tool.arguments === undefined ? "" : JSON.stringify(tool.arguments),
+            ...(tool.status === "running" ? {} : { result: tool.result ?? null }),
+            isError: tool.status === "failed" || tool.status === "cancelled",
+            artifact: { caltraToolStatus: tool.status, caltraToolDetailsLoaded: tool.arguments !== undefined, caltraMessageId: messageId },
+          })));
+        }
+      }
+      toolGroup = [];
+    };
     for (const message of group) {
       if (compactionParts && message.compaction_status) {
-        countGroup = undefined;
+        flushTools();
         parts.push({ type: "data", id: message.id, name: "caltra-compaction", data: { status: message.compaction_status } });
       } else if (questionParts && message.role === "user" && message.parts?.length) {
-        countGroup = undefined;
+        flushTools();
         parts.push({ type: "data", name: "caltra-question-answers", data: { answers: message.parts.flatMap(part => part.answers) } });
       } else if (message.text) {
-        countGroup = undefined;
+        flushTools();
         parts.push({ type: "text", text: message.text });
       }
       const tools = (message.tool_calls ?? []).filter(tool => !(questionParts && tool.name === "ask_user_questions"));
-      if (message.tool_call_count) {
-        if (!countGroup) {
-          countGroup = [];
-          parts.push({ type: "data", name: "caltra-tool-count", data: { messages: countGroup, revision } });
-        }
-        countGroup.push({ messageId: message.id, count: Math.max(message.tool_call_count, tools.length), status: message.status });
-      } else if (tools.length) {
-        countGroup = undefined;
-        parts.push(...tools.map(tool => ({
-          type: "tool-call" as const, toolCallId: tool.id, toolName: tool.name,
-          args: (tool.arguments ?? {}) as ToolCallMessagePart["args"],
-          argsText: tool.arguments === undefined ? "" : JSON.stringify(tool.arguments),
-          ...(tool.status === "running" ? {} : { result: tool.result ?? null }),
-          isError: tool.status === "failed" || tool.status === "cancelled",
-          artifact: { caltraToolStatus: tool.status, caltraToolDetailsLoaded: tool.arguments !== undefined, caltraMessageId: message.id },
-        })));
-      }
+      const count = Math.max(message.tool_call_count ?? 0, tools.length);
+      if (count) toolGroup.push({ messageId: message.id, count, status: message.status,
+        ...(message.tool_call_count ? {} : { toolCalls: tools }) });
     }
+    flushTools();
     return parts;
   }
 }

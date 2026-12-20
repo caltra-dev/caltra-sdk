@@ -1,6 +1,6 @@
 import { createServer as httpServer } from "node:http";
 import type { AddressInfo } from "node:net";
-import { createServer } from "vite";
+import { createTestAppServer } from "./test_server.js";
 import { expect, it } from "vitest";
 import { CaltraClient } from "@caltra/client";
 import { demoConnectionSettings } from "../server/connections.js";
@@ -33,10 +33,18 @@ it("keeps both API connections available on one server with separate tokens and 
   });
   await new Promise<void>(resolve => upstream.listen(0, "127.0.0.1", resolve));
   const config = new TestAppServerConfig({ CALTRA_API_KEY: "server-only-secret", CALTRA_API_URL: `http://127.0.0.1:${(upstream.address() as AddressInfo).port}`, CALTRA_WORKSPACE_ID: realAgent.id });
-  const server = await createServer({ configFile: false, optimizeDeps: { noDiscovery: true }, appType: "custom", server: { host: "127.0.0.1", port: 0 },
-    plugins: [new LocalStub().toVitePlugin("/demo/stub"), new TestAppApiProxy(config.apiUrl).toVitePlugin(), new TestAppAuthorizationPlugin(new TestAppAuthorizationProxy(config)).toVitePlugin()] });
+  const proxy = new TestAppApiProxy(config.apiUrl);
+  const server = await createTestAppServer({
+    base: "/sdk-demo/",
+    proxy: proxy.options(),
+    setup: ({ action, server }) => {
+      if (action !== "dev") return;
+      new LocalStub().register(server, "/demo/stub");
+      proxy.register(server);
+      new TestAppAuthorizationPlugin(new TestAppAuthorizationProxy(config)).register(server, "/sdk-demo/");
+    },
+  });
   try {
-    await server.listen();
     const base = `http://127.0.0.1:${(server.httpServer!.address() as AddressInfo).port}`;
     const connect = (prefix: string) => new CaltraClient({ apiUrl: base + prefix,
       fetch: (input, init) => { const request = new Request(input, init); request.headers.set("origin", base); return fetch(request); },
@@ -47,6 +55,8 @@ it("keeps both API connections available on one server with separate tokens and 
         return JSON.parse(body).authorization_code;
       },
     });
+    const capabilities = await fetch(`${base}/sdk-demo/api/agent-capabilities`);
+    expect(await capabilities.json()).toEqual({ browser: null });
     const stub = connect("/demo/stub");
     const real = connect("");
     expect((await stub.agents.get()).name).toBe("Local demo assistant");

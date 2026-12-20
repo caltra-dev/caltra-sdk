@@ -4,6 +4,11 @@ const agentId = "9a1c6429-a37c-4a67-b2fb-fdc847e6424a";
 const sessionId = "5da952ec-2d4b-4fb5-9cc9-24e6545c38e4";
 const agentName = "Field Researcher";
 const successMessage = `Session opened for ${agentName}.`;
+const stubPath = "/demo/stub";
+// CaltraChat renders the native assistant-ui Thread; these are its stable data-slot and data-role hooks.
+const messageSelector = "[data-slot=aui_thread-viewport] [data-role]";
+const viewportSelector = "[data-slot=aui_thread-viewport]";
+const composerSelector = "[data-slot=aui_composer-shell]";
 
 interface ApiHarness {
   releaseCreate: () => void;
@@ -28,9 +33,15 @@ async function installApiHarness(page: Page, delayedHistory = false, historyCoun
       };
     });
   }
-  let releaseHistory = () => undefined;
+  const history = () => delayedHistory ? Array.from({ length: historyCount }, (_, index) => ({
+    id: `5da952ec-2d4b-4fb5-9cc9-${String(index).padStart(12, "0")}`, status: "completed",
+    // Alternate turns and end with the assistant: the native Thread joins adjacent assistant messages.
+    role: (historyCount - 1 - index) % 2 === 0 ? "assistant" : "user",
+    text: "Saved **conversation**", tool_calls: toolCalls as { id: string; name: string; status: string }[], created_at: "2026-10-19T12:00:00.000Z",
+  })) : [];
+  let releaseHistory: () => void = () => undefined;
   const historyGate = delayedHistory ? new Promise<void>((resolve) => { releaseHistory = resolve; }) : Promise.resolve();
-  let releaseCreate = () => undefined;
+  let releaseCreate: () => void = () => undefined;
   let createGate = new Promise<void>((resolve) => {
     releaseCreate = resolve;
   });
@@ -45,9 +56,12 @@ async function installApiHarness(page: Page, delayedHistory = false, historyCoun
     });
   });
 
-  await page.route("http://caltra.test/**", async (route) => {
+  // The test app sends local-stub traffic to its own origin under /demo/stub.
+  // Intercept it there so these tests control every Caltra response.
+  await page.route(url => url.pathname.startsWith(stubPath) && !url.pathname.endsWith("/api/client-authorization"), async (route) => {
     const request = route.request();
     const url = new URL(request.url());
+    url.pathname = url.pathname.slice(stubPath.length);
 
     if (request.method() === "POST" && url.pathname === "/caltra/v1/auth/authenticate") {
       await json(route, {
@@ -84,7 +98,26 @@ async function installApiHarness(page: Page, delayedHistory = false, historyCoun
 
     if (request.method() === "GET" && url.pathname.endsWith("/messages")) {
       await historyGate;
-      await json(route, { data: delayedHistory ? Array.from({ length: historyCount }, (_, index) => ({ id: `5da952ec-2d4b-4fb5-9cc9-${String(index).padStart(12, "0")}`, role: "assistant", status: "completed", text: "Saved **conversation**", tool_calls: toolCalls, created_at: "2026-10-19T12:00:00.000Z" })) : [], next_cursor: null });
+      // Like the API, counted history omits tool details until the reader expands them.
+      const counted = url.searchParams.get("include_tools") === "count";
+      await json(route, { data: history().map(({ tool_calls, ...message }) => tool_calls.length === 0 ? message
+        : counted ? { ...message, tool_call_count: tool_calls.length }
+          : { ...message, tool_calls: tool_calls.map(({ id, name, status }) => ({ id, name, status })) }), next_cursor: null });
+      return;
+    }
+
+    if (request.method() === "POST" && url.pathname === `/client/v1/sessions/${sessionId}/tools/list`) {
+      const ids = new Set((request.postDataJSON() as { message_ids: string[] }).message_ids);
+      await json(route, { data: history().filter(message => ids.has(message.id) && message.tool_calls.length > 0)
+        .map(message => ({ message_id: message.id, tool_calls: message.tool_calls.map(({ id, name, status }) => ({ id, name, status })) })) });
+      return;
+    }
+
+    const tool = /^\/client\/v1\/sessions\/[^/]+\/messages\/([^/]+)\/tools\/([^/]+)$/.exec(url.pathname);
+    if (request.method() === "GET" && tool) {
+      const details = history().find(message => message.id === tool[1])?.tool_calls.find(call => call.id === tool[2]);
+      if (details) await json(route, { arguments: {}, ...details });
+      else await route.fulfill({ status: 404 });
       return;
     }
 
@@ -239,7 +272,8 @@ for (const viewport of [
       expect(overlaps).toBe(false);
     }
 
-    if (viewport.width === 1920) {
+    // The compact toolbar leaves room for the toast between its controls from tablet width up.
+    if (viewport.width >= 768) {
       await expect(region).toHaveAttribute("data-placement", "header");
       await page.locator("[data-success-toast-avoid]").evaluateAll((elements) => {
         for (const element of elements) {
@@ -268,12 +302,12 @@ for (const viewport of [{ width: 360, height: 800 }, { width: 1280, height: 900 
     await page.goto("/");
     await startCreate(page);
     api.releaseCreate();
-    await expect(page.locator("[data-caltra-state=loading]")).toBeVisible();
-    await expect(page.locator("[data-caltra-state=empty]")).toHaveCount(0);
+    await expect(page.locator("[data-slot=aui_thread-history-skeleton]")).toBeVisible();
+    await expect(page.locator(".aui-thread-welcome-root")).toHaveCount(0);
     api.releaseHistory();
-    await expect(page.locator(".caltra-chat__markdown strong")).toHaveText("conversation");
-    await expect(page.locator("[data-caltra-state=empty]")).toHaveCount(0);
-    const input = page.getByRole("textbox", { name: "Message", exact: true });
+    await expect(page.locator("[data-role=assistant] strong")).toHaveText("conversation");
+    await expect(page.locator(".aui-thread-welcome-root")).toHaveCount(0);
+    const input = page.getByRole("textbox", { name: "Message input", exact: true });
     await input.fill("Keep this draft");
     await input.press("Shift+Enter");
     await page.getByRole("button", { name: "Settings", exact: true }).click();
@@ -281,8 +315,8 @@ for (const viewport of [{ width: 360, height: 800 }, { width: 1280, height: 900 
     await page.getByLabel("Language", { exact: true }).selectOption("it");
     await page.getByRole("button", { name: "Close settings" }).click();
     await expect(page.getByRole("textbox", { name: "Messaggio", exact: true })).toHaveValue("Keep this draft\n");
-    await expect(page.locator(".caltra-chat__markdown strong")).toHaveText("conversation");
-    const composer = await page.locator(".caltra-chat__composer").boundingBox();
+    await expect(page.locator("[data-role=assistant] strong")).toHaveText("conversation");
+    const composer = await page.locator(composerSelector).boundingBox();
     expect(composer!.y + composer!.height).toBeLessThanOrEqual(viewport.height);
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(viewport.width);
   });
@@ -296,13 +330,13 @@ for (const viewport of [{ width: 360, height: 800 }, { width: 1280, height: 900 
     await startCreate(page);
     api.releaseCreate();
     api.releaseHistory();
-    await expect(page.locator(".caltra-chat__message")).toHaveCount(40);
-    await page.getByRole("textbox", { name: "Message", exact: true }).focus();
+    await expect(page.locator(messageSelector)).toHaveCount(40);
+    await page.getByRole("textbox", { name: "Message input", exact: true }).focus();
     await expect.poll(() => page.evaluate(() => document.documentElement.scrollHeight)).toBeLessThanOrEqual(viewport.height + 1);
     expect(await page.evaluate(() => window.scrollY)).toBe(0);
-    const scrollArea = page.locator(".caltra-chat__viewport");
+    const scrollArea = page.locator(viewportSelector);
     expect(await scrollArea.evaluate(element => element.scrollHeight > element.clientHeight)).toBe(true);
-    await expect(page.getByRole("textbox", { name: "Message", exact: true })).toBeInViewport();
+    await expect(page.getByRole("textbox", { name: "Message input", exact: true })).toBeInViewport();
   });
 }
 
@@ -321,11 +355,23 @@ for (const viewport of [{ width: 360, height: 800 }, { width: 1280, height: 900 
     await expect(chat).toHaveCSS("background-color", "rgb(9, 9, 11)");
     await expect(chat).toHaveCSS("color-scheme", "dark");
     api.releaseHistory();
-    await expect(page.locator(".caltra-chat__message")).toHaveCount(40);
-    await page.getByRole("textbox", { name: "Message", exact: true }).fill("Keep this draft");
-    const viewportElement = page.locator(".caltra-chat__viewport");
-    await viewportElement.evaluate(el => { el.scrollTop = 120; });
-    const originalScroll = await viewportElement.evaluate(el => el.scrollTop);
+    await expect(page.locator(messageSelector)).toHaveCount(40);
+    await page.getByRole("textbox", { name: "Message input", exact: true }).fill("Keep this draft");
+    const viewportElement = page.locator(viewportSelector);
+    // The native viewport scrolls smoothly, and messages with content-visibility: auto take their real
+    // height once rendered, which moves scrollTop through scroll anchoring. Jump instantly, then record
+    // the position only after it stops moving.
+    await viewportElement.evaluate(el => el.scrollTo({ top: 120, behavior: "instant" }));
+    const scrollTop = () => viewportElement.evaluate(el => el.scrollTop);
+    await expect.poll(async () => {
+      const first = await scrollTop();
+      await page.waitForTimeout(300);
+      return first === await scrollTop();
+    }).toBe(true);
+    const originalScroll = await scrollTop();
+    // Away from both ends, so a reset to the top or bottom would show.
+    expect(originalScroll).toBeGreaterThan(0);
+    expect(originalScroll).toBeLessThan(await viewportElement.evaluate(el => el.scrollHeight - el.clientHeight));
     // Compare with the settled initial load; appearance must add no history requests.
     const historyBeforeSwitching = historyRequests;
     expect(historyBeforeSwitching).toBeGreaterThan(0);
@@ -350,12 +396,14 @@ for (const viewport of [{ width: 360, height: 800 }, { width: 1280, height: 900 
     await expect(chat).toHaveCSS("background-color", "rgb(255, 250, 245)");
     await expect(page.getByLabel("Color mode", { exact: true })).toBeInViewport();
     await page.getByRole("button", { name: "Close settings" }).click();
-    await expect(page.locator(".caltra-chat__composer")).toHaveCSS("border-radius", "12px");
+    // The theme radius drives the shared --radius tokens; the composer keeps assistant-ui's own --composer-radius.
+    await expect(page.locator("[data-role=assistant]").getByRole("button", { name: "Copy", exact: true }).last()).toHaveCSS("border-radius", "12px");
+    await expect(page.locator(composerSelector)).toHaveCSS("border-radius", "16px");
     await page.getByRole("button", { name: "Chats", exact: true }).click();
     await expect(page.getByRole("dialog", { name: "Chats" })).toHaveCSS("background-color", "rgb(24, 24, 17)");
     await page.getByRole("button", { name: "Close chats", exact: true }).click();
-    await expect(page.getByRole("textbox", { name: "Message", exact: true })).toHaveValue("Keep this draft");
-    await expect(page.locator(".caltra-chat__message")).toHaveCount(40);
+    await expect(page.getByRole("textbox", { name: "Message input", exact: true })).toHaveValue("Keep this draft");
+    await expect(page.locator(messageSelector)).toHaveCount(40);
     expect(historyRequests).toBe(historyBeforeSwitching);
     expect(await viewportElement.evaluate(el => el.scrollTop)).toBeCloseTo(originalScroll, 0);
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(viewport.width);
@@ -368,19 +416,20 @@ test("copy shows a checkmark for three seconds, resets on repeated copy, and cop
   await context.grantPermissions(["clipboard-read", "clipboard-write"]);
   const api = await installApiHarness(page, true, 1, true);
   await page.goto("/"); await startCreate(page); api.releaseCreate(); api.releaseHistory();
-  const copy = page.locator(".caltra-chat__copy");
+  // The native assistant-ui copy action keeps its accessible name and marks the copied state.
+  const copy = page.locator("[data-role=assistant]").getByRole("button", { name: "Copy", exact: true });
   await copy.click();
-  await expect(copy).toHaveAttribute("aria-label", "Copied");
-  await expect(copy.locator("svg rect")).toHaveCount(0);
-  await expect(copy.locator("svg path")).toHaveAttribute("d", "m20 6-11 11-5-5");
+  await expect(copy).toHaveAttribute("data-copied", "true");
+  await expect(copy.locator(".lucide-check")).toHaveCount(1);
+  await expect(copy.locator(".lucide-copy")).toHaveCount(0);
   expect(await page.evaluate(() => navigator.clipboard.readText())).toBe("Saved **conversation**");
   await page.waitForTimeout(1800);
   await expect(copy).toHaveAttribute("data-copied", "true");
   await copy.click();
   await page.waitForTimeout(1800);
   await expect(copy).toHaveAttribute("data-copied", "true");
-  await expect(copy).toHaveAttribute("aria-label", "Copy", { timeout: 2500 });
-  await expect(copy.locator("svg rect")).toHaveCount(1);
+  await expect(copy).not.toHaveAttribute("data-copied", "true", { timeout: 2500 });
+  await expect(copy.locator(".lucide-copy")).toHaveCount(1);
 });
 
 
@@ -392,6 +441,8 @@ for (const width of [360, 1280]) test(`upstream tool fallback exposes arguments/
     { id: "running", name: "records.read", arguments: { recordId: "demo" }, status: "running" },
   ]);
   await page.goto("/"); await startCreate(page); api.releaseCreate(); api.releaseHistory();
+  // Saved tool calls start collapsed in the native tool group.
+  await page.getByRole("button", { name: "3 tool calls", exact: true }).click();
   const cards = page.locator(".aui-tool-fallback-root");
   await expect(cards).toHaveCount(3);
   await expect(cards.nth(0).getByRole("button")).toHaveAttribute("aria-expanded", "false");
@@ -406,7 +457,7 @@ for (const width of [360, 1280]) test(`upstream tool fallback exposes arguments/
     await page.getByLabel("Color mode", { exact: true }).selectOption(mode);
     await page.getByRole("button", { name: "Close settings" }).click();
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
-    await expect(page.getByRole("textbox", { name: "Message", exact: true })).toBeInViewport();
+    await expect(page.getByRole("textbox", { name: "Message input", exact: true })).toBeInViewport();
   }
   await page.screenshot({ path: `test-results/tool-cards-${width}.png` });
 });

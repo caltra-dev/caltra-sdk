@@ -33,7 +33,7 @@ describe("thinking display modes", () => {
     const savedThinking = await f.client.getSessionReasoning();
     f.client.getSessionReasoning.mockClear();
     f.client.getSessionReasoning.mockImplementationOnce(() => new Promise(resolve => { resolveThinking = resolve; }));
-    const view = render(<CaltraChat runtime={f.runtime} />);
+    const view = render(<CaltraChat runtime={f.runtime} reasoningDisplay="hidden" />);
     expect(screen.queryByRole("button", { name: /Reasoning/ })).toBeNull();
     expect(f.client.openSessionReasoningEvents).not.toHaveBeenCalled();
     fireEvent.change(screen.getByRole("textbox"), { target: { value: "Draft" } });
@@ -60,9 +60,9 @@ describe("thinking display modes", () => {
     await f.runtime.stop();
   });
 
-  it("auto opens during thinking, collapses when thinking completes, and can reopen saved reasoning", async () => {
+  it("auto is the default: opens during thinking, collapses when thinking completes, and can reopen saved reasoning", async () => {
     const f = fixture(); await f.runtime.start();
-    render(<CaltraChat runtime={f.runtime} reasoningDisplay="auto" />);
+    render(<CaltraChat runtime={f.runtime} />);
     await screen.findByText("Separate thinking text");
     expect(screen.getByRole("button", { name: /Reasoning/ }).getAttribute("aria-expanded")).toBe("true");
     await act(f.complete);

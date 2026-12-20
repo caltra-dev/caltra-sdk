@@ -32,7 +32,7 @@ By default the SDK requests authorization from the same-origin `/api/caltra/auth
 The server route authenticates the current user, uses `@caltra/server` to create a client
 authorization with the stable external user ID and exact browser origin, and returns only
 `authorization_code`. The SDK authenticates each code once at `/caltra/v1/auth/authenticate`,
-caches only the resulting short-lived client token in memory, and requests a new authorization at
+keeps the resulting short-lived client token in memory, and requests a new authorization at
 the server-provided refresh time. Never embed a Caltra server API key in a browser bundle.
 
 For an existing Clerk session, use `new ClerkAuthProvider({ providerId, workspace: { id },
@@ -69,6 +69,21 @@ await runtime.stop();
 
 Create one runtime per active client/session scope. Start is idempotent; multiple consumers share the same event stream. Retain the instance across renders. The owner calls stop when done; UI adapters only subscribe/unsubscribe. `refresh()` reconciles history; `reconnect()` restores transport while retaining loaded messages. A runtime's session ID is immutable. Use a new runtime when switching authenticated identities or sessions, and reset the UI's presentation state at that boundary.
 
+Reopening a session on the same client can return a transcript synchronously from `getSnapshot()`.
+The SDK retains the 20 most recently used chats in memory for up to five minutes after a successful history load.
+The cache includes confirmed messages and loaded earlier pages. It excludes drafts, optimistic messages,
+streaming text, expanded tool details, Live credentials and attachment URLs. Reloading the page clears it.
+Always call `start()` even when `restoredHistory` is true. Wait for `connection === "connected"` before sending.
+
+Use one client per signed-in user and workspace. On logout, stop the old runtime, call
+`await client.invalidateToken()` and discard the client. Authorization-code clients rely on this boundary
+because the SDK cannot observe changes to the host's login cookie. A new code exchange discards prior transcripts.
+For upstream `auth` providers, reuse requires a synchronous `getSessionKey()` that changes with the login.
+The SDK skips cache reads once the token needs refreshing. A remote revocation can briefly leave previously
+authorized messages visible until revalidation detects the denial and clears them.
+
+After connecting to the event stream, the runtime uses the advertised session bootstrap endpoint to load session metadata, the latest 20 messages, and attachment and Live settings in one request. Older servers and custom transports can still load those resources through their separate endpoints. A Live status read that is unavailable at startup can recover independently, while chat and pagination remain usable.
+
 The runtime reconciles optimistic user IDs with persisted history and exposes connection, error, loading and turn state. On current Caltra servers, `isRunning` stays true while input is being submitted or a persisted turn is queued/running, including tool execution and gaps between messages. Session updates and reconnects reconcile this state; message completion alone never clears it. Older servers that omit `is_running` retain the legacy message-activity fallback. Turn completion is distinct from completion of any larger application workflow.
 
 Supported servers return context-compaction notices as transcript entries with an optional `compaction_status` of `in_progress`, `completed`, or `failed`. An attempt has one stable message ID, which updates in place on session events and reconciles with persisted history on reconnect. Its lifecycle is independent of `isRunning`. CaltraClient negotiates this field with the standard `Accept` header when it loads the transcript.
@@ -76,6 +91,44 @@ Supported servers return context-compaction notices as transcript entries with a
 `@caltra/assistant-ui` translates the runtime to assistant-ui. Other UI adapters can consume the same subscription/action contract without duplicating transport or session reconciliation. CopilotKit/AG-UI integration is not implemented.
 
 Browser deployment prerequisite: activate the Caltra API/worker capability release before upgrading consumers. Client 0.10.0 sends `x-caltra-session-run-state`, which must be allowed by the API’s CORS policy. The runtime’s missing-field fallback applies only after transport succeeds.
+
+## Live calls (unreleased)
+
+`runtime.live` (a `CaltraLive`) owns one tab's voice call. Its snapshot reports `model` (`gpt-live-1.2`, `gemini-4-live` or `null`), `transport` (`webrtc` or `relay`) and video state. The SDK advertises both transports with `X-Caltra-Live-Transports: webrtc, relay`. Deploy the API with this header in its CORS allowlist before upgrading browser clients.
+
+```ts
+await live.start({ video: true }); // optional camera on a video-enabled call
+await live.startVideo();           // share the camera during the call
+live.stopVideo();
+await live.switchCamera();         // when snapshot.canSwitchCamera
+live.setCameraZoom(2);             // when snapshot.cameraZoom includes 2 in its range
+live.setMuted(true);               // independent of video
+await live.stop();
+```
+
+On either provider, camera sharing requires an opt-in when starting the call or turning video on during it. Camera images are input to the Live model only.
+
+For startup debugging, filter the browser's User Timing measures by `caltra.live.startup.`. Each name includes the transport, outcome and milestone. Durations are milliseconds from `live.start()`. Group entries by `startTime` to compare milestones from one attempt. The SDK replaces the last entry of each name. `readyMs` records the first provider readiness signal. `playbackMs` indicates that playback could start, without confirming that speech was heard.
+
+On WebRTC, compare `remoteDescriptionMs`, ICE connectivity, DTLS, peer and SCTP connection times, `dataChannelOpenMs` and `firstMessageMs` with `readyMs` (the provider's `session.started`). These are browser observations and may overlap or be absent. Sending the additional transport and message offsets also requires `diagnostics.webrtc_startup: true`.
+
+The client uses a prearranged WebRTC channel when the Live API advertises `webrtc_data_channel_id: 4` for GPT Live. Servers without that capability keep the standard data channel. The microphone can send audio once the authorized media path connects. The provider's `session.started` event still controls readiness.
+
+On browsers with transceiver support, microphone permission and WebRTC offer preparation overlap. Either `iceMs` or `microphoneMs` can occur first. The SDK waits for both and attaches the disabled microphone track before calling the API. Browsers without track replacement prepare the offer after microphone access.
+
+An API that returns `diagnostics.startup: true` with a current enhanced grant can receive one authenticated timing report per connection. The SDK observes the first outgoing relay audio frame or, during a granted WebRTC session, samples outgoing audio packet counts every 150 ms after readiness. Observation ends after 1.5 seconds of readiness at the latest under normal scheduling. Earlier failures without a grant stay local. Reports contain only bounded timings, outcome, transport and the connection and grant identifiers. No audio, transcripts, packet contents or raw statistics are sent.
+
+Use `const unsubscribe = live.onDisconnect(report => { /* handle locally */ })` to observe unexpected disconnects. Call `unsubscribe()` when leaving the session. The SDK sets `snapshot.error` with a reference matching the first eight characters of `report.connectionId`. The report captures the first signal observed by the tab, the media and network states before cleanup, and the server status and end code when available. `elapsedMs` measures time since the start attempt. A provider close signal alone does not establish the cause.
+
+If the start response advertises `diagnostics`, the SDK sends one authenticated summary on an unexpected disconnect. Check `live.reportsDisconnect` in the listener to avoid duplicate uploads. Calls on older servers stay local. When the organization grants temporary enhanced diagnostics, the SDK also keeps at most 30 events from the preceding 30 seconds in memory. These include media state changes, tab visibility, connectivity and WebRTC packet loss and round-trip time samples every five seconds. Only the authenticated report includes this history and the grant ID issued when the call started. A replacement grant cannot authorize the old call’s history. A normal stop or expiry discards the history. Reports exclude media, transcripts, credentials, addresses and raw provider messages. Delivery is best effort when a tab closes or the network fails.
+
+On mobile, the SDK prefers a rear camera that supports both 0.5× and 1× when the browser exposes that information. The device decides which physical lens to use. `snapshot.cameraZoom` exposes the current `value`, `min` and `max` when zoom is available. The SDK requests native zoom first. When canvas capture is supported, the SDK centers the feed on the mobile viewport and applies any remaining digital zoom up to 4× total. Digital zoom cannot widen the camera's field of view. Both providers receive the preview framing. Switching cameras resets zoom to 1×.
+
+GPT Live sends the outgoing camera track over WebRTC once the provider session starts. The SDK estimates transmission time from changes in outbound video counters and reports cumulative milliseconds about every five seconds and at the end of sharing. Caltra uses these best effort estimates for reconciliation. Wallet charges are calculated independently.
+
+Gemini Live sends the current client access token and the tab's control token in the first relay WebSocket message, then streams 16 kHz PCM16 microphone audio and plays 24 kHz PCM16 replies. With video on, it sends one JPEG of at most 640 px per second to the Live model. Gemini camera frames are exempt from Caltra wallet charges. A dropped relay retries after 0.5, 1, 2 and 4 seconds and ends the call after about 20 seconds. The camera stays on during retries so it can resume without a permission prompt.
+
+`snapshot.video` can be `unavailable`, `off`, `starting` or `on`. The `videoStream` is the self-preview. Camera errors leave voice running and appear as `not-found`, `denied`, `stopped`, `failed`, `switch-failed` or `rejected`. A `devicechange` event clears `not-found` when a camera becomes available. For browser microphone and camera permissions, see the React README.
 
 ## Model selection for the next message (unreleased)
 

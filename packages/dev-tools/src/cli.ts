@@ -12,7 +12,7 @@ import {
   parseOlderThan,
   prunePreviews,
   redactPreviewError,
-  updatePreview,
+  syncPreview,
   upPreview,
 } from "./sprite-preview.js";
 
@@ -21,43 +21,42 @@ const usage = [
   "",
   "Commands:",
   "  up [revision]                  Create or fully reconcile the current branch preview.",
-  "  update [revision]              Hot-update committed code in an existing branch preview.",
+  "  sync [worktree]                Mirror a worktree's files onto its branch preview (default: here).",
   "  status                         Show the current branch preview and deployed commit.",
   "  list [--all]                   List repository previews, or every visible Sprite.",
   "  delete [name-or-id]            Delete one repository-managed preview explicitly.",
   "  prune --older-than <duration>  Delete inactive repository previews older than a duration.",
   "",
-  "Run `npm run sprite-dev -- update --help` for update guarantees and examples.",
+  "Run `npm run sprite-dev -- sync --help` for what sync sends and needs.",
 ].join("\n");
 
-const updateHelp = [
-  "Usage: npm run sprite-dev -- update [revision]",
+const syncHelp = [
+  "Usage: npm run sprite-dev -- sync [worktree]",
   "",
-  "Hot-update the current branch's existing Sprite with an exact committed revision.",
-  "The revision defaults to HEAD. Working-tree and untracked changes are never transferred.",
+  "Mirror the worktree's files onto the preview of the worktree's branch with rsync. The worktree defaults",
+  "to the current directory. Files Git tracks, and untracked files it does not ignore, are sent as they are",
+  "on disk, committed or not; files removed from the worktree are deleted from the preview. Ignored files,",
+  "such as local secrets and node_modules, never leave this machine. The running Rsbuild dev server reloads the",
+  "test app. Changed SDK package source is rebuilt on the Sprite. Changes to the demo server, Rsbuild config,",
+  "@caltra/server, or the Live diagnostic schema also restart the web service to refresh cached server modules.",
   "",
-  "Update preserves the existing Sprite identity, private URL, workspace data, and managed",
-  "service definitions. It checks out the revision in place, refreshes dependencies and",
-  "generated artifacts, applies forward migrations when configured without reseeding or",
-  "resetting data, and relies on the running development services for hot reload.",
+  "Sync only copies files. Run `npm run sprite-dev -- up` after dependency, provisioning, service, or",
+  "preview-setting changes.",
   "",
-  "Update never creates or deletes a Sprite or service. If the preview or a managed service",
-  "is missing, run `npm run sprite-dev -- up [revision]` to reconcile it. Use `up` when",
-  "system dependencies, service definitions, or runtime settings changed.",
+  "Sync needs rsync 3.2.4 or newer (macOS ships openrsync: `brew install rsync`).",
   "",
   "Examples:",
-  "  npm run sprite-dev -- update",
-  "  npm run sprite-dev -- update HEAD",
-  "  npm run sprite-dev -- update feature/committed-revision",
+  "  npm run sprite-dev -- sync",
+  "  npm run sprite-dev -- sync .claude/worktrees/my-feature",
 ].join("\n");
 
 export type DevToolsCommand =
   | { operation: "delete"; target?: string }
-  | { operation: "help"; topic?: "update" }
+  | { operation: "help"; topic?: "sync" }
   | { all: boolean; operation: "list" }
   | { olderThan: string; operation: "prune" }
   | { operation: "status" }
-  | { operation: "update"; revision: string }
+  | { operation: "sync"; worktree?: string }
   | { operation: "up"; revision: string };
 
 export function parseDevToolsCommand(argv: string[]): DevToolsCommand {
@@ -65,11 +64,11 @@ export function parseDevToolsCommand(argv: string[]): DevToolsCommand {
   if (argv.length === 1 && (argv[0] === "--help" || argv[0] === "-h")) return { operation: "help" };
   if (argv.length === 1 && argv[0] === "up") return { operation: "up", revision: "HEAD" };
   if (argv.length === 2 && argv[0] === "up" && argv[1]) return { operation: "up", revision: argv[1] };
-  if (argv.length === 1 && argv[0] === "update") return { operation: "update", revision: "HEAD" };
-  if (argv.length === 2 && argv[0] === "update" && argv[1] === "--help") {
-    return { operation: "help", topic: "update" };
+  if (argv.length === 2 && argv[0] === "sync" && argv[1] === "--help") return { operation: "help", topic: "sync" };
+  if (argv.length === 1 && argv[0] === "sync") return { operation: "sync" };
+  if (argv.length === 2 && argv[0] === "sync" && argv[1] && !argv[1].startsWith("-")) {
+    return { operation: "sync", worktree: argv[1] };
   }
-  if (argv.length === 2 && argv[0] === "update" && argv[1]) return { operation: "update", revision: argv[1] };
   if (argv.length === 1 && argv[0] === "status") return { operation: "status" };
   if (argv.length === 1 && argv[0] === "list") return { all: false, operation: "list" };
   if (argv.length === 2 && argv[0] === "list" && argv[1] === "--all") return { all: true, operation: "list" };
@@ -89,16 +88,18 @@ export async function runDevToolsCli(
 ): Promise<void> {
   const command = parseDevToolsCommand(argv);
   if (command.operation === "help") {
-    process.stdout.write(`${command.topic === "update" ? updateHelp : usage}\n`);
+    process.stdout.write(`${command.topic === "sync" ? syncHelp : usage}\n`);
+    return;
+  }
+  if (command.operation === "sync") {
+    const worktree = resolve(cwd, command.worktree ?? ".");
+    const config = loadDevToolsConfig({ cwd: worktree });
+    process.stdout.write(`${JSON.stringify(await syncPreview({ config: config.sprites, cwd: worktree, environment }))}\n`);
     return;
   }
   const config = loadDevToolsConfig({ cwd });
   if (command.operation === "up") {
     process.stdout.write(`${JSON.stringify(await upPreview({ config: config.sprites, cwd, environment, revision: command.revision }))}\n`);
-    return;
-  }
-  if (command.operation === "update") {
-    process.stdout.write(`${JSON.stringify(await updatePreview({ config: config.sprites, cwd, environment, revision: command.revision }))}\n`);
     return;
   }
   if (command.operation === "status") {
@@ -139,5 +140,8 @@ if (isMainModule()) {
   runDevToolsCli(process.argv.slice(2)).catch((error: unknown) => {
     console.error(redactPreviewError(error, process.env));
     process.exitCode = 1;
+  }).finally(() => {
+    // The Sprites SDK keeps idle connections open for several seconds; exit once the result is flushed.
+    process.stdout.write("", () => process.exit());
   });
 }

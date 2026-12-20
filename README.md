@@ -17,8 +17,8 @@ npm run build
 
 The packages are ESM-only and require Node.js 24 or newer for development.
 
-See [validation and publication](docs/workflows.md) for PR checks, silent pushes,
-and explicit manual package releases.
+See [validation and publication](docs/workflows.md) for PR checks, release modes,
+and package publication.
 
 ## Server usage
 
@@ -70,7 +70,7 @@ No agent identity profile is created. Omitting `syncName` preserves the existing
 
 `apps/test-app` exercises the workspace packages against a real Caltra API. Copy its example
 configuration and provide a server API key whose workspace allows the test application's exact
-browser origin (Vite defaults to `http://localhost:5173`).
+browser origin (the demo defaults to `http://localhost:5173`).
 
 ```bash
 cp apps/test-app/.env.example apps/test-app/.env.local
@@ -84,7 +84,7 @@ CALTRA_WORKSPACE_ID=00000000-0000-4000-8000-000000000000
 CALTRA_TENANT_USER_EXTERNAL_ID=sdk-test-user
 ```
 
-All four variables are read by Vite's local Node process. The local server uses the API key to
+All four variables are read by Rsbuild's local Node process. The local server uses the API key to
 create a 60-second, single-use authorization at `/api/client-authorization`; the API key and Caltra client token
 are never returned by that customer-backend route or embedded in the production bundle.
 Provision a hosted agent for the configured tenant user before opening the test app.

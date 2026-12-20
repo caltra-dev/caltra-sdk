@@ -26,7 +26,9 @@ export class CaltraApiError extends Error {
   static async fromResponse(response: Response): Promise<CaltraApiError> {
     try {
       const problem = await response.json() as CaltraApiProblem;
-      return new CaltraApiError(problem);
+      // A gateway can replace the problem body. Access decisions must follow HTTP.
+      if (typeof problem?.detail !== "string") throw new Error("Missing problem detail");
+      return new CaltraApiError({ ...problem, status: response.status });
     } catch {
       return new CaltraApiError({
         code: "invalid_response",

@@ -16,7 +16,19 @@ await caltra.agents.updateLiveSettings({
 });
 ```
 
-Updates require explicit `enabled`, `platformModelId` and `voice` fields. Enabling requires an eligible model and voice; disabling may retain saved choices. Disabling ends active calls through server recovery. Model and voice changes apply to new calls. These methods preserve reasoning defaults and other capabilities, and never return provider credentials. They require the API version containing the Live settings endpoints; they are not yet published in a package release.
+Set `liveModel` to `"gpt-live-1.2"` or `"gemini-4-live"` to switch models. Voices are specific to each model. For example, use `"marin"` for GPT Live or `"Kore"` for Gemini Live. The response includes `liveModel`, `videoEnabled`, and `availableLiveModels`. A model with `available: false` lacks provider configuration in the current environment. Older APIs may omit these fields, which read as `null`, `false`, and `[]`.
+
+Either model can accept camera sharing when `videoEnabled` is set and the caller opts in. To change only the camera policy or GPT Live's reply timing, send those settings together or individually.
+
+```ts
+await caltra.agents.updateLiveSettings({ ...target, settings: { videoEnabled: true, speechEagerness: "low" } });
+```
+
+For GPT Live 1.2, browser calls that negotiate video run with provider recording disabled, even when the caller leaves the camera off.
+
+Choose `low` for more time to finish, `medium` for the default or `high` for earlier replies. Changes apply to new calls. Older servers may omit `live.speechEagerness` on reads.
+
+Full updates require explicit `enabled`, `platformModelId` and `voice` fields. Enabling requires an eligible model and voice; disabling may retain saved choices. Disabling ends active calls through server recovery. Model and voice changes apply to new calls. These methods preserve reasoning defaults and other capabilities, and never return provider credentials. They require the API version containing the Live settings endpoints; they are not yet published in a package release.
 
 ```ts
 import { CaltraServerClient } from "@caltra/server";

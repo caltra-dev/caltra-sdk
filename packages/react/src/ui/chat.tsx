@@ -24,6 +24,7 @@ import { italian } from "./italian-labels.js";
 import { LazyTool } from "./lazy_tool.js";
 import { CountedTools } from "./counted_tools.js";
 import { EarlierHistory } from "./earlier_history.js";
+import { useCachedViewportProps } from "./viewport_scroll.js";
 import { ToolFallback } from "./upstream/components/assistant-ui/elements/tool-fallback.aui.js";
 import { Thread, AssistantMessage, UserMessage, ThreadWelcome, ThreadHistorySkeleton, Composer, type ThreadComponents } from "./upstream/components/assistant-ui/elements/thread.aui.js";
 import { ThreadLocaleProvider, ThreadTextOverrides, type ThreadLocale, type ThreadLabel } from "./upstream/lib/thread-i18n.js";
@@ -74,9 +75,9 @@ export interface CaltraChatPresentationProps {
   getContext?: () => CaltraMessageContext | undefined;
   /** Normalize JPEG and HEIC photos before staging their upload. */
   photoUpload?: CaltraPhotoUploadOptions;
-  /** Fetching is disclosure-owned. Hidden opens no reasoning stream. */
+  /** Defaults to `auto`. Fetching is disclosure-owned; `hidden` opens no reasoning stream. */
   reasoningDisplay?: CaltraReasoningDisplay;
-  /** Load only tool counts in history and resolve summaries when a group is opened. */
+  /** Defaults to count for a chat-owned runtime. Custom Tool renderers use summary. */
   toolHistory?: "count" | "summary";
   /** Upstream assistant-ui options, applied over Caltra's presentation defaults. */
   slotProps?: { viewport?: CaltraViewportProps; composerInput?: CaltraComposerInputProps };
@@ -91,6 +92,17 @@ export interface CaltraChatPresentationProps {
   /** Hide the panel without disposing its session or draft. */
   hidden?: boolean;
   submitMode?: CaltraComposerProps["submitMode"];
+  /** Live call options. Video applies when the runtime allows camera input. */
+  live?: CaltraChatLiveOptions;
+}
+
+export interface CaltraChatLiveOptions {
+  /**
+   * Ask for the camera when a video-enabled call starts. Defaults to false.
+   * A refused camera never blocks the voice call. Host pages that set a
+   * Permissions-Policy, or embed the chat in an iframe, must allow camera as well as microphone.
+   */
+  startWithVideo?: boolean;
 }
 
 export type CaltraChatProps = CaltraChatSource & CaltraChatPresentationProps;
@@ -111,7 +123,7 @@ const emptyComponents: CaltraChatComponents = {};
 
 function ChatSession(props: CaltraChatProps) {
   const { components = emptyComponents, className, style, hidden, theme = "assistant-ui", colorMode = "system", submitMode = "enter", slotProps = {} } = props;
-  const toolHistory = props.components?.Tool ? "summary" : props.toolHistory;
+  const toolHistory = components.Tool ? "summary" : (props.toolHistory ?? "count");
   const session = useMemo(() => props.runtime ?? new CaltraSessionRuntime(props.client!, props.sessionId!, { toolHistory }),
     [props.runtime, props.client, props.sessionId, toolHistory]);
   useEffect(() => {
@@ -148,13 +160,15 @@ function ChatSession(props: CaltraChatProps) {
   const textOverrides = useMemo(() => nativeLabels(props.labels), [props.labels]);
   const slots = useMemo(() => ({ labels, components, submitMode, inputProps: slotProps.composerInput }), [labels, components, submitMode, slotProps.composerInput]);
   const toolSettings = useMemo(() => ({ labels, session, Tool: components.Tool, Question: components.Question, locale: props.locale,
-    reasoningDisplay: hidden ? "hidden" as const : (props.reasoningDisplay ?? "hidden"), Reasoning: components.Reasoning }),
+    reasoningDisplay: hidden ? "hidden" as const : (props.reasoningDisplay ?? "auto"), Reasoning: components.Reasoning }),
   [labels, session, components.Tool, components.Question, components.Reasoning, hidden, props.reasoningDisplay, props.locale]);
+  const viewportProps = useCachedViewportProps(session, slotProps.viewport);
   const thread = useMemo(() => <Thread components={nativeComponents} autoFocus={props.autoFocus} rootStyle={threadStyle}
-    viewportProps={slotProps.viewport} composerInputProps={slotProps.composerInput} submitMode={submitMode} />,
-  [nativeComponents, props.autoFocus, slotProps.viewport, slotProps.composerInput, submitMode]);
+    viewportProps={viewportProps} composerInputProps={slotProps.composerInput} submitMode={submitMode} />,
+  [nativeComponents, props.autoFocus, viewportProps, slotProps.composerInput, submitMode]);
   const Connection = components.Connection ?? CaltraConnection;
-  const liveContext=useMemo(()=>({live:session.live,Controls:components.ComposerControls}),[session.live,components.ComposerControls]);
+  const startWithVideo=props.live?.startWithVideo===true;
+  const liveContext=useMemo(()=>({live:session.live,Controls:components.ComposerControls,startWithVideo,labels}),[session.live,components.ComposerControls,startWithVideo,labels]);
   return <CaltraLiveContext.Provider value={liveContext}><AssistantRuntimeProvider runtime={runtime}>
     <ThreadLocaleProvider value={props.locale ?? "en"}><ThreadTextOverrides.Provider value={textOverrides}>
     <ChatSlots.Provider value={slots}>

@@ -17,6 +17,8 @@ export {
   requiredSpritesToken,
   type BranchSpriteResult,
 } from "./sprite-environment.js";
+export { SpriteReload } from "./sprite-reload.js";
+export { SpriteSync, type RsyncRequest, type RsyncRunner } from "./sprite-sync.js";
 export {
   createRevisionBundle,
   deletePreview,
@@ -29,6 +31,7 @@ export {
   remoteServiceDefinitions,
   requiredSdkEnvironment,
   type SpriteSummary,
-  updatePreview,
+  syncPreview,
+  type SyncResult,
   upPreview,
 } from "./sprite-preview.js";

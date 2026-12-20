@@ -2,24 +2,28 @@ import { demoQuestionMessageId, demoQuestionSessionId } from "../src/demo/questi
 import { z } from "zod";
 import { Readable } from "node:stream";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import type { Plugin } from "vite";
+import type { CaltraSessionHistoryInput } from "@caltra/client";
+import type { RsbuildDevServer } from "@rsbuild/core";
 import { DemoClient, demoSessionId } from "../src/demo/client.js";
+import { LocalStubLive } from "./local_stub_live.js";
 
 /** In-process HTTP API simulator. The browser still uses the unmodified Caltra SDK transport. */
 export class LocalStub {
+  private static readonly BootstrapQuery = z.object({ include_tools: z.enum(["count", "summary"]).default("count") }).strict();
+  private static readonly attachmentSettings = { enabled: false };
   private readonly sessions = new Map([[demoQuestionSessionId, new DemoClient(demoQuestionSessionId)], [demoSessionId, new DemoClient()]]);
-  toVitePlugin(mountPath = "/"): Plugin {
-    return { name: "caltra-local-stub", configureServer: server => {
-      server.httpServer?.once("close", () => { for (const client of this.sessions.values()) client.disposeTimers(); });
-      server.middlewares.use(mountPath, (request, response, next) => {
-        const path = new URL(request.url ?? "/", "http://stub.local").pathname;
-        if (!["/client/v1/", "/caltra/v1/", "/api/client-authorization"].some(prefix => path.startsWith(prefix))) return next();
-        void this.respond(request, response).catch(() => {
-          if (!response.headersSent) { response.statusCode = 400; response.end(JSON.stringify({ error: "Invalid local stub request." })); }
-          else response.end();
-        });
+  private readonly live = new LocalStubLive();
+  register(server: RsbuildDevServer, mountPath = "/"): void {
+    server.httpServer?.once("close", () => { for (const client of this.sessions.values()) client.disposeTimers(); });
+    server.httpServer?.on("upgrade", (request, socket, head) => { this.live.upgrade(mountPath, request, socket, head); });
+    server.middlewares.use(mountPath, (request, response, next) => {
+      const path = new URL(request.url ?? "/", "http://stub.local").pathname;
+      if (!["/client/v1/", "/caltra/v1/", "/api/client-authorization", "/api/live-settings"].some(prefix => path.startsWith(prefix))) return next();
+      void this.respond(request, response).catch(() => {
+        if (!response.headersSent) { response.statusCode = 400; response.end(JSON.stringify({ error: "Invalid local stub request." })); }
+        else response.end();
       });
-    } };
+    });
   }
   private async respond(request: IncomingMessage, response: ServerResponse) {
     const url = new URL(request.url ?? "/", "http://stub.local");
@@ -28,11 +32,14 @@ export class LocalStub {
     response.setHeader("cache-control", "no-store");
     const json = (body: unknown, status = 200) => { response.statusCode = status; response.setHeader("content-type", "application/json"); response.end(JSON.stringify(body)); };
     if (path === "/api/client-authorization" && request.method === "POST") return json({ authorization_code: "local-stub-code", expires_at: new Date(Date.now() + 60_000).toISOString() }, 201);
-    const body = request.method === "POST" && match?.[2] !== "/dictation" ? await this.body(request) : {};
+    const body = (request.method === "POST" || request.method === "PUT") && match?.[2] !== "/dictation" ? await this.body(request) : {};
     if (path === "/caltra/v1/auth/authenticate" && request.method === "POST") {
       if (body.authorization_code !== "local-stub-code") return json({ error: "Invalid stub code" }, 401);
       return json({ client_token: "local-stub-token", refresh_after: new Date(Date.now() + 1800_000).toISOString(), expires_at: new Date(Date.now() + 3600_000).toISOString() });
     }
+    // Demo-server control, like the real demo's /api/live-settings: no client token involved.
+    if (path === "/api/live-settings" && request.method === "GET") return json(this.live.liveSettings());
+    if (path === "/api/live-settings" && request.method === "PUT") return json(this.live.updateLiveSettings(LocalStubLive.UpdateSchema.parse(body)));
     if ((request.headers.authorization ?? request.headers["x-preview-authorization"]) !== "Bearer local-stub-token") return json({ error: "Missing stub token" }, 401);
     if (path === "/client/v1/agents/get" && request.method === "POST") return json({ id: demoSessionId, name: "Local demo assistant" });
     if (path === "/client/v1/sessions" && request.method === "GET") return json({ data: await Promise.all([...this.sessions].reverse().map(([id, client]) => client.getSessionById(id))), next_cursor: null });
@@ -43,21 +50,30 @@ export class LocalStub {
     const client = match && this.sessions.get(match[1]!);
     if (!match || !client) return json({ error: "Unknown stub route or session" }, 404);
     const id = match[1]!; const suffix = match[2];
+    const live = this.live.respond(id, suffix!, request.method ?? "GET", request.headers, body);
+    if (live) return json(live.body, live.status);
     if (suffix === "/dictation" && request.method === "GET") return json({ enabled: true });
     if (suffix === "/dictation" && request.method === "POST") {
       // The local demo consumes audio without storing it or requesting a transcription.
       request.resume();
       return json({ text: "" });
     }
-    if (suffix === "/attachments" && request.method === "GET") return json({ enabled: false });
+    if (suffix === "/attachments" && request.method === "GET") return json(LocalStub.attachmentSettings);
     if (suffix === "/model-choices" && request.method === "GET") return json(await client.getSessionModelChoices(id));
     if (!suffix && request.method === "GET") return json(await client.getSessionById(id));
+    if (suffix === "/bootstrap" && request.method === "GET") {
+      const { include_tools: tools } = LocalStub.BootstrapQuery.parse(Object.fromEntries(url.searchParams));
+      const [session, messages] = await Promise.all([
+        client.getSessionById(id),
+        this.historyPage(client, id, { tools, limit: 20 }, request.headers.accept),
+      ]);
+      return json({ session, messages, attachments: LocalStub.attachmentSettings, live: this.live.liveStatus(id, request.headers) });
+    }
     if (suffix === "/messages" && request.method === "GET") {
-      const page = await client.listSessionMessages(id, {
+      return json(await this.historyPage(client, id, {
         ...(url.searchParams.has("cursor") ? { cursor: url.searchParams.get("cursor")! } : {}),
         ...(url.searchParams.get("include_tools") === "count" ? { tools: "count" as const } : {}),
-      }, request.headers.accept?.split(",").some(value => value.trim() === "application/vnd.caltra.compaction-status+json") ?? false);
-      return json(page);
+      }, request.headers.accept));
     }
     if (suffix === "/messages" && request.method === "POST") {
       const queued = request.headers.accept?.split(",").some(value => value.trim() === "application/vnd.caltra.queued-message+json");
@@ -115,6 +131,7 @@ export class LocalStub {
       const stream = client.eventResponse({ signal: controller.signal, reasoning: Boolean(reasoning) });
       response.setHeader("content-type", "text/event-stream");
       response.setHeader("x-accel-buffering", "no");
+      if (suffix === "/events") response.setHeader("x-caltra-session-bootstrap", "1");
       response.flushHeaders();
       response.write(": connected\n\n");
       response.on("close", () => controller.abort());
@@ -123,6 +140,17 @@ export class LocalStub {
     }
     return json({ error: "Unsupported stub operation" }, 404);
   }
+
+  /** Applies the same transcript negotiation whether history loads alone or in bootstrap. */
+  private async historyPage(client: DemoClient, id: string, input: CaltraSessionHistoryInput, accept = "") {
+    const mediaTypes = accept.split(",").map(value => value.trim());
+    const page = await client.listSessionMessages(id, input, mediaTypes.includes("application/vnd.caltra.compaction-status+json"));
+    if (!mediaTypes.includes("application/vnd.caltra.message-parts+json")) {
+      for (const message of page.data) delete message.parts;
+    }
+    return page;
+  }
+
   private async body(request: IncomingMessage): Promise<Record<string, unknown>> {
     let content = "";
     for await (const chunk of request) { content += chunk; if (content.length > 65_536) throw new Error("Request too large"); }

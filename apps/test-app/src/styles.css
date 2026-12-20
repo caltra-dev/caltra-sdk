@@ -240,7 +240,9 @@ button:not(:where(.caltra-chat *)) { color: inherit; }
   border: 1px solid var(--line);
   border-radius: .5rem;
 }
-.demo-connection-settings, .demo-runtime-setting, .demo-thinking-settings { grid-column: 1 / -1; }
+.demo-connection-settings, .demo-runtime-setting, .demo-thinking-settings, .demo-live-settings { grid-column: 1 / -1; }
+.demo-live-settings { display: grid; gap: .5rem; }
+.demo-toggle { display: flex; align-items: center; gap: .5rem; font-size: .8125rem; }
 .demo-settings-hint { margin: 6px 0 0; color: var(--muted); font-size: .75rem; line-height: 1.45; }
 .demo-thinking-button { min-height: 44px; padding: .5rem .75rem; color: var(--ink); background: var(--acid); border: 1px solid var(--acid); border-radius: .5rem; cursor: pointer; }
 .demo-thinking-button:disabled { opacity: .5; cursor: default; }

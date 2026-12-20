@@ -29,7 +29,7 @@ upstream text composer, connection recovery and retry. Enter sends; Shift+Enter 
 While a turn runs, the native Stop control calls `CaltraClient.cancelSession`, then reloads persisted history. A failed cancellation preserves the running state and exposes the existing error alert; Stop can be retried. HTTP cancellation also works while the event stream reconnects. Running-state presentation follows the persisted queued/running turn on current servers, including pauses between messages and tools. Older servers retain the legacy message-activity fallback.
 
 When Caltra summarizes earlier messages, CaltraChat shows a localized activity row with a dot. The same row becomes a divider above the reply, or a warning if summarization fails. The saved marker remains readable after reload. Consumers using their own assistant-ui Thread receive the notice's text by default.
-Initial loading uses the native history skeleton until history and session attachment
+On a cache miss, initial loading uses the native history skeleton until history and session attachment
 settings are ready; the composer stays hidden during initialization. If custom
 composer controls fetch their own data, pass `initializing` until that first request
 settles (including an error with a usable fallback). Load that data outside the
@@ -43,8 +43,12 @@ hierarchy, paragraph/list/blockquote spacing and the standard code-copy header. 
 SDK bundles its styling; consumers need no Markdown or Tailwind overrides.
 Use `submitMode="ctrlEnter"` or `"none"` to change keyboard submission.
 
-History is unknown until the first successful response. Only confirmed empty history displays
-the welcome. Recovery retains loaded messages; changing the client or session resets the chat.
+Reopening a recently viewed session on the same client shows the saved transcript and reading
+position immediately while the SDK reconnects and refreshes it. Sending stays disabled until the
+connection and any caller-owned controls are ready. Drafts reset on a session change.
+Only confirmed empty history displays the welcome. Keep the same client across chat switches,
+and invalidate its token and discard it at logout or a user or workspace change. See the
+[client runtime](../client/README.md#framework-neutral-session-runtime-0100) for cache lifetime and access boundaries.
 
 Transcript startup opens and begins consuming the session event stream before fetching the
 latest 20 messages and session metadata. This subscription-before-snapshot order closes the
@@ -64,6 +68,24 @@ customizes the fallback button, `olderLoading` the accessible loading announceme
 
 Keep the same client instance for the same authenticated identity. Keep the component mounted
 and use `hidden` when collapsing a panel to retain its draft and connection.
+
+## Live calls and video (unreleased)
+
+When the session's runtime has Live enabled, CaltraChat shows a Start Live button in the composer. GPT Live (`gpt-live-1.2`) uses WebRTC and Gemini Live (`gemini-4-live`) uses Caltra's relay. Both models can see the caller's camera when the runtime allows video and the caller opts in. Camera images are input to the Live model only.
+
+```tsx
+<CaltraChat runtime={runtime} live={{ startWithVideo: true }} />
+```
+
+`startWithVideo` defaults to `false`. Set it to ask for the camera when a video-enabled call starts. During the call, choose **Start video** to share your camera.
+
+On phones, the camera opens in a full screen view and prefers the rear camera. Pinch the feed to change what the Live model sees. Tap the zoom indicator to return to 1×. Cameras that support 0.5× can zoom out past 1×. The browser controls physical lens selection. The SDK can crop the outgoing video when native zoom is unavailable.
+
+**Minimize video** or Escape returns to chat and keeps sharing at the same zoom. Tap the thumbnail to expand. The bottom controls mute the microphone, switch cameras when available, stop video or end the call. Switching cameras resets zoom. Desktop calls retain the compact preview above the call controls.
+
+Camera permission and errors are independent of voice. A short tooltip on the video button describes camera problems and supports mouse, keyboard and touch. If there is no camera, the button stays disabled until one is connected. If the call rejects video, the panel shows a notice. Stopping video or ending the call releases the camera.
+
+Host pages need microphone and, for video, camera permission. A page that sends a `Permissions-Policy` header must allow both, for example `Permissions-Policy: microphone=(self), camera=(self)`, and an embedding iframe needs `allow="microphone; camera"`. The relay is a WebSocket to the configured `apiUrl` (`wss://…/client/v1/sessions/:id/live/:connection/relay`); a `Content-Security-Policy` must allow it in `connect-src`.
 
 ## Themes and color mode
 
@@ -255,13 +277,13 @@ summary pages. A tool's displayed status does not depend on downloading its resu
 Deploy the API supporting summary pages and the scoped detail endpoint before publishing
 this SDK change. Legacy `include_tools=true` still returns full details.
 
-Set `toolHistory="count"` on `CaltraChat` with client 0.20.2 and React 0.20.3 to
-fetch only tool counts alongside the transcript. Expanding a group loads its
-tool names and statuses. Expanding an individual tool loads its arguments and
-result. Custom tool renderers retain summary history. When passing your own
-session runtime, configure this option on the runtime. Activate Caltra API
-0.2.143 or later first. The client falls back to summary history against
-older APIs.
+`CaltraChat` loads only tool counts in transcript history by default. Opening
+a group loads its tool names and statuses. Opening an individual tool loads
+its arguments and result. Set `toolHistory="summary"` to include tool names
+and statuses in history. Chat-owned runtimes use summary history when a custom
+`components.Tool` renderer is supplied. The client also falls back to summary
+history against APIs earlier than 0.2.143. If you supply your own runtime,
+set `toolHistory: "count"` when creating it to enable count-only history.
 
 Client 0.8.3 originally opted in to structured tool history and tool-start events. Deploy the matching
 Caltra API support before publishing this client version; older clients keep their existing
@@ -280,7 +302,7 @@ There are two mutually exclusive sources for `CaltraChat`:
 <CaltraChat client={client} sessionId={sessionId} />
 
 // Caller creates and starts this runtime; chat only observes it.
-const runtime = client.createSessionRuntime({ sessionId });
+const runtime = client.createSessionRuntime({ sessionId, toolHistory: "count" });
 await runtime.start();
 <CaltraChat runtime={runtime} />
 // Owner calls await runtime.stop() when all consumers are done.
@@ -320,8 +342,8 @@ Version 0.13.0 adds a `reasoningDisplay` presentation prop:
 <CaltraChat client={client} sessionId={sessionId} reasoningDisplay="auto" />
 ```
 
-- `hidden` (default): no disclosure and no reasoning-text requests.
-- `auto`: opens while thinking streams, then collapses at the end of thinking. Users can reopen it.
+- `hidden`: no disclosure and no reasoning-text requests.
+- `auto` (default since 0.22.0): opens while thinking streams, then collapses at the end of thinking. Users can reopen it.
 - `collapsed`: stays closed until expanded manually.
 - `expanded`: remains open.
 

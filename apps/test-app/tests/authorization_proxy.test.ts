@@ -1,6 +1,6 @@
 import type { AddressInfo } from "node:net";
 import { describe, expect, it, vi } from "vitest";
-import { createServer } from "vite";
+import { createTestAppServer } from "./test_server.js";
 import { TestAppAuthorizationPlugin } from "../server/authorization_plugin.js";
 import { TestAppAuthorizationProxy } from "../server/authorization_proxy.js";
 import { TestAppServerConfig } from "../server/config.js";
@@ -124,16 +124,11 @@ describe("Browser tools switch", () => {
     const proxy = new TestAppAuthorizationProxy(new TestAppServerConfig({
       CALTRA_API_KEY: "csk_test", CALTRA_WORKSPACE_ID: workspaceId,
     }), async () => agentResponse());
-    const server = await createServer({
-      appType: "custom",
+    const server = await createTestAppServer({
       base,
-      configFile: false,
-      optimizeDeps: { noDiscovery: true },
-      plugins: [new TestAppAuthorizationPlugin(proxy).toVitePlugin()],
-      server: { host: "127.0.0.1", port: 0 },
+      setup: ({ action, server }) => { if (action === "dev") new TestAppAuthorizationPlugin(proxy).register(server, base); },
     });
     try {
-      await server.listen();
       const origin = `http://127.0.0.1:${(server.httpServer?.address() as AddressInfo).port}`;
       const endpoint = new URL(`${base}api/agent-capabilities`, origin);
       const response = await fetch(endpoint, {

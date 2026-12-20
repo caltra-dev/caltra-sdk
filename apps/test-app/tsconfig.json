@@ -11,7 +11,7 @@
     "noEmit": true,
     "types": [
       "node",
-      "vite/client"
+      "@rsbuild/core/types"
     ],
     "module": "ESNext",
     "moduleResolution": "Bundler"
@@ -21,7 +21,8 @@
     "src/**/*.tsx",
     "server/**/*.ts",
     "tests/**/*.ts",
-    "vite.config.ts",
+    "rsbuild.config.ts",
+    "vitest.config.ts",
     "tests/**/*.tsx"
   ]
 }

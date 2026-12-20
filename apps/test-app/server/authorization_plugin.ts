@@ -1,32 +1,27 @@
 import { TestAppApiProxy } from "./api_proxy.js";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import type { Plugin } from "vite";
+import type { RsbuildDevServer } from "@rsbuild/core";
 import type { TestAppAuthorizationProxy } from "./authorization_proxy.js";
 
-/** Adds the local authenticated client-authorization endpoint to Vite's development server. */
+/** Adds the local authenticated client-authorization endpoint to the demo development server. */
 export class TestAppAuthorizationPlugin {
   constructor(private readonly proxy: TestAppAuthorizationProxy, private readonly previewHost?: string) {}
 
-  toVitePlugin(): Plugin {
-    return {
-      name: "caltra-test-app-client-authorization",
-      configureServer: (server) => {
-        server.middlewares.use("/api/client-authorization", async (request, response, next) => {
-          if (request.method !== "POST") {
-            next();
-            return;
-          }
-          await this.respond(request, response);
-        });
-        // The combined Sprite routes demo-only controls through the Vite base path.
-        server.middlewares.use(`${server.config.base}api/codex-agent`, async (request, response) => {
-          await this.codexAgent(request, response);
-        });
-        server.middlewares.use(`${server.config.base}api/agent-capabilities`, async (request, response) => {
-          await this.capabilities(request, response);
-        });
-      },
-    };
+  register(server: RsbuildDevServer, base = "/"): void {
+    server.middlewares.use("/api/client-authorization", async (request, response, next) => {
+      if (request.method !== "POST") {
+        next();
+        return;
+      }
+      await this.respond(request, response);
+    });
+    // The combined Sprite routes demo-only controls through the demo base path.
+    server.middlewares.use(`${base}api/codex-agent`, async (request, response) => {
+      await this.codexAgent(request, response);
+    });
+    server.middlewares.use(`${base}api/agent-capabilities`, async (request, response) => {
+      await this.capabilities(request, response);
+    });
   }
 
   /** Provisions only the server-configured demo owner's Codex runtime on a same-origin POST. */
@@ -88,7 +83,7 @@ export class TestAppAuthorizationPlugin {
     }
   }
 
-  private static async readBody(request: IncomingMessage): Promise<string> {
+  static async readBody(request: IncomingMessage): Promise<string> {
     const chunks: Buffer[] = [];
     let size = 0;
     for await (const chunk of request) {

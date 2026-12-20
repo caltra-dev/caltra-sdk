@@ -1,11 +1,12 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { CaltraApiError, CaltraSessionRuntime, type CaltraSessionMessage, type CaltraLive, type CaltraLiveSnapshot } from "@caltra/client";
 import { createCaltraTheme } from "../src/themes/index.js";
 import { CaltraChat, CaltraConnection } from "../src/ui/chat.js";
-import { CaltraCallPanel, CaltraLiveContext } from "../src/ui/live.js";
+import { CaltraCallPanel, CaltraComposerControls, CaltraLiveContext } from "../src/ui/live.js";
 import { defaultCaltraChatLabels } from "../src/ui/labels.js";
+import { ThreadPortalContainer } from "../src/ui/upstream/lib/portal-container.js";
 
 beforeAll(() => {
   vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
@@ -434,8 +435,14 @@ it('loads live eligibility on connect and preserves caller composer controls',as
 it('keeps the draft and viewport visible while connecting and cancels from the Live button',async()=>{
  const f=fixture();
  const originalMedia=Object.getOwnPropertyDescriptor(navigator,'mediaDevices');
+ const originalPeer=Object.getOwnPropertyDescriptor(globalThis,'RTCPeerConnection');
+ const closePeer=vi.fn();
+ const pause=vi.spyOn(HTMLMediaElement.prototype,'pause').mockImplementation(()=>{});
+ const startLiveConnection=vi.fn();
+ // WebRTC setup now begins while the permission prompt is still pending.
+ Object.defineProperty(globalThis,'RTCPeerConnection',{configurable:true,value:class { close=closePeer; }});
  Object.defineProperty(navigator,'mediaDevices',{configurable:true,value:{getUserMedia:vi.fn(()=>new Promise(()=>{}))}});
- const runtime=new CaltraSessionRuntime({...f.client,getLiveConnection:async()=>({enabled:true,connection:null}),startLiveConnection:vi.fn(),stopLiveConnection:vi.fn()} as never,'live-presentation');
+ const runtime=new CaltraSessionRuntime({...f.client,getLiveConnection:async()=>({enabled:true,connection:null}),startLiveConnection,stopLiveConnection:vi.fn()} as never,'live-presentation');
  const view=render(<CaltraChat runtime={runtime}/>);
  try {
   const starting=runtime.start();await f.resolve('Saved conversation');await starting;
@@ -455,19 +462,25 @@ it('keeps the draft and viewport visible while connecting and cancels from the L
   expect(viewport.closest('[hidden]')).toBeNull();
   fireEvent.click(cancel);
   await screen.findByRole('button',{name:'Start Live'});
+  expect(closePeer).toHaveBeenCalledOnce();
+  expect(startLiveConnection).not.toHaveBeenCalled();
   expect(screen.getByRole('textbox')).toBe(input);
   expect(input.value).toBe('Keep my draft');
   expect(view.container.querySelector('[data-slot="aui_thread-viewport"]')).toBe(viewport);
   expect(viewport.scrollTop).toBe(120);
  } finally {
   view.unmount();await runtime.stop();
+  pause.mockRestore();
+  if(originalPeer)Object.defineProperty(globalThis,'RTCPeerConnection',originalPeer);
+  else Reflect.deleteProperty(globalThis,'RTCPeerConnection');
   if(originalMedia)Object.defineProperty(navigator,'mediaDevices',originalMedia);
   else Reflect.deleteProperty(navigator,'mediaDevices');
  }
 });
 
 it('keeps the regular transcript visible through Live without duplicating speech beside its composer',()=>{
- let snapshot:CaltraLiveSnapshot={enabled:true,status:'connecting',muted:false,elsewhere:false,error:null,playbackBlocked:false,amplitude:0,speaking:false,transcript:[{id:'speech',role:'user',text:'Recorded speech'}]};
+ let snapshot:CaltraLiveSnapshot={enabled:true,status:'connecting',muted:false,elsewhere:false,error:null,playbackBlocked:false,amplitude:0,speaking:false,transcript:[{id:'speech',role:'user',text:'Recorded speech'}],
+  model:'gpt-live-1.2',transport:'webrtc',video:'unavailable',videoError:null,videoStream:null,canSwitchCamera:false};
  const listeners=new Set<()=>void>();
  const live={getSnapshot:()=>snapshot,subscribe:(listener:()=>void)=>{listeners.add(listener);return()=>listeners.delete(listener);},stop:vi.fn(),setMuted:vi.fn()} as unknown as CaltraLive;
  const update=(status:CaltraLiveSnapshot['status'])=>act(()=>{snapshot={...snapshot,status};listeners.forEach(listener=>listener());});
@@ -484,6 +497,276 @@ it('keeps the regular transcript visible through Live without duplicating speech
  update('idle');expect(screen.getByRole('textbox')).toBe(input);
  expect(screen.queryByRole('button',{name:'End the call'})).toBeNull();
  expect((input as HTMLInputElement).value).toBe('Preserved draft');
+});
+
+function fakeLive(initial:Partial<CaltraLiveSnapshot>) {
+ let snapshot:CaltraLiveSnapshot={enabled:true,status:'active',muted:false,elsewhere:false,error:null,playbackBlocked:false,amplitude:0,speaking:false,transcript:[],
+  model:'gemini-4-live',transport:'relay',video:'off',videoError:null,videoStream:null,canSwitchCamera:false,...initial};
+ const listeners=new Set<()=>void>();
+ const live={getSnapshot:()=>snapshot,subscribe:(listener:()=>void)=>{listeners.add(listener);return()=>listeners.delete(listener);},
+  start:vi.fn(async()=>undefined),stop:vi.fn(),setMuted:vi.fn(),startVideo:vi.fn(async()=>undefined),stopVideo:vi.fn(),switchCamera:vi.fn(async()=>undefined),setCameraZoom:vi.fn()};
+ const update=(next:Partial<CaltraLiveSnapshot>)=>act(()=>{snapshot={...snapshot,...next};listeners.forEach(listener=>listener());});
+ return {live,update};
+}
+
+describe('Live video',()=>{
+ it.each([{model:'gpt-live-1.2',transport:'webrtc'},{model:'gemini-4-live',transport:'relay'}] as const)(
+  'places the video control between mute and end once a $model call is active',({model,transport})=>{
+  const {live,update}=fakeLive({status:'connecting',model,transport});
+  render(<CaltraLiveContext.Provider value={{live:live as unknown as CaltraLive}}><CaltraCallPanel/></CaltraLiveContext.Provider>);
+  const buttons=screen.getAllByRole('button').map(button=>button.getAttribute('aria-label'));
+  expect(buttons).toEqual(['Turn the microphone off','Start video','End the call']);
+  expect((screen.getByRole('button',{name:'Start video'}) as HTMLButtonElement).disabled).toBe(true);
+  update({status:'active'});
+  fireEvent.click(screen.getByRole('button',{name:'Start video'}));expect(live.startVideo).toHaveBeenCalledOnce();
+  update({video:'on',videoStream:{} as MediaStream,canSwitchCamera:true});
+  expect(screen.getByLabelText('Your camera')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button',{name:'Switch camera'}));expect(live.switchCamera).toHaveBeenCalledOnce();
+  fireEvent.click(screen.getByRole('button',{name:'Stop video'}));expect(live.stopVideo).toHaveBeenCalledOnce();
+  update({video:'off',videoStream:null,canSwitchCamera:false,videoError:'denied'});
+  expect(screen.queryByLabelText('Your camera')).toBeNull();
+  // A refused camera is a brief tooltip on the still-enabled button, not a notice in the chat.
+  const start=screen.getByRole('button',{name:'Start video'});
+  expect(start.getAttribute('aria-disabled')).toBeNull();
+  expect(document.getElementById(start.getAttribute('aria-describedby')!)?.textContent).toBe('Camera access blocked');
+  expect(document.querySelector('.caltra-chat__connection')).toBeNull();
+ });
+ it('hides the camera control when the call has video disabled',()=>{
+  const {live}=fakeLive({video:'unavailable',transport:'webrtc',model:'gpt-live-1.2'});
+  render(<CaltraLiveContext.Provider value={{live:live as unknown as CaltraLive}}><CaltraCallPanel/></CaltraLiveContext.Provider>);
+  expect(screen.queryByRole('button',{name:'Start video'})).toBeNull();
+  expect(screen.getByRole('button',{name:'End the call'})).toBeTruthy();
+ });
+ it('starts with video only when the chat asks for it',()=>{
+  const {live}=fakeLive({status:'idle'});
+  const view=render(<CaltraLiveContext.Provider value={{live:live as unknown as CaltraLive,startWithVideo:true}}><CaltraComposerControls/></CaltraLiveContext.Provider>);
+  fireEvent.click(screen.getByRole('button',{name:'Start Live'}));expect(live.start).toHaveBeenLastCalledWith({video:true});
+  view.unmount();
+  render(<CaltraLiveContext.Provider value={{live:live as unknown as CaltraLive}}><CaltraComposerControls/></CaltraLiveContext.Provider>);
+  fireEvent.click(screen.getByRole('button',{name:'Start Live'}));expect(live.start).toHaveBeenLastCalledWith({video:false});
+ });
+ it('passes startWithVideo from CaltraChat to the Live call',async()=>{
+  const f=fixture();
+  const runtime=new CaltraSessionRuntime({...f.client,getLiveConnection:async()=>({enabled:true,connection:null,transport:'relay',video:true}),startLiveConnection:vi.fn(),stopLiveConnection:vi.fn(),startLiveRelay:vi.fn(),getLiveRelayAccess:vi.fn()} as never,'live-video');
+  const start=vi.spyOn(runtime.live!,'start').mockResolvedValue(undefined);
+  const view=render(<CaltraChat runtime={runtime} live={{startWithVideo:true}}/>);
+  try {
+   const starting=runtime.start();await f.resolve('Saved conversation');await starting;
+   fireEvent.click(await screen.findByRole('button',{name:'Start Live'}));
+   expect(start).toHaveBeenCalledWith({video:true});
+  } finally { view.unmount();await runtime.stop(); }
+ });
+});
+
+describe('Live mobile camera', () => {
+  const media = Object.assign(new EventTarget(), { matches: true });
+  beforeAll(() => {
+    // jsdom does not put dialogs in a top layer. The browser suite covers focus trapping and sizing.
+    const { showModal, close } = HTMLDialogElement.prototype;
+    const original = window.matchMedia;
+    HTMLDialogElement.prototype.showModal = function () { this.open = true; };
+    HTMLDialogElement.prototype.close = function () { this.open = false; };
+    window.matchMedia = () => media as MediaQueryList;
+    return () => {
+      Object.assign(HTMLDialogElement.prototype, { showModal, close });
+      window.matchMedia = original;
+    };
+  });
+  const camera = () => {
+    media.matches = true;
+    const fake = fakeLive({ video: 'on', videoStream: {} as MediaStream, canSwitchCamera: true,
+      cameraZoom: { min: 0.5, max: 4, value: 1.5 } });
+    render(<CaltraLiveContext.Provider value={{ live: fake.live as unknown as CaltraLive }}><CaltraCallPanel/></CaltraLiveContext.Provider>);
+    return fake;
+  };
+  const touches = (span: number) => ({ targetTouches: [{ clientX: 0, clientY: 0 }, { clientX: 0, clientY: span }] });
+  it('reverses immediately after overshooting either limit and can pinch through 1× to 0.5×', () => {
+    const { live, update } = camera();
+    const view = within(screen.getByRole('dialog'));
+    const feed = view.getByLabelText('Your camera');
+    fireEvent.touchStart(feed, touches(100));
+    fireEvent.touchMove(feed, touches(150));
+    expect(live.setCameraZoom).toHaveBeenLastCalledWith(2.25);
+    update({ cameraZoom: { min: 0.5, max: 4, value: 2.25 } });
+    fireEvent.touchMove(feed, touches(200));
+    expect(live.setCameraZoom).toHaveBeenLastCalledWith(3);
+    fireEvent.touchMove(feed, touches(500));
+    expect(live.setCameraZoom).toHaveBeenLastCalledWith(4);
+    fireEvent.touchMove(feed, touches(475));
+    expect(live.setCameraZoom).toHaveBeenLastCalledWith(3.8);
+    fireEvent.touchMove(feed, touches(126));
+    expect(live.setCameraZoom).toHaveBeenLastCalledWith(1);
+    fireEvent.touchMove(feed, touches(50));
+    expect(live.setCameraZoom).toHaveBeenLastCalledWith(0.5);
+    fireEvent.touchMove(feed, touches(75));
+    expect(live.setCameraZoom).toHaveBeenLastCalledWith(0.75);
+  });
+  it('lets a short pinch return from 4× and hides the readout when resting at 1×', () => {
+    const { live, update } = camera();
+    const view = within(screen.getByRole('dialog'));
+    const feed = view.getByLabelText('Your camera');
+    const setValue = (value: number) => update({ cameraZoom: { min: 1, max: 4, value } });
+    setValue(4);
+    fireEvent.touchStart(feed, touches(120));
+    fireEvent.touchMove(feed, touches(40));
+    expect(live.setCameraZoom).toHaveBeenLastCalledWith(1);
+    setValue(1);
+    expect(view.getByLabelText('Camera zoom').textContent).toBe('1×');
+    fireEvent.touchEnd(feed);
+    expect(view.queryByLabelText('Camera zoom')).toBeNull();
+    expect(view.getAllByRole('button')).toHaveLength(5);
+    fireEvent.touchStart(feed, touches(100));
+    expect(view.getByLabelText('Camera zoom').textContent).toBe('1×');
+    fireEvent.touchMove(feed, touches(200));
+    expect(live.setCameraZoom).toHaveBeenLastCalledWith(2);
+    setValue(2);
+    fireEvent.touchEnd(feed);
+    expect(view.getByLabelText('Camera zoom').textContent).toBe('2×');
+    fireEvent.click(view.getByRole('button', { name: 'Reset camera zoom' }));
+    expect(live.setCameraZoom).toHaveBeenLastCalledWith(1);
+    setValue(1);
+    expect(view.queryByLabelText('Camera zoom')).toBeNull();
+  });
+  it('discards the gesture on cancellation or camera switch', () => {
+    const { live, update } = camera();
+    const view = within(screen.getByRole('dialog'));
+    const feed = view.getByLabelText('Your camera');
+    fireEvent.touchStart(feed, touches(100));
+    fireEvent.touchCancel(feed);
+    fireEvent.touchMove(feed, touches(250));
+    expect(live.setCameraZoom).not.toHaveBeenCalled();
+    fireEvent.touchStart(feed, touches(100));
+    update({ videoStream: {} as MediaStream, cameraZoom: { min: 1, max: 2, value: 1 } });
+    fireEvent.touchMove(feed, touches(200));
+    expect(live.setCameraZoom).not.toHaveBeenCalled();
+    expect(view.queryByLabelText('Camera zoom')).toBeNull();
+    update({ cameraZoom: undefined, canSwitchCamera: false });
+    expect(view.queryByLabelText('Camera zoom')).toBeNull();
+    expect(view.queryByRole('button', { name: 'Switch camera' })).toBeNull();
+  });
+  it('keeps the stream and zoom through minimize and restore, and uses the inline preview on desktop', () => {
+    const { live, update } = camera();
+    const stream = live.getSnapshot().videoStream;
+    const view = within(screen.getByRole('dialog'));
+    update({ videoError: 'switch-failed' });
+    expect(view.getByRole('alert').textContent).toBe(defaultCaltraChatLabels.cameraSwitchFailed);
+    update({ videoError: null });
+    fireEvent.click(view.getByRole('button', { name: 'Minimize video' }));
+    const expand = screen.getByRole('button', { name: 'Expand video' });
+    expect(document.activeElement).toBe(expand);
+    expect((screen.getByLabelText('Your camera') as HTMLVideoElement).srcObject).toBe(stream);
+    fireEvent.click(expand);
+    expect(within(screen.getByRole('dialog')).getByLabelText('Camera zoom').textContent).toBe('1.5×');
+    act(() => { media.matches = false; media.dispatchEvent(new Event('change')); });
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect((screen.getByLabelText('Your camera') as HTMLVideoElement).srcObject).toBe(stream);
+    expect(live.stopVideo).not.toHaveBeenCalled();
+    expect(live.setCameraZoom).not.toHaveBeenCalled();
+  });
+});
+
+describe('Live camera problems',()=>{
+ // A closing popup may stay mounted for its exit animation, so only an open one counts.
+ const tooltip=()=>document.querySelector('[data-slot="tooltip-content"][data-open]');
+ const panel=(initial:Partial<CaltraLiveSnapshot>,labels?:typeof defaultCaltraChatLabels)=>{
+  const fake=fakeLive(initial);
+  // CaltraChat portals tooltips into its own root; the panel alone needs a container.
+  render(<ThreadPortalContainer.Provider value={document.body}><CaltraLiveContext.Provider value={{live:fake.live as unknown as CaltraLive,labels}}><CaltraCallPanel/><p>Outside</p></CaltraLiveContext.Provider></ThreadPortalContainer.Provider>);
+  return fake;
+ };
+ afterEach(()=>{vi.useRealTimers();});
+ it('greys the video button when no camera is found and explains it without a chat notice',async()=>{
+  vi.useFakeTimers();
+  const {live,update}=panel({});
+  const start=screen.getByRole('button',{name:'Start video'});
+  update({videoError:'not-found'});
+  // Stays in place between mute and end, focusable and named, with the reason linked and announced once.
+  expect(screen.getAllByRole('button').map(button=>button.getAttribute('aria-label'))).toEqual(['Turn the microphone off','Start video','End the call']);
+  expect(screen.getByRole('button',{name:'Start video'})).toBe(start);
+  expect(start.getAttribute('aria-disabled')).toBe('true');expect((start as HTMLButtonElement).disabled).toBe(false);
+  const description=document.getElementById(start.getAttribute('aria-describedby')!)!;
+  expect(description.textContent).toBe('No camera found');expect(description.getAttribute('role')).toBe('status');
+  expect(document.querySelector('.caltra-chat__connection')).toBeNull();
+  expect(screen.queryByText('No camera was found. Voice continues.')).toBeNull();
+  // The problem opens the tooltip briefly by itself, then it goes away.
+  expect(tooltip()?.textContent).toBe('No camera found');
+  await act(async()=>{vi.advanceTimersByTime(3600);});
+  expect(tooltip()).toBeNull();
+  // A press shows the reason again and does not start the camera.
+  fireEvent.click(start);
+  expect(live.startVideo).not.toHaveBeenCalled();
+  expect(tooltip()?.textContent).toBe('No camera found');
+  // The same state does not reopen on its own after it closes.
+  await act(async()=>{vi.advanceTimersByTime(3600);});
+  expect(tooltip()).toBeNull();
+  update({amplitude:0.5});await act(async()=>{vi.advanceTimersByTime(100);});
+  expect(tooltip()).toBeNull();
+ });
+ it('opens on a tap and closes on an outside tap or Escape',async()=>{
+  const {live}=panel({videoError:'not-found'});
+  const start=screen.getByRole('button',{name:'Start video'});
+  fireEvent.keyDown(document,{key:'Escape'});
+  await waitFor(()=>expect(tooltip()).toBeNull());
+  fireEvent.pointerDown(start,{pointerType:'touch'});fireEvent.pointerUp(start,{pointerType:'touch'});fireEvent.click(start);
+  await waitFor(()=>expect(tooltip()?.textContent).toBe('No camera found'));
+  expect(live.startVideo).not.toHaveBeenCalled();
+  fireEvent.pointerDown(screen.getByText('Outside'),{pointerType:'touch'});fireEvent.mouseDown(screen.getByText('Outside'));
+  fireEvent.pointerUp(screen.getByText('Outside'),{pointerType:'touch'});fireEvent.click(screen.getByText('Outside'));
+  await waitFor(()=>expect(tooltip()).toBeNull());
+  fireEvent.click(start);
+  await waitFor(()=>expect(tooltip()).not.toBeNull());
+  fireEvent.keyDown(start,{key:'Escape'});
+  await waitFor(()=>expect(tooltip()).toBeNull());
+ });
+ it('opens on mouse hover and keyboard focus and closes on leave and blur',async()=>{
+  panel({videoError:'not-found'});
+  const start=screen.getByRole('button',{name:'Start video'});
+  fireEvent.keyDown(document,{key:'Escape'});
+  await waitFor(()=>expect(tooltip()).toBeNull());
+  fireEvent.pointerEnter(start,{pointerType:'mouse'});fireEvent.mouseEnter(start);fireEvent.mouseMove(start);
+  await waitFor(()=>expect(tooltip()?.textContent).toBe('No camera found'));
+  fireEvent.pointerLeave(start,{pointerType:'mouse'});fireEvent.mouseLeave(start);
+  await waitFor(()=>expect(tooltip()).toBeNull());
+  fireEvent.keyDown(document.body,{key:'Tab'});act(()=>start.focus());
+  await waitFor(()=>expect(tooltip()?.textContent).toBe('No camera found'));
+  act(()=>start.blur());
+  await waitFor(()=>expect(tooltip()).toBeNull());
+ });
+ it('re-enables the button when a camera appears',()=>{
+  const {live,update}=panel({videoError:'not-found'});
+  update({videoError:null});
+  const start=screen.getByRole('button',{name:'Start video'});
+  expect(start.getAttribute('aria-disabled')).toBeNull();expect(start.getAttribute('aria-describedby')).toBeNull();
+  expect(tooltip()).toBeNull();
+  fireEvent.click(start);expect(live.startVideo).toHaveBeenCalledOnce();
+ });
+ it('keeps the button enabled for other camera problems and shows them briefly',()=>{
+  const {live,update}=panel({});
+  for(const [videoError,text] of [['denied','Camera access blocked'],['stopped','Camera stopped'],['failed',"Camera couldn't start"]] as const) {
+   update({videoError:null});update({videoError});
+   const start=screen.getByRole('button',{name:'Start video'});
+   expect(start.getAttribute('aria-disabled')).toBeNull();expect((start as HTMLButtonElement).disabled).toBe(false);
+   expect(tooltip()?.textContent).toBe(text);
+   expect(document.querySelector('.caltra-chat__connection')).toBeNull();
+  }
+  fireEvent.click(screen.getByRole('button',{name:'Start video'}));expect(live.startVideo).toHaveBeenCalledOnce();
+  update({videoError:'switch-failed',video:'on'});
+  expect(tooltip()?.textContent).toBe("Couldn't switch camera");
+  expect(screen.getByRole('button',{name:'Stop video'}).getAttribute('aria-disabled')).toBeNull();
+ });
+ it('keeps the button greyed while the call is still connecting',()=>{
+  const {live}=panel({status:'connecting',videoError:'not-found'});
+  const start=screen.getByRole('button',{name:'Start video'});
+  expect(start.getAttribute('aria-disabled')).toBe('true');
+  fireEvent.click(start);expect(live.startVideo).not.toHaveBeenCalled();
+ });
+ it('uses the chat labels and keeps a notice only when the call stops accepting video',()=>{
+  const {update}=panel({videoError:'not-found'},{...defaultCaltraChatLabels,cameraNotFound:'Nessuna fotocamera trovata'});
+  expect(tooltip()?.textContent).toBe('Nessuna fotocamera trovata');
+  update({videoError:'rejected',video:'unavailable'});
+  expect(screen.queryByRole('button',{name:'Start video'})).toBeNull();
+  expect(document.querySelector('.caltra-chat__connection')?.textContent).toBe("This call doesn't accept video");
+ });
 });
 
 it('keeps automatic recovery silent but exposes retry after connection failure',async()=>{
