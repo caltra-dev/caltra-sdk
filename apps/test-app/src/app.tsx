@@ -3,7 +3,7 @@ import {
   type CaltraSession,
 } from "@caltra/client";
 import { LoaderCircle } from "lucide-react";
-import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { BrowserDrawer } from "./components/browser_drawer.js";
 import { Chat } from "./components/chat.js";
 import { SessionList } from "./components/session_list.js";
@@ -11,43 +11,72 @@ import { useSuccessToast } from "./components/success_toast.js";
 import { TestAppAuthorizationCodeProvider } from "./authorization_code_provider.js";
 import { DemoChatsButton, DemoChatsDialog, DemoChatsRoot } from "./components/ui/demo_chats.js";
 import { DemoSettingsBar, DemoSettingsDialog, DemoSettingsRoot } from "./components/ui/demo_settings.js";
-
+import { DemoAgent, type DemoRuntime } from "./demo/agent.js";
 import { TestAppPreviewFetch } from "./preview_fetch.js";
 
-declare const __CALTRA_REAL_API_AVAILABLE__: boolean;
-declare const __CALTRA_DEFAULT_CONNECTION__: "stub" | "real";
 type Connection = "stub" | "real";
 
-export function App() {
-  const [connection, setConnection] = useState<Connection>(__CALTRA_DEFAULT_CONNECTION__);
+export function App({ realApiAvailable, defaultConnection }: { realApiAvailable: boolean; defaultConnection: Connection }) {
+  const [connection, setConnection] = useState<Connection>(defaultConnection);
+  const [runtime, setRuntime] = useState<DemoRuntime>(() => realApiAvailable
+    && new URLSearchParams(window.location.search).get("runtime") === "codex" ? "codex" : "hosted");
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const connectionSettings = <div className="demo-connection-settings">
-    <label className="demo-appearance">Connection
-      <select value={connection} aria-describedby="demo-connection-help" onChange={event => {
-        const url = new URL(window.location.href);
-        url.searchParams.delete("session");
-        window.history.replaceState(null, "", url);
-        setSettingsOpen(false);
-        setConnection(event.target.value as Connection);
-      }}>
-        <option value="stub">Local stub</option>
-        {__CALTRA_REAL_API_AVAILABLE__ && <option value="real">Real Caltra API</option>}
+  const restoreSettingsFocus = useRef(false);
+  const settingsTriggerRef = useCallback((element: HTMLButtonElement | null) => {
+    if (element && restoreSettingsFocus.current) {
+      restoreSettingsFocus.current = false;
+      element.focus();
+    }
+  }, []);
+  const changeScope = (nextConnection: Connection, nextRuntime: DemoRuntime) => {
+    const url = new URL(window.location.href);
+    url.searchParams.delete("session");
+    if (nextConnection === "real" && nextRuntime === "codex") url.searchParams.set("runtime", "codex");
+    else url.searchParams.delete("runtime");
+    window.history.replaceState(null, "", url);
+    // Changing scope remounts the chat and Settings portal. Focus the new trigger after closing.
+    restoreSettingsFocus.current = true;
+    setSettingsOpen(false);
+    setConnection(nextConnection);
+    setRuntime(nextRuntime);
+  };
+  const connectionSettings = <>
+    <div className="demo-connection-settings">
+      <label className="demo-appearance">Connection
+        <select value={connection} aria-describedby="demo-connection-help" onChange={event => {
+          changeScope(event.target.value as Connection, runtime);
+        }}>
+          <option value="stub">Local stub</option>
+          {realApiAvailable && <option value="real">Real Caltra API</option>}
+        </select>
+      </label>
+      <p id="demo-connection-help" className="demo-settings-hint">{realApiAvailable ? "Switching connection clears the current draft and opens that connection’s sessions."
+        : "Launch with CALTRA_API_KEY or --caltra-api-key to enable Real Caltra API."}</p>
+    </div>
+    {connection === "real" && <label className="demo-appearance demo-runtime-setting">Runtime
+      <select value={runtime} onChange={event => changeScope("real", event.target.value as DemoRuntime)}>
+        <option value="hosted">Hosted by Caltra</option>
+        <option value="codex">Codex</option>
       </select>
-    </label>
-    <p id="demo-connection-help" className="demo-settings-hint">{__CALTRA_REAL_API_AVAILABLE__ ? "Switching connection clears the current draft and opens that connection’s sessions."
-      : "Launch with CALTRA_API_KEY or --caltra-api-key to enable Real Caltra API."}</p>
-  </div>;
-  // Reset the dialog together with its portal and trigger when switching connections.
-  // Otherwise the old close transition can leave a new popup covering the Live controls.
-  return <DemoSettingsRoot key={connection} open={settingsOpen} onOpenChange={setSettingsOpen}>
+    </label>}
+  </>;
+  const activeRuntime = connection === "real" ? runtime : "hosted";
+  return <DemoSettingsRoot key={`${connection}:${activeRuntime}`} open={settingsOpen} onOpenChange={setSettingsOpen}>
     <div className="demo-app">
-      <ConnectedApp connection={connection} connectionSettings={connectionSettings} />
+      <ConnectedApp connection={connection} runtime={activeRuntime} connectionSettings={connectionSettings}
+        settingsTriggerRef={settingsTriggerRef} />
     </div>
   </DemoSettingsRoot>;
 }
 
-function ConnectedApp({ connection, connectionSettings }: { connection: Connection; connectionSettings: ReactNode }) {
+function ConnectedApp({ connection, runtime, connectionSettings, settingsTriggerRef }: {
+  connection: Connection;
+  runtime: DemoRuntime;
+  connectionSettings: ReactNode;
+  settingsTriggerRef: (element: HTMLButtonElement | null) => void;
+}) {
   const { success } = useSuccessToast();
+  const localStub = connection === "stub";
   const sdkClient = useMemo(() => {
     const authorizationCodeProvider = new TestAppAuthorizationCodeProvider(undefined, connection === "stub" ? "/demo/stub" : "");
     return new CaltraClient({
@@ -72,23 +101,23 @@ function ConnectedApp({ connection, connectionSettings }: { connection: Connecti
     mounted.current = true;
     void Promise.resolve()
       .then(async () => {
-        const [hostedAgent, sessionPage] = await Promise.all([
-          sdkClient.agents.get(),
-          sdkClient.listSessions({ limit: 100 }),
-        ]);
+        if (!active) return;
+        const currentAgent = await DemoAgent.resolve(sdkClient, runtime);
+        if (!active) return;
+        const runtimeSessions = await DemoAgent.sessions(sdkClient, localStub ? undefined : currentAgent.id);
         if (!active) return;
         setClient(sdkClient);
-        setAgent(hostedAgent);
-        setSessions(sessionPage.data);
+        setAgent(currentAgent);
+        setSessions(runtimeSessions);
         const requested = new URLSearchParams(window.location.search).get("session");
-        // Resolve deep links only within the sessions authorized for this client.
-        setSelected(sessionPage.data.find((session) => session.id === requested) ?? sessionPage.data[0]);
+        // Deep links must belong to the active runtime as well as the authenticated client.
+        setSelected(runtimeSessions.find((session) => session.id === requested) ?? runtimeSessions[0]);
       })
       .catch((reason: unknown) => { if (active) setConnectionError(
         reason instanceof Error ? reason : new Error("SDK initialization failed."),
       ); });
     return () => { active = false; mounted.current = false; };
-  }, [sdkClient]);
+  }, [sdkClient, localStub, runtime]);
 
   const changeChatsOpen = (open: boolean) => {
     // A late creation can add to history after dismissal without changing the visible chat.
@@ -112,6 +141,7 @@ function ConnectedApp({ connection, connectionSettings }: { connection: Connecti
     try {
       const session = await client.agents.sessions(agent.id).create();
       if (!mounted.current) return;
+      if (!localStub && session.agent.id !== agent.id) throw new Error("The chat belongs to a different runtime.");
       setSessions((current) => [session, ...current.filter((item) => item.id !== session.id)]);
       if (selectCreatedChat.current) selectSession(session);
       success({
@@ -125,11 +155,9 @@ function ConnectedApp({ connection, connectionSettings }: { connection: Connecti
     }
   };
 
-  const localStub = connection === "stub";
-
   return (
     <>
-      <DemoSettingsBar>
+      <DemoSettingsBar settingsTriggerRef={settingsTriggerRef}>
         <DemoChatsRoot open={chatsOpen} onOpenChange={changeChatsOpen}>
           <DemoChatsButton />
           <DemoChatsDialog localStub={localStub}>
@@ -145,20 +173,20 @@ function ConnectedApp({ connection, connectionSettings }: { connection: Connecti
             />
           </DemoChatsDialog>
         </DemoChatsRoot>
-        {/* Browser endpoints are available on the real API. */}
-        {!localStub && client && <BrowserDrawer client={client} />}
+        {!localStub && runtime === "hosted" && client && <BrowserDrawer client={client} />}
       </DemoSettingsBar>
 
       <div className="app-frame">
         {client && selected
-          ? <Chat client={client} key={selected.id} session={selected} localStub={localStub} connectionSettings={connectionSettings} />
+          ? <Chat client={client} key={selected.id} session={selected} localStub={localStub} codex={runtime === "codex"}
+              connectionSettings={connectionSettings} />
           : <>
               <DemoSettingsDialog>{connectionSettings}</DemoSettingsDialog>
               {connectionError
                 ? <main className="boot-state failure">
                     <h1>Signal room unavailable.</h1>
                     <p>{connectionError.message}</p>
-                    <p>Check the demo server’s API key and workspace configuration.</p>
+                    <p>{runtime === "codex" ? "Select Hosted by Caltra to return to your hosted chats." : "Check the demo server’s API key and workspace configuration."}</p>
                   </main>
                 : client
                   ? <main className="no-session">

@@ -15,10 +15,11 @@ const brandTheme = createCaltraTheme({
 
 /** Adds the demo controls through the SDK slot while preserving Thread defaults. */
 const nativeComponents = { ComposerControls: () => <><ModelControls /><CaltraDictation.Control /></> };
+const codexComponents = { ComposerControls: CaltraDictation.Control };
 
 /** The demo consumes the packaged chat unchanged; customization is a live prop update. */
-export function Chat({ client, session, localStub, connectionSettings }: {
-  client: CaltraClient; session: CaltraSession; localStub: boolean; connectionSettings: ReactNode;
+export function Chat({ client, session, localStub, codex, connectionSettings }: {
+  client: CaltraClient; session: CaltraSession; localStub: boolean; codex: boolean; connectionSettings: ReactNode;
 }) {
   const runtime = useMemo(() => client.createSessionRuntime({ sessionId: session.id, toolHistory: "count" }), [client, session.id]);
   useEffect(() => {
@@ -44,7 +45,7 @@ export function Chat({ client, session, localStub, connectionSettings }: {
   const streamThinking = () => {
     if (localStub) void runtime.send("/think Thinking demo complete").catch(() => undefined);
   };
-  return <ModelControlsProvider key={session.id} client={client} runtime={runtime} snapshot={snapshot}>{initializing => <>
+  const renderChat = (initializing: boolean) => <>
     <DemoSettingsDialog>
       {connectionSettings}
       <label className="demo-appearance">Thinking display
@@ -67,8 +68,8 @@ export function Chat({ client, session, localStub, connectionSettings }: {
           <option value="en">English</option><option value="it">Italiano</option>
         </select>
       </label>
-      <LiveControls live={runtime.live} startWithVideo={startWithVideo} onStartWithVideoChange={setStartWithVideo}
-        settingsUrl={localStub ? `${window.location.origin}/demo/stub/api/live-settings` : `${import.meta.env.BASE_URL}api/live-settings`} />
+      {!codex && <LiveControls live={runtime.live} startWithVideo={startWithVideo} onStartWithVideoChange={setStartWithVideo}
+        settingsUrl={localStub ? `${window.location.origin}/demo/stub/api/live-settings` : `${import.meta.env.BASE_URL}api/live-settings`} />}
       {localStub && <div className="demo-thinking-settings">
         <button className="demo-thinking-button" type="button"
           disabled={snapshot.isRunning || snapshot.connection !== "connected"}
@@ -81,9 +82,12 @@ export function Chat({ client, session, localStub, connectionSettings }: {
       <h1 className="demo-screen-reader-title">{session.agent.name}</h1>
       <CaltraDictation.Access.Provider value={{ client, sessionId: session.id, locale: language }}>
       <CaltraChat runtime={runtime} initializing={initializing} autoFocus={false} reasoningDisplay={reasoningDisplay} locale={language}
-        components={nativeComponents} labels={language === "it" ? italian : undefined}
+        components={codex ? codexComponents : nativeComponents} labels={language === "it" ? italian : undefined}
         theme={theme === "brand" ? brandTheme : theme} colorMode={colorMode} live={live} />
       </CaltraDictation.Access.Provider>
     </main>
-  </>}</ModelControlsProvider>;
+  </>;
+  // Codex reads its saved model settings from the runtime snapshot instead of the hosted model policy.
+  return codex ? renderChat(false) :
+    <ModelControlsProvider key={session.id} client={client} runtime={runtime} snapshot={snapshot}>{renderChat}</ModelControlsProvider>;
 }
