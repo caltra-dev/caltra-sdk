@@ -60,6 +60,53 @@ class SessionFixture {
 }
 
 describe("session bootstrap", () => {
+  it("recovers a completed turn from a silent stream without resending the accepted message", async () => {
+    vi.useFakeTimers();
+    const fixture = new SessionFixture();
+    const runtime = fixture.runtime();
+    const user = { ...message, id: olderId, role: "user", text: "Check the quote" };
+    fixture.bootstrap.mockResolvedValueOnce(Response.json({ ...snapshot, messages: { data: [], next_cursor: null } }))
+      .mockResolvedValueOnce(Response.json({ ...snapshot, messages: { data: [user, message], next_cursor: null } }));
+    fixture.send.mockResolvedValueOnce(Response.json({ message_id: olderId, turn_id: turnId }));
+    fixture.metadata.mockResolvedValueOnce(Response.json({ ...session, is_running: true }));
+    try {
+      await runtime.start();
+      await runtime.send(user.text);
+      expect(runtime.getSnapshot().isRunning).toBe(true);
+      await vi.advanceTimersByTimeAsync(44_999);
+      expect(fixture.bootstrap).toHaveBeenCalledOnce();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(runtime.getSnapshot().connection).toBe("recovering");
+      await vi.advanceTimersByTimeAsync(250);
+      expect(fixture.paths.filter(url => url === `${path}/events`)).toHaveLength(2);
+      expect(fixture.bootstrap).toHaveBeenCalledTimes(2);
+      expect(runtime.getSnapshot()).toMatchObject({
+        connection: "connected", error: null, isRunning: false, messages: [user, message],
+      });
+      expect(fixture.send).toHaveBeenCalledOnce();
+    } finally {
+      await runtime.stop();
+      vi.useRealTimers();
+    }
+  });
+
+  it("retries when the stream times out during a stalled bootstrap", async () => {
+    vi.useFakeTimers();
+    const fixture = new SessionFixture();
+    const runtime = fixture.runtime();
+    fixture.bootstrap.mockReturnValueOnce(new Promise<Response>(() => {}));
+    try {
+      const ready = runtime.start();
+      await vi.advanceTimersByTimeAsync(45_250);
+      expect(fixture.bootstrap).toHaveBeenCalledTimes(2);
+      await ready;
+      expect(runtime.getSnapshot()).toMatchObject({ connection: "connected", messages: [message] });
+    } finally {
+      await runtime.stop();
+      vi.useRealTimers();
+    }
+  });
+
   it.each([undefined, "count"] as const)("loads one negotiated snapshot with tool history preference %s", async toolHistory => {
     const fixture = new SessionFixture();
     const runtime = fixture.runtime(toolHistory);

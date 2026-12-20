@@ -4,6 +4,53 @@ const sessionId = "70000000-0000-4000-8000-000000000001";
 const echoMessageId = "80000000-0000-4000-8000-000000000058";
 const sessionPath = `/demo/stub/client/v1/sessions/${sessionId}`;
 
+test("recovers the saved answer after a silent stream without posting the message twice", async ({ page }) => {
+  test.skip(process.env.CALTRA_DEMO_MODE !== "stub", "Exercises the isolated demo server.");
+  await page.clock.install();
+  // Leave the reader open after the first tool begins, including when the server finishes.
+  await page.addInitScript(() => {
+    const fetch = window.fetch.bind(window);
+    let silent = false;
+    window.fetch = async (input, init) => {
+      const response = await fetch(input, init);
+      if (silent || !new URL(response.url).pathname.endsWith("/events")) return response;
+      const body = response.body!.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
+        transform(chunk, output) {
+          if (silent) return;
+          output.enqueue(chunk);
+          if (new TextDecoder().decode(chunk).includes("tool.started")) silent = true;
+        },
+      }));
+      return new Response(body, { headers: response.headers });
+    };
+  });
+  const sends: string[] = [];
+  page.on("request", request => {
+    if (request.method() === "POST" && request.url().endsWith("/messages")) sends.push(request.url());
+  });
+  await page.goto(`/?session=${sessionId}`);
+  await page.getByRole("button", { name: "Chats", exact: true }).click();
+  await page.getByRole("button", { name: "New chat", exact: true }).click();
+  await page.getByRole("textbox", { name: "Message input" }).fill("/tools");
+  await page.getByRole("button", { name: "Send message" }).click();
+  const stop = page.getByRole("button", { name: "Stop generating" });
+  await expect(stop).toBeVisible();
+  await expect.poll(async () => {
+    if (!sends.length) return;
+    const session = await page.request.get(sends[0]!.replace(/\/messages$/, ""), {
+      headers: { authorization: "Bearer local-stub-token" },
+    });
+    return (await session.json()).is_running;
+  }, { timeout: 10_000 }).toBe(false);
+  await expect(stop).toBeVisible();
+  const fresh = page.waitForResponse(response => new URL(response.url()).pathname.endsWith("/bootstrap"));
+  await page.clock.fastForward(45_000);
+  expect((await fresh).ok()).toBe(true);
+  await expect(page.getByText("Three tool steps complete.", { exact: true })).toBeVisible();
+  await expect(stop).toHaveCount(0);
+  expect(sends).toHaveLength(1);
+});
+
 test("loads the saved chat through bootstrap and fetches tools only on expansion", async ({ page }) => {
   const configured = Boolean(process.env.CALTRA_API_KEY && process.env.CALTRA_WORKSPACE_ID);
   test.skip(process.env.CALTRA_DEMO_MODE === "real" || configured, "Uses the local stub transcript.");

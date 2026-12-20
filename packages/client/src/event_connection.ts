@@ -23,7 +23,8 @@ export class CaltraSessionEventConnection implements AsyncIterable<CaltraSession
   }> = [];
   private error: unknown;
   private finished = false;
-  private reader?: ReadableStreamDefaultReader<Uint8Array>;
+  private readonly reader: ReadableStreamDefaultReader<Uint8Array>;
+  private silenceTimer?: ReturnType<typeof setTimeout>;
 
   constructor(response: Response) {
     if (!response.body) throw new Error("Caltra's event response does not contain a body.");
@@ -45,8 +46,28 @@ export class CaltraSessionEventConnection implements AsyncIterable<CaltraSession
   async close(): Promise<void> {
     if (this.finished) return;
     this.finished = true;
-    await this.reader?.cancel();
+    clearTimeout(this.silenceTimer);
     this.resolveWaiters();
+    await this.reader.cancel();
+  }
+
+  private resetDeadline(): void {
+    // Three missed 15-second heartbeats. SSE comments count before parsing.
+    clearTimeout(this.silenceTimer);
+    this.silenceTimer = setTimeout(() => {
+      this.fail(new Error("Caltra event stream timed out after 45 seconds without data."));
+    }, 45_000);
+    if (typeof this.silenceTimer === "object") this.silenceTimer.unref?.();
+  }
+
+  private fail(error: unknown): void {
+    if (this.finished) return;
+    this.finished = true;
+    this.error = error;
+    clearTimeout(this.silenceTimer);
+    this.rejectWaiters(error);
+    // Let the runtime reconnect even if cancelling the stalled transport hangs.
+    void this.reader.cancel().catch(() => undefined);
   }
 
   private async next(): Promise<IteratorResult<CaltraSessionEvent>> {
@@ -65,19 +86,21 @@ export class CaltraSessionEventConnection implements AsyncIterable<CaltraSession
       onEvent: (message) => this.push(this.parse(message)),
     });
     try {
+      this.resetDeadline();
       while (!this.finished) {
-        const result = await this.reader!.read();
+        const result = await this.reader.read();
+        if (this.finished) return;
         if (result.done) break;
+        if (!result.value.byteLength) continue;
+        this.resetDeadline();
         parser.feed(decoder.decode(result.value, { stream: true }));
       }
       parser.feed(decoder.decode());
       this.finished = true;
+      clearTimeout(this.silenceTimer);
       this.resolveWaiters();
     } catch (error) {
-      if (this.finished) return;
-      this.error = error;
-      this.finished = true;
-      this.rejectWaiters(error);
+      this.fail(error);
     }
   }
 

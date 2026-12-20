@@ -7,11 +7,30 @@ import type { RsbuildDevServer } from "@rsbuild/core";
 import { createTestAppServer } from "./test_server.js";
 import { CaltraClient } from "@caltra/client";
 import { LocalStub } from "../server/local_stub.js";
-import { demoReasoningModelId, demoFastModelId } from "../src/demo/client.js";
+import { DemoClient, demoReasoningModelId, demoFastModelId } from "../src/demo/client.js";
 import { DemoConfig } from "../../../scripts/demo/config.ts";
 
 let server: RsbuildDevServer | undefined;
 afterEach(async () => { await server?.close(); });
+
+it.each(["abort", "cancel"])("keeps idle demo streams alive until %s", async end => {
+  vi.useFakeTimers();
+  const controller = new AbortController();
+  try {
+    const reader = new DemoClient().eventResponse({ signal: controller.signal }).body!.getReader();
+    for (let index = 0; index < 4; index++) {
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(new TextDecoder().decode((await reader.read()).value)).toBe(": heartbeat\n\n");
+    }
+    if (end === "abort") controller.abort();
+    else await reader.cancel();
+    expect(vi.getTimerCount()).toBe(0);
+    expect((await reader.read()).done).toBe(true);
+  } finally {
+    controller.abort();
+    vi.useRealTimers();
+  }
+});
 
 describe("Demo launcher", () => {
   it("defaults to stub and lets explicit stub override and remove inherited secrets", () => {
