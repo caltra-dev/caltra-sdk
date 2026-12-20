@@ -124,10 +124,17 @@ export class DemoClient extends CaltraClient {
   eventResponse(options: { signal?: AbortSignal; reasoning?: boolean } = {}) {
     const streams = options.reasoning ? this.reasoningStreams : this.streams;
     let controller: ReadableStreamDefaultController<Uint8Array>;
-    const abort = () => { if (streams.delete(controller)) controller.close(); };
+    const heartbeat = new TextEncoder().encode(": heartbeat\n\n");
+    const timer = setInterval(() => controller.enqueue(heartbeat), 15_000);
+    const cleanup = () => {
+      clearInterval(timer);
+      streams.delete(controller);
+      options.signal?.removeEventListener("abort", abort);
+    };
+    const abort = () => { cleanup(); controller.close(); };
     const stream = new ReadableStream<Uint8Array>({
       start: value => { controller = value; streams.add(value); },
-      cancel: () => { streams.delete(controller); options.signal?.removeEventListener("abort", abort); },
+      cancel: cleanup,
     });
     options.signal?.addEventListener("abort", abort, { once: true });
     if (options.signal?.aborted) abort();

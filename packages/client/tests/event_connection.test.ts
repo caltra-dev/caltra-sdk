@@ -1,9 +1,66 @@
-import { describe, expect, it } from "vitest";
-import { CaltraClient } from "../src/index.js";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { CaltraClient, CaltraSessionEventConnection } from "../src/index.js";
 
 const sessionId = "40000000-0000-4000-8000-000000000001";
 const messageId = "50000000-0000-4000-8000-000000000001";
 const turnId = "60000000-0000-4000-8000-000000000001";
+
+describe("event stream inactivity", () => {
+  beforeEach(() => { vi.useFakeTimers(); });
+  afterEach(() => { vi.useRealTimers(); });
+
+  function open(cancel = vi.fn<() => Promise<void> | void>()) {
+    let controller!: ReadableStreamDefaultController<Uint8Array>;
+    const stream = new ReadableStream<Uint8Array>({ start(c) { controller = c; }, cancel });
+    const connection = new CaltraSessionEventConnection(new Response(stream));
+    const iterator = connection[Symbol.asyncIterator]();
+    return { cancel, connection, controller, iterator };
+  }
+
+  it("rejects after 45 seconds of silence even if transport cancellation never settles", async () => {
+    const { cancel, connection, controller, iterator } = open(vi.fn(() => new Promise<void>(() => {})));
+    const pending = expect(iterator.next()).rejects.toThrow("timed out");
+    await vi.advanceTimersByTimeAsync(44_999);
+    controller.enqueue(new Uint8Array());
+    expect(cancel).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    await pending;
+    await expect(iterator.next()).rejects.toThrow("timed out");
+    await connection.close();
+    expect(cancel).toHaveBeenCalledOnce();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("renews the deadline on comments and partial bytes without emitting extra events", async () => {
+    const { cancel, controller, iterator } = open();
+    const next = iterator.next();
+    const encoder = new TextEncoder();
+    for (const chunk of [": heartbeat\n\n", ": heartbeat\n\n", "event: session.updated\n", `data: {"session_id":"${sessionId}"}\n\n`]) {
+      await vi.advanceTimersByTimeAsync(30_000);
+      controller.enqueue(encoder.encode(chunk));
+    }
+    await expect(next).resolves.toMatchObject({ value: { event: "session.updated" } });
+    await vi.advanceTimersByTimeAsync(44_999);
+    expect(cancel).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    await expect(iterator.next()).rejects.toThrow("timed out");
+    expect(cancel).toHaveBeenCalledOnce();
+  });
+
+  it.each(["close", "EOF", "error"] as const)("clears the timer on %s", async (reason) => {
+    const { connection, controller, iterator } = open();
+    const next = iterator.next();
+    if (reason === "error") {
+      controller.error(new Error("disconnected"));
+      await expect(next).rejects.toThrow("disconnected");
+    } else {
+      if (reason === "close") await connection.close();
+      else controller.close();
+      await expect(next).resolves.toMatchObject({ done: true });
+    }
+    expect(vi.getTimerCount()).toBe(0);
+  });
+});
 
 describe("CaltraSessionEventConnection", () => {
   it("parses lifecycle events split across arbitrary response chunks", async () => {

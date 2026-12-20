@@ -747,7 +747,8 @@ export class CaltraSessionRuntime {
         if (attemptSignal.aborted) { await connection.close().catch(() => undefined); return; }
         this.connection = connection;
         const consuming = this.consume(connection, attemptSignal);
-        void consuming.catch(() => undefined);
+        // A silent stream can time out while the initial snapshot is still pending.
+        void consuming.catch(error => controller.abort(error));
         await Promise.race([this.hydrate(connection.supportsBootstrap, attemptSignal), interrupted]);
         if (attemptSignal.aborted) throw attemptSignal.reason;
         this.cachedEntry ??= this.historyCache?.open(this.sessionId, this.toolHistory);
