@@ -79,6 +79,21 @@ export interface CaltraToolCall {
   status: "running" | "completed" | "failed" | "cancelled"; result?: unknown;
 }
 
+/** Activity attached to an assistant message, with authoritative timestamps when available. */
+export interface CaltraTurnActivity {
+  id: string;
+  started_at: string | null;
+  completed_at: string | null;
+  commentary: string;
+  /** Displayable details supplied with settled transcript messages. */
+  details?: CaltraTurnActivityDetails;
+}
+
+export interface CaltraTurnActivityDetails {
+  reasoning: { position: number; text: string }[];
+  tools: Pick<CaltraToolCall, "id" | "name" | "status">[];
+}
+
 export interface CaltraSessionMessage {
   attachments?: CaltraAttachment[];
   created_at: string;
@@ -94,6 +109,8 @@ export interface CaltraSessionMessage {
   has_question_tool?: boolean;
   /** Availability only; text is fetched through a separate reasoning resource. */
   reasoning?: { status: "streaming" | "completed" };
+  /** Present on negotiated transcripts. Commentary is separate from answer text. */
+  turn_activity?: CaltraTurnActivity;
 }
 
 interface CaltraSessionEventData {
@@ -103,13 +120,13 @@ interface CaltraSessionEventData {
 }
 
 export interface CaltraMessageStartedEvent {
-  data: CaltraSessionEventData;
+  data: CaltraSessionEventData & { turn_activity?: true };
   event: "message.started";
   id: string;
 }
 
 export interface CaltraMessageDeltaEvent {
-  data: CaltraSessionEventData & { delta: string };
+  data: CaltraSessionEventData & { delta: string; phase?: "commentary" };
   event: "message.delta";
   id: string;
 }

@@ -8,7 +8,8 @@ const EventDataSchema = z.object({
   turn_id: z.string().uuid(),
 }).strict();
 
-const DeltaDataSchema = EventDataSchema.extend({ delta: z.string() }).strict();
+const StartedDataSchema = EventDataSchema.extend({ turn_activity: z.literal(true).optional() }).strict();
+const DeltaDataSchema = EventDataSchema.extend({ delta: z.string(), phase: z.literal("commentary").optional() }).strict();
 const SessionUpdatedDataSchema = z.object({ session_id: z.string().uuid() }).strict();
 
 /** Converts one authenticated fetch response into validated Caltra lifecycle events. */
@@ -94,7 +95,10 @@ export class CaltraSessionEventConnection implements AsyncIterable<CaltraSession
     if (event === "message.delta") {
       return { data: DeltaDataSchema.parse(value), event, id: message.id ?? "" };
     }
-    if (event === "message.started" || event === "message.completed") {
+    if (event === "message.started") {
+      return { data: StartedDataSchema.parse(value), event, id: message.id ?? "" };
+    }
+    if (event === "message.completed") {
       return { data: EventDataSchema.parse(value), event, id: message.id ?? "" };
     }
     if (event === "tool.started") {

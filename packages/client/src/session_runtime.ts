@@ -3,6 +3,8 @@ import { CaltraLive } from "./live.js";
 import type { CaltraAttachment, CaltraMessageContext, CaltraModelSelection } from "./types.js";
 import { CaltraReasoningRuntime } from "./reasoning_runtime.js";
 import {
+  type CaltraMessageDeltaEvent,
+  type CaltraMessageStartedEvent,
   type CaltraSessionEvent,
   type CaltraSessionMessage,
   type CaltraSession,
@@ -46,6 +48,8 @@ export type CaltraSessionTransport = Pick<CaltraClient,
     } & AsyncIterable<CaltraSessionEvent>>;
   };
 
+type ToolDetailCacheEntry = { pending: Promise<CaltraToolCall>; result?: CaltraToolCall };
+
 /** Owns reconnectable session state while keeping React and assistant-ui as presentation layers. */
 export class CaltraSessionRuntime {
   readonly live?: CaltraLive;
@@ -73,7 +77,7 @@ export class CaltraSessionRuntime {
   private refreshPending?: Promise<void>;
   private metadataPending?: Promise<void>;
   private refreshAgain = false;
-  private readonly toolDetails = new Map<string, Promise<CaltraToolCall>>();
+  private readonly toolDetails = new Map<string, ToolDetailCacheEntry>();
   private abortController?: AbortController;
   private connection?: Awaited<ReturnType<CaltraSessionTransport["openSessionEvents"]>>;
   private readonly listeners = new Set<() => void>();
@@ -471,8 +475,16 @@ export class CaltraSessionRuntime {
       // metadata event arrived while this history request was in flight.
       const reasoning = reasoningAtRequest && live.reasoning === reasoningAtRequest.get(message.id)
         ? message.reasoning ?? live.reasoning : live.reasoning;
+      const historyActivity = message.turn_activity;
+      const liveActivity = live.turn_activity;
+      // Timing comes from history. Streaming commentary follows the same ownership
+      // as answer deltas until the server supplies the completed message.
+      const turnActivity = historyActivity && liveActivity?.id === historyActivity.id
+        ? { ...historyActivity, commentary: liveActivity.commentary || historyActivity.commentary }
+        : historyActivity ?? liveActivity;
       return { ...message, ...live, created_at: message.created_at,
         ...(message.tool_call_count === undefined ? {} : { tool_call_count: message.tool_call_count }),
+        ...(turnActivity ? { turn_activity: turnActivity } : {}),
         ...(reasoning ? { reasoning } : {}) };
     });
     const ids = new Set(history.map(message => message.id));
@@ -508,20 +520,36 @@ export class CaltraSessionRuntime {
     return summaries;
   }
 
-  /** Deduplicates expansions and caches per lifecycle state; a finished tool gets fresh details. */
-  async getToolDetails(messageId: string, toolId: string, summaryStatus?: CaltraToolCall["status"]): Promise<CaltraToolCall> {
+  private toolDetailState(messageId: string, toolId: string, summaryStatus?: CaltraToolCall["status"]) {
     const tool = this.snapshot.messages.find(message => message.id === messageId)?.tool_calls?.find(call => call.id === toolId);
     const lifecycle = summaryStatus ?? tool?.status;
-    if (!lifecycle) throw new Error("The tool call is not available.");
-    if (tool?.status === lifecycle && tool.arguments !== undefined) return tool;
-    const key = JSON.stringify([messageId, toolId, lifecycle]);
-    const cached = this.toolDetails.get(key);
-    if (cached) return cached;
+    const key = lifecycle && JSON.stringify([messageId, toolId, lifecycle]);
+    const cached = key ? this.toolDetails.get(key) : undefined;
+    const embedded = tool?.status === lifecycle && tool?.arguments !== undefined ? tool : undefined;
+    return { key, cached, details: embedded ?? cached?.result };
+  }
+
+  /** Reads previously resolved details for this lifecycle without starting I/O. */
+  getCachedToolDetails(messageId: string, toolId: string, summaryStatus?: CaltraToolCall["status"]): CaltraToolCall | undefined {
+    return this.toolDetailState(messageId, toolId, summaryStatus).details;
+  }
+
+  /** Deduplicates expansions and caches per lifecycle state; a finished tool gets fresh details. */
+  async getToolDetails(messageId: string, toolId: string, summaryStatus?: CaltraToolCall["status"]): Promise<CaltraToolCall> {
+    const { key, cached, details } = this.toolDetailState(messageId, toolId, summaryStatus);
+    if (!key) throw new Error("The tool call is not available.");
+    if (details) return details;
+    if (cached) return cached.pending;
     if (!this.client.getSessionToolDetails) throw new Error("This transport does not support tool details.");
-    const pending = this.client.getSessionToolDetails(this.sessionId, messageId, toolId);
-    this.toolDetails.set(key, pending);
-    try { return await pending; }
-    catch (error) { if (this.toolDetails.get(key) === pending) this.toolDetails.delete(key); throw error; }
+    const entry: ToolDetailCacheEntry = { pending: this.client.getSessionToolDetails(this.sessionId, messageId, toolId) };
+    this.toolDetails.set(key, entry);
+    try {
+      entry.result = await entry.pending;
+      return entry.result;
+    } catch (error) {
+      if (this.toolDetails.get(key) === entry) this.toolDetails.delete(key);
+      throw error;
+    }
   }
 
   async refreshMetadata(): Promise<void> {
@@ -806,39 +834,9 @@ export class CaltraSessionRuntime {
         ? { ...message, tool_calls: [...(message.tool_calls ?? []).filter(call => call.id !== tool.id), tool] } : message) });
       return;
     }
-    if (event.event === "message.started") {
+    if (event.event === "message.started" || event.event === "message.delta") {
       if (this.canonicalMessages.has(event.data.message_id)) return;
-      if (!this.snapshot.messages.some((message) => message.id === event.data.message_id)) {
-        this.update({
-          isRunning: true,
-          messages: [...this.snapshot.messages, {
-            created_at: new Date().toISOString(),
-            id: event.data.message_id,
-            role: "assistant",
-            status: "streaming",
-            text: "",
-          }],
-        });
-      } else {
-        this.update({ isRunning: true });
-      }
-      return;
-    }
-    if (event.event === "message.delta") {
-      if (this.canonicalMessages.has(event.data.message_id)) return;
-      const existing = this.snapshot.messages.some((message) => message.id === event.data.message_id);
-      const messages = existing
-        ? this.snapshot.messages.map((message) => message.id === event.data.message_id
-          ? { ...message, status: "streaming" as const, text: message.text + event.data.delta }
-          : message)
-        : [...this.snapshot.messages, {
-            created_at: new Date().toISOString(),
-            id: event.data.message_id,
-            role: "assistant" as const,
-            status: "streaming" as const,
-            text: event.data.delta,
-          }];
-      this.update({ isRunning: true, messages });
+      this.applyMessageActivity(event);
       return;
     }
     this.update({
@@ -848,6 +846,38 @@ export class CaltraSessionRuntime {
         : message),
     });
     this.scheduleRefresh();
+  }
+
+  private applyMessageActivity(event: CaltraMessageStartedEvent | CaltraMessageDeltaEvent): void {
+    const { message_id, turn_id } = event.data;
+    const existing = this.snapshot.messages.find(message => message.id === message_id);
+    const delta = event.event === "message.delta" ? event.data.delta : "";
+    const commentary = event.event === "message.delta" && event.data.phase === "commentary";
+    const activitySignaled = event.event === "message.started" ? event.data.turn_activity : commentary;
+    if (existing && event.event === "message.started" && !activitySignaled) {
+      this.update({ isRunning: true });
+      return;
+    }
+
+    const message: CaltraSessionMessage = existing ?? {
+      created_at: new Date().toISOString(), id: message_id, role: "assistant", status: "streaming", text: "",
+    };
+    const turnActivity = activitySignaled
+      ? message.turn_activity?.id === turn_id
+        ? message.turn_activity
+        : { id: turn_id, started_at: null, completed_at: null, commentary: "" }
+      : message.turn_activity;
+    const updated: CaltraSessionMessage = {
+      ...message,
+      ...(event.event === "message.delta" ? { status: "streaming" as const } : {}),
+      text: message.text + (commentary ? "" : delta),
+      ...(turnActivity ? { turn_activity: {
+        ...turnActivity, commentary: turnActivity.commentary + (commentary ? delta : ""),
+      } } : {}),
+    };
+    this.update({ isRunning: true, messages: existing
+      ? this.snapshot.messages.map(current => current.id === message_id ? updated : current)
+      : [...this.snapshot.messages, updated] });
   }
 
   /** Slow HTTP reconciliation must never prevent consumption of later events. */

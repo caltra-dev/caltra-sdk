@@ -20,13 +20,15 @@ export interface AssistantUiRuntimeOptions {
   /** Surface submitted answers as a data part while the host manages open questions separately. */
   questionParts?: boolean;
   compactionParts?: boolean;
+  /** Group available turn activity without exposing it as assistant answer text. */
+  turnActivity?: boolean;
   /** Evaluated synchronously for each send, never for transcript rendering. */
   getContext?: () => CaltraMessageContext | undefined;
   /** Normalize JPEG and HEIC photos before staging their upload. */
   photoUpload?: CaltraPhotoUploadOptions;
 }
 
-export function useAssistantUiRuntime(store: CaltraSessionRuntime, { getContext, initializing = false, questionParts = false, compactionParts = false, photoUpload }: AssistantUiRuntimeOptions = {}): AssistantRuntime {
+export function useAssistantUiRuntime(store: CaltraSessionRuntime, { getContext, initializing = false, questionParts = false, compactionParts = false, turnActivity = false, photoUpload }: AssistantUiRuntimeOptions = {}): AssistantRuntime {
   const runtimeRef = useRef<AssistantRuntime | null>(null);
   const snapshot = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
   const maxPhotoLongEdge = photoUpload && (photoUpload.maxLongEdge ?? defaultPhotoLongEdge);
@@ -54,7 +56,8 @@ export function useAssistantUiRuntime(store: CaltraSessionRuntime, { getContext,
     }
   }, [store, getContext]);
 
-  const projection = useMemo(() => new MessageProjection(store.getMessageKey, { questionParts, compactionParts }), [store, questionParts, compactionParts]);
+  const projection = useMemo(() => new MessageProjection(store.getMessageKey, { questionParts, compactionParts, turnActivity }),
+    [store, questionParts, compactionParts, turnActivity]);
   const messageRepository = useMemo(() => projection.repository(snapshot.messages, snapshot.isRunning),
     [projection, snapshot.messages, snapshot.isRunning]);
   const runtime = useExternalStoreRuntime<ThreadMessage>({
@@ -79,4 +82,4 @@ export function useAssistantUiRuntime(store: CaltraSessionRuntime, { getContext,
 
 export { useCaltraReasoning, useCaltraReasoningMessages } from "./use_reasoning.js";
 export type { CaltraPhotoUploadOptions } from "./photo_upload.js";
-export type { CountedToolMessage } from "./message_projection.js";
+export type { CountedToolMessage, TurnActivity } from "./message_projection.js";

@@ -16,6 +16,24 @@ export function CountedTools({ messages, revision, session, labels }: {
   labels: CaltraChatLabels;
 }) {
   const [open, setOpen] = useState(false);
+  const { summaries, failed, loading, retry } = useCountedToolSummaries(messages, revision, session, open);
+  const count = messages.reduce((sum, message) => sum + message.count, 0);
+
+  return <ToolGroupRoot variant="ghost" open={open} onOpenChange={setOpen}>
+    <ToolGroupTrigger count={count} active={messages.some(message => message.status === "streaming"
+      || message.toolCalls?.some(call => call.status === "running"))} />
+    <ToolGroupContent>
+      {loading && <DetailsLoading label={labels.toolDetailsLoading} />}
+      {failed && <div role="alert">{labels.toolDetailsFailed} <button type="button" onClick={retry}>{labels.retry}</button></div>}
+      <CountedToolRows messages={messages} summaries={summaries} session={session} labels={labels} />
+    </ToolGroupContent>
+  </ToolGroupRoot>;
+}
+
+/** Batch the missing tool summaries when the surrounding activity is opened. */
+export function useCountedToolSummaries(
+  messages: readonly CountedToolMessage[], revision: string, session: CaltraSessionRuntime, open: boolean,
+) {
   const [attempt, setAttempt] = useState(0);
   const [summaries, setSummaries] = useState(new Map<string, CaltraToolCall[]>());
   const [failed, setFailed] = useState(false);
@@ -23,7 +41,6 @@ export function CountedTools({ messages, revision, session, labels }: {
   // refetch while open if a counted step or the active response changes.
   const counted = messages.filter(message => !message.toolCalls);
   const selection = JSON.stringify(counted);
-  const count = messages.reduce((sum, message) => sum + message.count, 0);
   useEffect(() => {
     if (!open) return;
     const selected = JSON.parse(selection) as CountedToolMessage[];
@@ -39,20 +56,23 @@ export function CountedTools({ messages, revision, session, labels }: {
     return () => controller.abort();
   }, [open, selection, revision, session, attempt]);
 
-  return <ToolGroupRoot variant="ghost" open={open} onOpenChange={setOpen}>
-    <ToolGroupTrigger count={count} active={messages.some(message => message.status === "streaming"
-      || message.toolCalls?.some(call => call.status === "running"))} />
-    <ToolGroupContent>
-      {counted.some(({ messageId }) => !summaries.has(messageId)) && !failed && <DetailsLoading label={labels.toolDetailsLoading} />}
-      {failed && <div role="alert">{labels.toolDetailsFailed} <button type="button" onClick={() => setAttempt(value => value + 1)}>{labels.retry}</button></div>}
-      {messages.flatMap(({ messageId, toolCalls }) => (toolCalls ?? summaries.get(messageId) ?? []).map(call => <LazyTool
+  return { summaries, failed, loading: !failed && counted.some(({ messageId }) => !summaries.has(messageId)),
+    retry: () => setAttempt(value => value + 1) };
+}
+
+/** The native tool details stay independently expandable within turn activity. */
+export function CountedToolRows({ messages, summaries, session, labels }: {
+  messages: readonly CountedToolMessage[];
+  summaries: ReadonlyMap<string, CaltraToolCall[]>;
+  session: CaltraSessionRuntime;
+  labels: CaltraChatLabels;
+}) {
+  return <>{messages.flatMap(({ messageId, toolCalls }) => (toolCalls ?? summaries.get(messageId) ?? []).map(call => <LazyTool
         key={JSON.stringify([messageId, call.id])}
         session={session} messageId={messageId} toolCallId={call.id} toolName={call.name}
         lifecycle={call.status} labels={labels}
         status={call.status === "running" ? { type: "running" }
           : call.status === "failed" ? { type: "incomplete", reason: "error" }
             : call.status === "cancelled" ? { type: "incomplete", reason: "cancelled" } : { type: "complete" }}
-      />))}
-    </ToolGroupContent>
-  </ToolGroupRoot>;
+      />))}</>;
 }

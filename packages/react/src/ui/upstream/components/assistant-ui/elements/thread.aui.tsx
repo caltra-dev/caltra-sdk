@@ -102,6 +102,8 @@ export type ThreadComponents = {
   Composer?: ComponentType<{ autoFocus?: boolean }> | undefined;
   /** Integration slot; retains the upstream composer and send/stop controls. */
   ComposerControls?: ComponentType | undefined;
+  /** Adds a session status next to the native working indicator. */
+  WorkingStatus?: ComponentType | undefined;
   AssistantMessage?: ComponentType | undefined;
   Welcome?: ComponentType | undefined;
   ToolFallback?: ToolCallMessagePartComponent | undefined;
@@ -726,6 +728,7 @@ export const AssistantMessage: FC = () => {
     ToolGroup,
     ReasoningGroup,
     TaskGroup: TaskGroupComponent,
+    WorkingStatus,
   } = useContext(ThreadComponentsContext);
   const groupBy = TaskGroupComponent ? taskAwareGroupBy : messageGroupBy;
 
@@ -805,7 +808,7 @@ export const AssistantMessage: FC = () => {
                   </div>
                 );
               case "indicator":
-                return (
+                return <>
                   <span
                     data-slot="aui_assistant-message-indicator"
                     className="animate-pulse font-sans"
@@ -813,7 +816,8 @@ export const AssistantMessage: FC = () => {
                   >
                     {"●"}
                   </span>
-                );
+                  {WorkingStatus && <WorkingStatus />}
+                </>;
               default:
                 return null;
             }

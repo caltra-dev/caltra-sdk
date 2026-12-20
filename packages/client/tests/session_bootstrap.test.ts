@@ -72,14 +72,62 @@ describe("session bootstrap", () => {
       expect(headers.get("authorization")).toBe("Bearer token");
       expect(headers.get("accept")).toContain("application/vnd.caltra.message-parts+json");
       expect(headers.get("accept")).toContain("application/vnd.caltra.compaction-status+json");
+      expect(headers.get("accept")).toContain("application/vnd.caltra.turn-activity+json");
+      expect(headers.get("accept")).toContain("application/vnd.caltra.turn-activity-details+json");
       expect(headers.get("x-caltra-live-transports")).toBe("webrtc, relay, webrtc-dcid-4");
+      const eventHeaders = new Headers(fixture.fetch.mock.calls[1]?.[1]?.headers);
+      expect(eventHeaders.get("accept")).toContain("text/event-stream");
+      expect(eventHeaders.get("accept")).toContain("application/vnd.caltra.turn-activity+json");
       expect(runtime.getSnapshot()).toMatchObject({ connection: "connected", historyLoaded: true, session,
         messages: [message], attachmentsEnabled: true, hasOlderMessages: true, isRunning: false });
       expect(runtime.live?.getSnapshot()).toMatchObject({ enabled: true, transport: "relay", video: "off", model: live.model });
 
       await runtime.loadOlder();
       expect(fixture.history.mock.calls[0]?.[0].searchParams.get("cursor")).toBe("older");
+      expect(new Headers(fixture.fetch.mock.calls[fixture.paths.indexOf(`${path}/messages`)]?.[1]?.headers).get("accept"))
+        .toContain("application/vnd.caltra.turn-activity-details+json");
       expect(runtime.getSnapshot().messages.map(item => item.id)).toEqual([olderId, messageId]);
+    } finally { await runtime.stop(); }
+  });
+
+  it("keeps live commentary separate, even ahead of its start event, and restores settled activity from history", async () => {
+    const fixture = new SessionFixture();
+    fixture.bootstrap.mockResolvedValue(Response.json({ ...snapshot, messages: { data: [], next_cursor: null } }));
+    let historyMessage: CaltraSessionMessage = {
+      ...message, status: "streaming", text: "",
+      turn_activity: { id: turnId, started_at: now, completed_at: null, commentary: "" },
+    };
+    fixture.history.mockImplementation(async () => Response.json({ data: [historyMessage], next_cursor: null }));
+    const runtime = fixture.runtime();
+    try {
+      await runtime.start();
+      const data = { session_id: sessionId, message_id: messageId, turn_id: turnId };
+      fixture.push({ event: "reasoning.updated", data: { ...data, status: "streaming" }, id: "reasoning" });
+      const first: CaltraSessionEvent = { event: "message.delta", data: { ...data, phase: "commentary", delta: "Checking " }, id: "progress-1" };
+      fixture.push(first);
+      fixture.push({ event: "message.started", data: { ...data, turn_activity: true }, id: "started" });
+      fixture.push(first);
+      fixture.push({ event: "message.delta", data: { ...data, phase: "commentary", delta: "sources." }, id: "progress-2" });
+      fixture.push({ event: "message.delta", data: { ...data, delta: "Visible answer." }, id: "answer" });
+      await vi.waitFor(() => expect(runtime.getSnapshot().messages).toEqual([
+        expect.objectContaining({ text: "Visible answer.", turn_activity: {
+          id: turnId, started_at: now, completed_at: null, commentary: "Checking sources.",
+        } }),
+      ]));
+
+      historyMessage = { ...historyMessage, status: "completed", text: "Canonical answer.", turn_activity: {
+        id: turnId, started_at: now, completed_at: "2026-10-21T00:01:00Z", commentary: "Canonical progress.",
+        details: { reasoning: [{ position: 0, text: "Compared the sources." }], tools: [
+          { id: "lookup", name: "demo.lookup", status: "completed" },
+        ] },
+      } };
+      fixture.push({ event: "message.completed", data, id: "completed" });
+      await vi.waitFor(() => expect(runtime.getSnapshot().messages).toEqual([historyMessage]));
+      // Replayed deltas from a previously streamed row cannot change server history.
+      fixture.push({ event: "message.delta", data: { ...data, phase: "commentary", delta: " Stale." }, id: "stale" });
+      fixture.push({ event: "message.delta", data: { ...data, delta: " Stale." }, id: "stale-answer" });
+      await runtime.refresh();
+      expect(runtime.getSnapshot().messages).toEqual([historyMessage]);
     } finally { await runtime.stop(); }
   });
 
