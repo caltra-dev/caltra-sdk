@@ -23,9 +23,9 @@ type ActivityProps = {
 
 /** A completed turn has one quiet disclosure for the work preceding its answer. */
 export function TurnActivityView({ activity, session, labels, locale, reasoningDisplay }: ActivityProps) {
-  const [selected, setSelected] = useState(false);
+  const [selected, setSelected] = useState<boolean | null>(null);
   const showReasoning = reasoningDisplay !== "hidden";
-  const open = selected || (reasoningDisplay === "expanded" && activity.steps.some(step => step.reasoning));
+  const open = selected ?? (reasoningDisplay === "expanded" && activity.steps.some(step => step.reasoning));
   const steps = activity.steps.filter(step => step.commentary || step.tools || (showReasoning && step.reasoning));
   const tools = steps.flatMap(step => step.tools ? [step.tools] : []);
   const summaries = useCountedToolSummaries(tools, activity.id, session, open);
@@ -36,9 +36,9 @@ export function TurnActivityView({ activity, session, labels, locale, reasoningD
   if (!steps.length) return duration && <p className="mb-2 text-sm text-muted-foreground">{label}</p>;
 
   return <Collapsible.Root open={open} onOpenChange={setSelected} className="caltra-turn-activity mb-3">
-    <Collapsible.Trigger className="group inline-flex min-h-8 max-w-full items-center gap-1.5 rounded px-1 text-start text-sm text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring">
+    <Collapsible.Trigger className="inline-flex min-h-8 max-w-full items-center gap-1.5 rounded px-1 text-start text-sm text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring">
       {label}
-      <ChevronRightIcon size={14} aria-hidden="true" className="shrink-0 transition-transform group-data-open:rotate-90 motion-reduce:transition-none" />
+      <ChevronRightIcon size={14} aria-hidden="true" className={`shrink-0 transition-transform motion-reduce:transition-none ${open ? "rotate-90" : ""}`} />
     </Collapsible.Trigger>
     <Collapsible.Panel className="mt-1 mb-2 space-y-3 border-s border-border ps-3 text-sm text-muted-foreground">
       {open && <>
@@ -70,7 +70,6 @@ function TurnReasoning({ session, messageId, labels }: {
 }) {
   const reasoning = useCaltraReasoning(session, messageId, true);
   return <section aria-label={labels.thought} className="space-y-1">
-    <p className="font-medium text-foreground">{labels.thought}</p>
     {reasoning.loading && !reasoning.parts.length && <DetailsLoading label={labels.reasoningLoading} />}
     {reasoning.error && <div role="alert">{labels.reasoningFailed} <button type="button" onClick={() => void reasoning.retry()}>{labels.retry}</button></div>}
     {reasoning.parts.map(part => <ActivityMarkdown key={part.position} text={part.text} />)}
