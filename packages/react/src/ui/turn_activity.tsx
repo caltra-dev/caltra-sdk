@@ -26,34 +26,46 @@ export function TurnActivityView({ activity, session, labels, locale, reasoningD
   const [selected, setSelected] = useState<boolean | null>(null);
   const showReasoning = reasoningDisplay !== "hidden";
   const open = selected ?? (reasoningDisplay === "expanded" && activity.steps.some(step => step.reasoning));
-  const steps = activity.steps.filter(step => step.commentary || step.tools || (showReasoning && step.reasoning));
-  const tools = steps.flatMap(step => step.tools ? [step.tools] : []);
-  const summaries = useCountedToolSummaries(tools, activity.id, session, open);
   const duration = elapsed(activity.startedAt, activity.completedAt);
   const label = locale === "it"
     ? duration === null ? "Attività" : `Ha lavorato per ${duration}`
     : duration === null ? "Turn activity" : `Worked for ${duration}`;
-  if (!steps.length) return duration && <p className="mb-2 text-sm text-muted-foreground">{label}</p>;
+  if (!activity.steps.some(step => step.commentary || step.tools || (showReasoning && step.reasoning))) {
+    return duration && <p className="mb-2 text-sm text-muted-foreground">{label}</p>;
+  }
 
   return <Collapsible.Root open={open} onOpenChange={setSelected} className="caltra-turn-activity mb-3">
     <Collapsible.Trigger className="inline-flex min-h-8 max-w-full items-center gap-1.5 rounded px-1 text-start text-sm text-muted-foreground hover:text-foreground focus-visible:text-foreground focus-visible:underline focus-visible:underline-offset-4 focus-visible:outline-none">
       {label}
       <ChevronRightIcon size={14} aria-hidden="true" className={`shrink-0 transition-transform motion-reduce:transition-none ${open ? "rotate-90" : ""}`} />
     </Collapsible.Trigger>
-    <Collapsible.Panel className="mt-1 mb-2 space-y-3 border-s border-border ps-3 text-sm text-muted-foreground">
-      {open && <>
-        {steps.map(step => <div key={step.messageId} className="space-y-2">
-          {showReasoning && step.reasoning && (step.reasoningParts
-            ? <TurnReasoningParts parts={step.reasoningParts} label={labels.thought} />
-            : <TurnReasoning session={session} messageId={step.messageId} labels={labels} />)}
-          {step.commentary && <ActivityMarkdown text={step.commentary} />}
-          {step.tools && <CountedToolRows messages={[step.tools]} summaries={summaries.summaries} session={session} labels={labels} />}
-        </div>)}
-        {summaries.loading && <DetailsLoading label={labels.toolDetailsLoading} />}
-        {summaries.failed && <div role="alert">{labels.toolDetailsFailed} <button type="button" onClick={summaries.retry}>{labels.retry}</button></div>}
-      </>}
+    <Collapsible.Panel keepMounted={selected !== null} className="mt-1 mb-2 space-y-3 border-s border-border ps-3 text-sm text-muted-foreground">
+      {(open || selected !== null) && <TurnActivityContent activity={activity} session={session} labels={labels}
+        open={open} showReasoning={showReasoning} />}
     </Collapsible.Panel>
   </Collapsible.Root>;
+}
+
+/** Prepare rows on demand and retain legacy tool summaries between opens. */
+function TurnActivityContent({ activity, session, labels, open, showReasoning }: Pick<ActivityProps, "activity" | "session" | "labels"> & {
+  open: boolean;
+  showReasoning: boolean;
+}) {
+  const steps = open ? activity.steps.filter(step => step.commentary || step.tools || (showReasoning && step.reasoning)) : [];
+  const tools = steps.flatMap(step => step.tools ? [step.tools] : []);
+  const summaries = useCountedToolSummaries(tools, activity.id, session, open);
+
+  return <>
+    {steps.map(step => <div key={step.messageId} className="space-y-2">
+      {showReasoning && step.reasoning && (step.reasoningParts
+        ? <TurnReasoningParts parts={step.reasoningParts} label={labels.thought} />
+        : <TurnReasoning session={session} messageId={step.messageId} labels={labels} />)}
+      {step.commentary && <ActivityMarkdown text={step.commentary} />}
+      {step.tools && <CountedToolRows messages={[step.tools]} summaries={summaries.summaries} session={session} labels={labels} />}
+    </div>)}
+    {summaries.loading && <DetailsLoading label={labels.toolDetailsLoading} />}
+    {open && summaries.failed && <div role="alert">{labels.toolDetailsFailed} <button type="button" onClick={summaries.retry}>{labels.retry}</button></div>}
+  </>;
 }
 
 function elapsed(startedAt: string | null, completedAt: string | null): string | null {

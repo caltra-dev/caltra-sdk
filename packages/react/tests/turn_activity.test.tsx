@@ -97,13 +97,17 @@ describe("turn activity", () => {
       fireEvent.click(tool);
       await vi.waitFor(() => expect(client.getSessionToolDetails)
         .toHaveBeenCalledExactlyOnceWith("activity-session", "analysis-step", "call"));
+      expect(await screen.findByText("132", { exact: true })).toBeTruthy();
       expect(screen.getByText("The result is 132.")).toBeTruthy();
 
       fireEvent.click(disclosure);
+      expect(screen.queryByText("132", { exact: true })).toBeNull();
       fireEvent.click(disclosure);
       expect(screen.getByText("Compare the independent totals.")).toBeTruthy();
-      expect(screen.getByRole("button", { name: "Used tool: demo.calculate" })).toBeTruthy();
+      fireEvent.click(screen.getByRole("button", { name: "Used tool: demo.calculate" }));
+      expect(screen.getByText("132", { exact: true })).toBeTruthy();
       expect(screen.queryByRole("status")).toBeNull();
+      expect(client.getSessionToolDetails).toHaveBeenCalledTimes(1);
       expect(client.getSessionReasoning).not.toHaveBeenCalled();
       expect(client.listSessionToolSummaries).not.toHaveBeenCalled();
     } finally { await runtime.stop(); }

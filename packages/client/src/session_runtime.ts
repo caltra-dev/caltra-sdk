@@ -48,6 +48,8 @@ export type CaltraSessionTransport = Pick<CaltraClient,
     } & AsyncIterable<CaltraSessionEvent>>;
   };
 
+type ToolDetailCacheEntry = { pending: Promise<CaltraToolCall>; result?: CaltraToolCall };
+
 /** Owns reconnectable session state while keeping React and assistant-ui as presentation layers. */
 export class CaltraSessionRuntime {
   readonly live?: CaltraLive;
@@ -75,7 +77,7 @@ export class CaltraSessionRuntime {
   private refreshPending?: Promise<void>;
   private metadataPending?: Promise<void>;
   private refreshAgain = false;
-  private readonly toolDetails = new Map<string, Promise<CaltraToolCall>>();
+  private readonly toolDetails = new Map<string, ToolDetailCacheEntry>();
   private abortController?: AbortController;
   private connection?: Awaited<ReturnType<CaltraSessionTransport["openSessionEvents"]>>;
   private readonly listeners = new Set<() => void>();
@@ -518,20 +520,36 @@ export class CaltraSessionRuntime {
     return summaries;
   }
 
-  /** Deduplicates expansions and caches per lifecycle state; a finished tool gets fresh details. */
-  async getToolDetails(messageId: string, toolId: string, summaryStatus?: CaltraToolCall["status"]): Promise<CaltraToolCall> {
+  private toolDetailState(messageId: string, toolId: string, summaryStatus?: CaltraToolCall["status"]) {
     const tool = this.snapshot.messages.find(message => message.id === messageId)?.tool_calls?.find(call => call.id === toolId);
     const lifecycle = summaryStatus ?? tool?.status;
-    if (!lifecycle) throw new Error("The tool call is not available.");
-    if (tool?.status === lifecycle && tool.arguments !== undefined) return tool;
-    const key = JSON.stringify([messageId, toolId, lifecycle]);
-    const cached = this.toolDetails.get(key);
-    if (cached) return cached;
+    const key = lifecycle && JSON.stringify([messageId, toolId, lifecycle]);
+    const cached = key ? this.toolDetails.get(key) : undefined;
+    const embedded = tool?.status === lifecycle && tool?.arguments !== undefined ? tool : undefined;
+    return { key, cached, details: embedded ?? cached?.result };
+  }
+
+  /** Reads previously resolved details for this lifecycle without starting I/O. */
+  getCachedToolDetails(messageId: string, toolId: string, summaryStatus?: CaltraToolCall["status"]): CaltraToolCall | undefined {
+    return this.toolDetailState(messageId, toolId, summaryStatus).details;
+  }
+
+  /** Deduplicates expansions and caches per lifecycle state; a finished tool gets fresh details. */
+  async getToolDetails(messageId: string, toolId: string, summaryStatus?: CaltraToolCall["status"]): Promise<CaltraToolCall> {
+    const { key, cached, details } = this.toolDetailState(messageId, toolId, summaryStatus);
+    if (!key) throw new Error("The tool call is not available.");
+    if (details) return details;
+    if (cached) return cached.pending;
     if (!this.client.getSessionToolDetails) throw new Error("This transport does not support tool details.");
-    const pending = this.client.getSessionToolDetails(this.sessionId, messageId, toolId);
-    this.toolDetails.set(key, pending);
-    try { return await pending; }
-    catch (error) { if (this.toolDetails.get(key) === pending) this.toolDetails.delete(key); throw error; }
+    const entry: ToolDetailCacheEntry = { pending: this.client.getSessionToolDetails(this.sessionId, messageId, toolId) };
+    this.toolDetails.set(key, entry);
+    try {
+      entry.result = await entry.pending;
+      return entry.result;
+    } catch (error) {
+      if (this.toolDetails.get(key) === entry) this.toolDetails.delete(key);
+      throw error;
+    }
   }
 
   async refreshMetadata(): Promise<void> {
