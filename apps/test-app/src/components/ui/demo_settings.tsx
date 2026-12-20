@@ -1,13 +1,13 @@
 import { Dialog } from "@base-ui/react/dialog";
 import { Settings, X } from "lucide-react";
-import type { ReactNode } from "react";
+import type { ReactNode, Ref } from "react";
 
 export const DemoSettingsRoot = Dialog.Root;
 
-export function DemoSettingsBar({ children }: { children: ReactNode }) {
+export function DemoSettingsBar({ children, settingsTriggerRef }: { children: ReactNode; settingsTriggerRef: Ref<HTMLButtonElement> }) {
   return <header className="demo-toolbar" data-success-toast-anchor>
     {children}
-    <Dialog.Trigger className="demo-icon-button" aria-label="Settings" data-success-toast-avoid>
+    <Dialog.Trigger ref={settingsTriggerRef} className="demo-icon-button" aria-label="Settings" data-success-toast-avoid>
       <Settings size={20} aria-hidden="true" />
     </Dialog.Trigger>
   </header>;

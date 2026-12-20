@@ -28,7 +28,7 @@ Stub browser requests are isolated under `/demo/stub`; real browser requests use
 
 ## Chats and browser
 
-In **Real Caltra API** mode, the header's **Runtime** selector offers **Hosted by Caltra** and **Codex**. The server provisions a separate Codex assistant for the configured demo user on first selection. Open **Chats** to view saved conversations or start a new one for the selected runtime. Switching clears the current draft and stops its event subscription. A Codex chat link includes `runtime=codex` alongside its session ID.
+In **Real Caltra API** mode, the **Runtime** selector in **Settings** offers **Hosted by Caltra** and **Codex**. The server provisions a separate Codex assistant for the configured demo user on first selection. Open **Chats** to view saved conversations or start a new one for the selected runtime. Switching clears the current draft and stops its event subscription. A Codex chat link includes `runtime=codex` alongside its session ID.
 
 With **Hosted by Caltra** selected, the monitor button opens the full-screen browser. Choose a browser profile in its header, or open **Browser settings** to refresh the list, create a profile, or manage the assistant's browser tools. The list refreshes every 10 seconds while the browser is open. Use **Take over** and **Hand back** in the live view to switch control. Closing the browser returns any manual control to the assistant.
 

@@ -204,21 +204,8 @@ button:not(:where(.caltra-chat *)) { color: inherit; }
   cursor: pointer;
 }
 .demo-toolbar-button { gap: 7px; padding: 0 10px; font-size: .8125rem; font-weight: 650; }
-.demo-runtime-select {
-  width: 9.5rem;
-  min-width: 0;
-  min-height: 44px;
-  padding: 0 .5rem;
-  color: inherit;
-  color-scheme: dark;
-  background: var(--panel);
-  border: 1px solid var(--line);
-  border-radius: .5rem;
-  font: inherit;
-  font-size: .8125rem;
-}
 :is(.demo-toolbar-button, .demo-icon-button):hover { background: #25251a; }
-:is(.demo-toolbar-button, .demo-icon-button, .demo-runtime-select):focus-visible, .demo-settings-popup :is(button, select):focus-visible {
+:is(.demo-toolbar-button, .demo-icon-button):focus-visible, .demo-settings-popup :is(button, select):focus-visible {
   outline: 2px solid var(--acid);
   outline-offset: 2px;
 }
@@ -253,7 +240,7 @@ button:not(:where(.caltra-chat *)) { color: inherit; }
   border: 1px solid var(--line);
   border-radius: .5rem;
 }
-.demo-connection-settings, .demo-thinking-settings { grid-column: 1 / -1; }
+.demo-connection-settings, .demo-runtime-setting, .demo-thinking-settings { grid-column: 1 / -1; }
 .demo-settings-hint { margin: 6px 0 0; color: var(--muted); font-size: .75rem; line-height: 1.45; }
 .demo-thinking-button { min-height: 44px; padding: .5rem .75rem; color: var(--ink); background: var(--acid); border: 1px solid var(--acid); border-radius: .5rem; cursor: pointer; }
 .demo-thinking-button:disabled { opacity: .5; cursor: default; }

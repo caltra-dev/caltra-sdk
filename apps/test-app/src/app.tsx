@@ -3,7 +3,7 @@ import {
   type CaltraSession,
 } from "@caltra/client";
 import { LoaderCircle } from "lucide-react";
-import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { BrowserDrawer } from "./components/browser_drawer.js";
 import { Chat } from "./components/chat.js";
 import { SessionList } from "./components/session_list.js";
@@ -21,55 +21,59 @@ export function App({ realApiAvailable, defaultConnection }: { realApiAvailable:
   const [runtime, setRuntime] = useState<DemoRuntime>(() => realApiAvailable
     && new URLSearchParams(window.location.search).get("runtime") === "codex" ? "codex" : "hosted");
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const restoreRuntimeFocus = useRef(false);
+  const restoreSettingsFocus = useRef(false);
+  const settingsTriggerRef = useCallback((element: HTMLButtonElement | null) => {
+    if (element && restoreSettingsFocus.current) {
+      restoreSettingsFocus.current = false;
+      element.focus();
+    }
+  }, []);
   const changeScope = (nextConnection: Connection, nextRuntime: DemoRuntime) => {
     const url = new URL(window.location.href);
     url.searchParams.delete("session");
     if (nextConnection === "real" && nextRuntime === "codex") url.searchParams.set("runtime", "codex");
     else url.searchParams.delete("runtime");
     window.history.replaceState(null, "", url);
+    // Changing scope remounts the chat and Settings portal. Focus the new trigger after closing.
+    restoreSettingsFocus.current = true;
+    setSettingsOpen(false);
     setConnection(nextConnection);
     setRuntime(nextRuntime);
   };
-  const connectionSettings = <div className="demo-connection-settings">
-    <label className="demo-appearance">Connection
-      <select value={connection} aria-describedby="demo-connection-help" onChange={event => {
-        setSettingsOpen(false);
-        changeScope(event.target.value as Connection, runtime);
-      }}>
-        <option value="stub">Local stub</option>
-        {realApiAvailable && <option value="real">Real Caltra API</option>}
+  const connectionSettings = <>
+    <div className="demo-connection-settings">
+      <label className="demo-appearance">Connection
+        <select value={connection} aria-describedby="demo-connection-help" onChange={event => {
+          changeScope(event.target.value as Connection, runtime);
+        }}>
+          <option value="stub">Local stub</option>
+          {realApiAvailable && <option value="real">Real Caltra API</option>}
+        </select>
+      </label>
+      <p id="demo-connection-help" className="demo-settings-hint">{realApiAvailable ? "Switching connection clears the current draft and opens that connection’s sessions."
+        : "Launch with CALTRA_API_KEY or --caltra-api-key to enable Real Caltra API."}</p>
+    </div>
+    {connection === "real" && <label className="demo-appearance demo-runtime-setting">Runtime
+      <select value={runtime} onChange={event => changeScope("real", event.target.value as DemoRuntime)}>
+        <option value="hosted">Hosted by Caltra</option>
+        <option value="codex">Codex</option>
       </select>
-    </label>
-    <p id="demo-connection-help" className="demo-settings-hint">{realApiAvailable ? "Switching connection clears the current draft and opens that connection’s sessions."
-      : "Launch with CALTRA_API_KEY or --caltra-api-key to enable Real Caltra API."}</p>
-  </div>;
-  const runtimeControl = connection === "real" && <select aria-label="Runtime"
-    className="demo-runtime-select" data-success-toast-avoid value={runtime}
-    ref={element => {
-      if (element && restoreRuntimeFocus.current) {
-        element.focus();
-        restoreRuntimeFocus.current = false;
-      }
-    }}
-    onChange={event => {
-      restoreRuntimeFocus.current = true;
-      changeScope("real", event.target.value as DemoRuntime);
-    }}>
-    <option value="hosted">Hosted by Caltra</option>
-    <option value="codex">Codex</option>
-  </select>;
+    </label>}
+  </>;
   const activeRuntime = connection === "real" ? runtime : "hosted";
-  return <DemoSettingsRoot open={settingsOpen} onOpenChange={setSettingsOpen}>
+  return <DemoSettingsRoot key={`${connection}:${activeRuntime}`} open={settingsOpen} onOpenChange={setSettingsOpen}>
     <div className="demo-app">
-      <ConnectedApp key={`${connection}:${activeRuntime}`} connection={connection} runtime={activeRuntime}
-        connectionSettings={connectionSettings} runtimeControl={runtimeControl} />
+      <ConnectedApp connection={connection} runtime={activeRuntime} connectionSettings={connectionSettings}
+        settingsTriggerRef={settingsTriggerRef} />
     </div>
   </DemoSettingsRoot>;
 }
 
-function ConnectedApp({ connection, runtime, connectionSettings, runtimeControl }: {
-  connection: Connection; runtime: DemoRuntime; connectionSettings: ReactNode; runtimeControl: ReactNode;
+function ConnectedApp({ connection, runtime, connectionSettings, settingsTriggerRef }: {
+  connection: Connection;
+  runtime: DemoRuntime;
+  connectionSettings: ReactNode;
+  settingsTriggerRef: (element: HTMLButtonElement | null) => void;
 }) {
   const { success } = useSuccessToast();
   const localStub = connection === "stub";
@@ -153,7 +157,7 @@ function ConnectedApp({ connection, runtime, connectionSettings, runtimeControl 
 
   return (
     <>
-      <DemoSettingsBar>
+      <DemoSettingsBar settingsTriggerRef={settingsTriggerRef}>
         <DemoChatsRoot open={chatsOpen} onOpenChange={changeChatsOpen}>
           <DemoChatsButton />
           <DemoChatsDialog localStub={localStub}>
@@ -169,7 +173,6 @@ function ConnectedApp({ connection, runtime, connectionSettings, runtimeControl 
             />
           </DemoChatsDialog>
         </DemoChatsRoot>
-        {runtimeControl}
         {!localStub && runtime === "hosted" && client && <BrowserDrawer client={client} />}
       </DemoSettingsBar>
 
