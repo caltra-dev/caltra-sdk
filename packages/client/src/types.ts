@@ -85,6 +85,13 @@ export interface CaltraTurnActivity {
   started_at: string | null;
   completed_at: string | null;
   commentary: string;
+  /** Displayable details supplied with settled transcript messages. */
+  details?: CaltraTurnActivityDetails;
+}
+
+export interface CaltraTurnActivityDetails {
+  reasoning: { position: number; text: string }[];
+  tools: Pick<CaltraToolCall, "id" | "name" | "status">[];
 }
 
 export interface CaltraSessionMessage {

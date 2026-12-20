@@ -1,5 +1,5 @@
 import { ExportedMessageRepository, type ThreadMessage, type ThreadMessageLike, type ToolCallMessagePart } from "@assistant-ui/react";
-import type { CaltraSessionMessage, CaltraToolCall } from "@caltra/client";
+import type { CaltraSessionMessage, CaltraToolCall, CaltraTurnActivityDetails } from "@caltra/client";
 
 type TranscriptPart = Exclude<NonNullable<ThreadMessageLike["content"]>, string>[number];
 type TranscriptOptions = { questionParts?: boolean; compactionParts?: boolean; turnActivity?: boolean };
@@ -15,6 +15,7 @@ export type CountedToolMessage = {
 export interface TurnActivityStep {
   messageId: string;
   reasoning: boolean;
+  reasoningParts?: CaltraTurnActivityDetails["reasoning"];
   commentary: string;
   tools?: CountedToolMessage;
 }
@@ -244,20 +245,23 @@ export class MessageProjection {
     const id = source[0]?.turn_activity?.id;
     if (!id) return undefined;
     const steps = source.flatMap(message => {
-      const reasoning = message.reasoning !== undefined;
+      const details = message.turn_activity?.details;
+      const reasoning = details ? details.reasoning.length > 0 : message.reasoning !== undefined;
       const commentary = message.turn_activity?.commentary ?? "";
-      const tools = MessageProjection.tools(message, questionParts);
-      return reasoning || commentary || tools ? [{ messageId: message.id, reasoning, commentary, tools }] : [];
+      const tools = MessageProjection.tools(message, questionParts, details?.tools);
+      return reasoning || commentary || tools ? [{ messageId: message.id, reasoning, commentary, tools,
+        ...(details ? { reasoningParts: details.reasoning } : {}) }] : [];
     });
     const startedAt = source.find(message => message.turn_activity?.started_at)?.turn_activity?.started_at ?? null;
     const completedAt = source.findLast(message => message.turn_activity?.completed_at)?.turn_activity?.completed_at ?? null;
     return steps.length || (startedAt && completedAt) ? { id, startedAt, completedAt, steps } : undefined;
   }
 
-  private static tools(message: CaltraSessionMessage, questionParts?: boolean): CountedToolMessage | undefined {
-    const tools = (message.tool_calls ?? []).filter(tool => !(questionParts && tool.name === "ask_user_questions"));
-    const count = Math.max(message.tool_call_count ?? 0, tools.length);
+  private static tools(message: CaltraSessionMessage, questionParts?: boolean, resolved?: readonly CaltraToolCall[]): CountedToolMessage | undefined {
+    const tools = (resolved ?? message.tool_calls ?? []).filter(tool => !(questionParts && tool.name === "ask_user_questions"));
+    const pendingCount = resolved ? 0 : message.tool_call_count ?? 0;
+    const count = Math.max(pendingCount, tools.length);
     return count ? { messageId: message.id, count, status: message.status,
-      ...(message.tool_call_count ? {} : { toolCalls: tools }) } : undefined;
+      ...(pendingCount ? {} : { toolCalls: tools }) } : undefined;
   }
 }

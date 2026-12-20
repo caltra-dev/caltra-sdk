@@ -10,7 +10,7 @@ beforeAll(() => {
 });
 afterEach(cleanup);
 
-function fixture(initiallyRunning = false) {
+function fixture(initiallyRunning = false, includeDetails = true) {
   const startedAt = "2026-12-20T01:00:00.000Z";
   const completedAt = "2026-12-20T01:00:07.800Z";
   let running = initiallyRunning;
@@ -18,9 +18,15 @@ function fixture(initiallyRunning = false) {
   const user: CaltraSessionMessage = {
     id: "request", role: "user", status: "completed", created_at: startedAt, text: "Verify the count.",
   };
+  const tool = { id: "call", name: "demo.calculate", status: "completed" as const };
+  const reasoning = [
+    { position: 0, text: "**Counting the patterns**\n\nCompare the independent totals." },
+    { position: 1, text: "**Verifying the gap count**" },
+  ];
   const step = (): CaltraSessionMessage => ({
     id: "analysis-step", role: "assistant", status: running ? "streaming" : "completed", created_at: startedAt, text: "",
-    turn_activity: { ...activity(), commentary: "I’ll verify the count with a tool." },
+    turn_activity: { ...activity(), commentary: "I’ll verify the count with a tool.",
+      ...(!running && includeDetails ? { details: { reasoning, tools: [tool] } } : {}) },
     reasoning: { status: running ? "streaming" : "completed" },
     ...(!running ? { tool_call_count: 1 } : {}),
   });
@@ -28,7 +34,6 @@ function fixture(initiallyRunning = false) {
     id: "answer-step", role: "assistant", status: "completed", created_at: completedAt,
     text: "The result is 132.", turn_activity: activity(),
   });
-  const tool = { id: "call", name: "demo.calculate", status: "completed" as const };
   const updated = Promise.withResolvers<CaltraSessionEvent | null>();
   const closed = Promise.withResolvers<void>();
   const reasoningClosed = Promise.withResolvers<void>();
@@ -47,10 +52,7 @@ function fixture(initiallyRunning = false) {
     })),
     getSessionReasoning: vi.fn(async () => ({
       message_id: "analysis-step", stream_id: "stream", sequence: 1, status: running ? "streaming" : "completed",
-      parts: [
-        { position: 0, text: "**Counting the patterns**\n\nCompare the independent totals.", status: "completed" },
-        { position: 1, text: "**Verifying the gap count**", status: running ? "streaming" : "completed" },
-      ],
+      parts: reasoning.map(part => ({ ...part, status: running && part.position === 1 ? "streaming" : "completed" })),
     })),
     listSessionMessages: vi.fn(async () => ({
       data: [user, step(), ...(!running ? [finalAnswer()] : [])], next_cursor: null,
@@ -67,7 +69,7 @@ function fixture(initiallyRunning = false) {
 }
 
 describe("turn activity", () => {
-  it("keeps the answer visible while reasoning, commentary, and tool details are collapsed", async () => {
+  it("opens and reopens settled activity immediately from the transcript", async () => {
     const { client, runtime } = fixture();
     await runtime.start();
     try {
@@ -85,17 +87,38 @@ describe("turn activity", () => {
       expect(client.listSessionToolSummaries).not.toHaveBeenCalled();
 
       fireEvent.click(disclosure);
-      const summaryHeading = await screen.findByText("Counting the patterns");
+      const summaryHeading = screen.getByText("Counting the patterns");
       expect(summaryHeading.tagName).toBe("STRONG");
       expect(screen.getByText("Compare the independent totals.")).toBeTruthy();
       expect(screen.queryByText("Verifying the gap count")).toBeNull();
       expect(screen.getByText("I’ll verify the count with a tool.")).toBeTruthy();
-      const tool = await screen.findByRole("button", { name: "Used tool: demo.calculate" });
+      const tool = screen.getByRole("button", { name: "Used tool: demo.calculate" });
       expect(client.getSessionToolDetails).not.toHaveBeenCalled();
       fireEvent.click(tool);
       await vi.waitFor(() => expect(client.getSessionToolDetails)
         .toHaveBeenCalledExactlyOnceWith("activity-session", "analysis-step", "call"));
       expect(screen.getByText("The result is 132.")).toBeTruthy();
+
+      fireEvent.click(disclosure);
+      fireEvent.click(disclosure);
+      expect(screen.getByText("Compare the independent totals.")).toBeTruthy();
+      expect(screen.getByRole("button", { name: "Used tool: demo.calculate" })).toBeTruthy();
+      expect(screen.queryByRole("status")).toBeNull();
+      expect(client.getSessionReasoning).not.toHaveBeenCalled();
+      expect(client.listSessionToolSummaries).not.toHaveBeenCalled();
+    } finally { await runtime.stop(); }
+  });
+
+  it("can still open activity served by an older API without embedded details", async () => {
+    const { client, runtime } = fixture(false, false);
+    await runtime.start();
+    try {
+      render(<CaltraChat runtime={runtime} />);
+      fireEvent.click(await screen.findByRole("button", { name: "Worked for 7s" }));
+      expect(await screen.findByText("Compare the independent totals.")).toBeTruthy();
+      expect(await screen.findByRole("button", { name: "Used tool: demo.calculate" })).toBeTruthy();
+      expect(client.getSessionReasoning).toHaveBeenCalledTimes(1);
+      expect(client.listSessionToolSummaries).toHaveBeenCalledTimes(1);
     } finally { await runtime.stop(); }
   });
 
@@ -119,12 +142,15 @@ describe("turn activity", () => {
       expect(screen.queryByText("Verifying the gap count")).toBeNull();
       expect(screen.getByText("The result is 132.")).toBeTruthy();
 
+      const reasoningReads = client.getSessionReasoning.mock.calls.length;
       fireEvent.click(disclosure);
       const activity = disclosure.closest(".caltra-turn-activity") as HTMLElement;
-      expect((await within(activity).findByText("Counting the patterns")).tagName).toBe("STRONG");
+      expect(within(activity).getByText("Counting the patterns").tagName).toBe("STRONG");
       expect(within(activity).getByText("Compare the independent totals.")).toBeTruthy();
       expect(within(activity).queryByText("Verifying the gap count")).toBeNull();
       expect(client.openSessionReasoningEvents).toHaveBeenCalledTimes(1);
+      expect(client.getSessionReasoning).toHaveBeenCalledTimes(reasoningReads);
+      expect(client.listSessionToolSummaries).not.toHaveBeenCalled();
     } finally { await runtime.stop(); }
   });
 });

@@ -23,6 +23,7 @@ export type {
   CaltraSessionHistoryInput,
   CaltraSessionMessage,
   CaltraTurnActivity,
+  CaltraTurnActivityDetails,
   CaltraToolCall,
   CaltraToolStartedEvent,
   CaltraSessionLookup,

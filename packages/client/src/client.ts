@@ -28,7 +28,7 @@ import type {
 
 const messagePartsAccept = "application/json, application/vnd.caltra.message-parts+json";
 const turnActivityAccept = "application/vnd.caltra.turn-activity+json";
-const transcriptAccept = `${messagePartsAccept}, application/vnd.caltra.compaction-status+json, ${turnActivityAccept}`;
+const transcriptAccept = `${messagePartsAccept}, application/vnd.caltra.compaction-status+json, ${turnActivityAccept}, application/vnd.caltra.turn-activity-details+json`;
 const queuedMessageAccept = "application/vnd.caltra.queued-message+json";
 // Declares the Live transports this SDK supports. Cross-origin, the header is allowed only by
 // APIs whose CORS allow-list names it, which is every API that has the relay; an older API fails
@@ -72,7 +72,10 @@ const MessageSchema = z.object({
   has_question_tool: z.boolean().optional(),
   reasoning: z.object({ status: z.enum(["streaming", "completed"]) }).strict().optional(),
   turn_activity: z.object({ id: z.uuid(), started_at: z.string().nullable(), completed_at: z.string().nullable(),
-    commentary: z.string() }).strict().optional(),
+    commentary: z.string(), details: z.object({
+      reasoning: z.array(z.object({ position: z.number().int().nonnegative(), text: z.string() }).strict()),
+      tools: z.array(ToolSchema.pick({ id: true, name: true, status: true }).strict()),
+    }).strict().optional() }).strict().optional(),
 }).strict();
 
 const SubmissionSchema = z.object({

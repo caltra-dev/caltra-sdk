@@ -2,7 +2,7 @@
 
 import { Collapsible } from "@base-ui/react/collapsible";
 import { useCaltraReasoning, type TurnActivity } from "@caltra/assistant-ui";
-import type { CaltraSessionRuntime } from "@caltra/client";
+import type { CaltraSessionRuntime, CaltraTurnActivityDetails } from "@caltra/client";
 import { ChevronRightIcon } from "lucide-react";
 import { useState } from "react";
 import ReactMarkdown from "react-markdown";
@@ -36,14 +36,16 @@ export function TurnActivityView({ activity, session, labels, locale, reasoningD
   if (!steps.length) return duration && <p className="mb-2 text-sm text-muted-foreground">{label}</p>;
 
   return <Collapsible.Root open={open} onOpenChange={setSelected} className="caltra-turn-activity mb-3">
-    <Collapsible.Trigger className="inline-flex min-h-8 max-w-full items-center gap-1.5 rounded px-1 text-start text-sm text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring">
+    <Collapsible.Trigger className="inline-flex min-h-8 max-w-full items-center gap-1.5 rounded px-1 text-start text-sm text-muted-foreground hover:text-foreground focus-visible:text-foreground focus-visible:underline focus-visible:underline-offset-4 focus-visible:outline-none">
       {label}
       <ChevronRightIcon size={14} aria-hidden="true" className={`shrink-0 transition-transform motion-reduce:transition-none ${open ? "rotate-90" : ""}`} />
     </Collapsible.Trigger>
     <Collapsible.Panel className="mt-1 mb-2 space-y-3 border-s border-border ps-3 text-sm text-muted-foreground">
       {open && <>
         {steps.map(step => <div key={step.messageId} className="space-y-2">
-          {showReasoning && step.reasoning && <TurnReasoning session={session} messageId={step.messageId} labels={labels} />}
+          {showReasoning && step.reasoning && (step.reasoningParts
+            ? <TurnReasoningParts parts={step.reasoningParts} label={labels.thought} />
+            : <TurnReasoning session={session} messageId={step.messageId} labels={labels} />)}
           {step.commentary && <ActivityMarkdown text={step.commentary} />}
           {step.tools && <CountedToolRows messages={[step.tools]} summaries={summaries.summaries} session={session} labels={labels} />}
         </div>)}
@@ -69,13 +71,18 @@ function TurnReasoning({ session, messageId, labels }: {
   labels: CaltraChatLabels;
 }) {
   const reasoning = useCaltraReasoning(session, messageId, true);
-  // Providers can send a short formatted title on its own for the live indicator.
-  // Keep the full summary when the same part also includes a body.
-  const summaries = reasoning.parts.filter(part => !standaloneStatusHeading.test(part.text.trim()));
-  if (!summaries.length && !reasoning.loading && !reasoning.error) return null;
-  return <section aria-label={labels.thought} className="space-y-1">
-    {reasoning.loading && !summaries.length && <DetailsLoading label={labels.reasoningLoading} />}
+  return <>
+    {reasoning.loading && !reasoning.parts.length && <DetailsLoading label={labels.reasoningLoading} />}
     {reasoning.error && <div role="alert">{labels.reasoningFailed} <button type="button" onClick={() => void reasoning.retry()}>{labels.retry}</button></div>}
+    <TurnReasoningParts parts={reasoning.parts} label={labels.thought} />
+  </>;
+}
+
+function TurnReasoningParts({ parts, label }: { parts: CaltraTurnActivityDetails["reasoning"]; label?: string }) {
+  // A short formatted title is only a live status when it has no summary body.
+  const summaries = parts.filter(part => !standaloneStatusHeading.test(part.text.trim()));
+  if (!summaries.length) return null;
+  return <section aria-label={label} className="space-y-1">
     {summaries.map(part => <ActivityMarkdown key={part.position} text={part.text} />)}
   </section>;
 }
