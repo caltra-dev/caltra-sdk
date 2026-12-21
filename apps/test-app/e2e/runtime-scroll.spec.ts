@@ -1,6 +1,63 @@
 import { expect, test } from "@playwright/test";
+import { DemoQuestions } from "../src/demo/questions.js";
 
 const sample = "/?session=70000000-0000-4000-8000-000000000001";
+
+test("keeps the latest message anchored with a compact question above the composer", async ({ page }) => {
+  test.skip(process.env.CALTRA_DEMO_MODE !== "stub", "Uses the local activity simulation.");
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(sample);
+  await page.getByRole("button", { name: "Chats", exact: true }).click();
+  const { batch } = new DemoQuestions();
+  // Keep the shared question session untouched while the private chat streams a reply.
+  await page.route("**/question-batches/open", route => route.fulfill({
+    json: { can_answer: true, batches: [{ id: batch.id, questions: batch.questions }] },
+  }));
+  await page.getByRole("button", { name: "New chat", exact: true }).click();
+  const card = page.getByRole("region", { name: "Needs your input" });
+  await card.getByRole("radio", { name: /North entrance/ }).click();
+  const gate = card.getByRole("checkbox", { name: "Gate" });
+  await expect(gate).toBeVisible();
+  const skip = card.getByRole("button", { name: "Skip" });
+  const before = await skip.boundingBox();
+  await gate.check();
+  const next = card.getByRole("button", { name: "Next", exact: true });
+  await expect(next).toBeVisible();
+  expect(await next.boundingBox()).toEqual(before);
+  await gate.uncheck();
+  await card.getByRole("button", { name: "Skip" }).click();
+  const field = card.getByRole("textbox");
+  await field.fill("Check the gate");
+  await expect(card.getByRole("button", { name: "Done" })).toBeVisible();
+  const bounds = await card.boundingBox();
+  const composer = await page.locator("[data-slot=aui_composer-shell]").boundingBox();
+  expect(bounds!.height).toBeLessThan(160);
+  const gap = composer!.y - bounds!.y - bounds!.height;
+  expect(gap).toBeGreaterThanOrEqual(0);
+  expect(gap).toBeLessThanOrEqual(8);
+
+  const input = page.getByRole("textbox", { name: "Message input", exact: true });
+  const viewport = page.locator("[data-slot=aui_thread-viewport]");
+  const latest = viewport.locator("[data-role=user]").last();
+  const offset = () => latest.evaluate(el =>
+    el.getBoundingClientRect().top - el.closest("[data-slot=aui_thread-viewport]")!.getBoundingClientRect().top);
+  await input.fill("/activity");
+  await input.press("Enter");
+  await expect(latest).toHaveText("/activity");
+  // The very first message keeps the thread's top padding. Measure movement from that position.
+  await expect(latest).toBeInViewport({ ratio: 1 });
+  const initial = await offset();
+  await expect(viewport.locator("[data-slot=aui_assistant-message-indicator]").last()).toBeVisible();
+  expect(Math.abs(await offset() - initial)).toBeLessThan(2);
+  const stop = page.getByRole("button", { name: "Stop generating", exact: true });
+  await expect(stop).toBeVisible();
+  await expect(viewport.getByText(/There are four groups of six items each/)).toBeVisible({ timeout: 15000 });
+  expect(Math.abs(await offset() - initial)).toBeLessThan(2);
+  await expect(stop).toBeHidden({ timeout: 15000 });
+  await expect(viewport.getByText("The total is 24 items.")).toBeVisible();
+  expect(Math.abs(await offset() - initial)).toBeLessThan(2);
+  await expect(field).toHaveValue("Check the gate");
+});
 
 test("opening demo settings preserves an active turn", async ({ page }) => {
   await page.goto(sample);
