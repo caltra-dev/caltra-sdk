@@ -3,7 +3,7 @@ import { AssistantRuntimeProvider, RuntimeAdapterProvider, useAui, ThreadPrimiti
 import { useEffect } from "react";
 import { act, render, renderHook, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
-import { CaltraSessionRuntime } from "@caltra/client";
+import { CaltraSessionRuntime, type CaltraMessageSubmission, type CaltraSession } from "@caltra/client";
 import { useAssistantUiRuntime, useCaltraReasoningMessages } from "../src/index.js";
 
 function fixture() {
@@ -11,30 +11,42 @@ function fixture() {
   const client = {
     openSessionEvents: vi.fn(async () => ({ async *[Symbol.asyncIterator]() { await new Promise(() => {}); }, close })),
     listSessionMessages: vi.fn(async () => ({ data: [], next_cursor: null })),
-    getSessionById: vi.fn(async () => ({ id: "session" })),
-    sendMessage: vi.fn(async () => ({ message_id: "saved", turn_id: "turn" })),
+    getSessionById: vi.fn(async (): Promise<Pick<CaltraSession, "id" | "is_running" | "has_pending_input">> => ({ id: "session" })),
+    sendMessage: vi.fn(async (): Promise<CaltraMessageSubmission> => ({ message_id: "saved", turn_id: "turn" })),
     cancelSession: vi.fn(async () => ({ turn_id: "turn" })),
   };
   return { client, close, session: new CaltraSessionRuntime(client as never, "session") };
 }
 
 describe("useAssistantUiRuntime", () => {
-  it("keeps both native anchor IDs stable from optimistic send through the first thinking/tool step", async () => {
+  it.each(["with", "without"] as const)("keeps native anchor IDs stable through completion %s a separate queued state", async queue => {
     const f = fixture();
-    f.client.getSessionById.mockResolvedValue({ id: "session", is_running: false } as never);
-    let accept!: (value: { message_id: string; turn_id: string }) => void;
-    f.client.sendMessage.mockImplementationOnce(() => new Promise(resolve => { accept = resolve; }));
+    f.client.getSessionById.mockResolvedValue({ id: "session", is_running: false });
+    const send = Promise.withResolvers<CaltraMessageSubmission>();
+    f.client.sendMessage.mockReturnValueOnce(send.promise);
     const hook = renderHook(() => useAssistantUiRuntime(f.session));
     await act(() => f.session.start());
     act(() => hook.result.current.thread.append("Research"));
     await waitFor(() => expect(f.client.sendMessage).toHaveBeenCalledOnce());
-    const ids = () => hook.result.current.thread.getState().messages.map(message => message.id);
+    const thread = () => hook.result.current.thread.getState();
+    const ids = () => thread().messages.map(message => message.id);
     const initial = ids();
     expect(initial).toHaveLength(2);
-    f.client.getSessionById.mockResolvedValue({ id: "session", is_running: true } as never);
-    await act(async () => { accept({ message_id: "saved", turn_id: "turn" }); });
-    expect(ids()).toEqual(initial);
+    const queued = queue === "with";
     const user = { id: "saved", role: "user", text: "Research", status: "completed", created_at: "2026-10-24T00:00:00Z" };
+    f.client.getSessionById.mockResolvedValue(queued
+      ? { id: "session", is_running: false, has_pending_input: true }
+      : { id: "session", is_running: true });
+    await act(async () => send.resolve({ message_id: "saved", ...(queued ? {} : { turn_id: "turn" }) }));
+    f.client.listSessionMessages.mockResolvedValue({ data: [user], next_cursor: null } as never);
+    await act(() => f.session.refresh());
+    expect(ids()).toEqual(initial);
+    expect(thread().isRunning).toBe(!queued);
+    expect(thread().messages[1]).toMatchObject({ content: [], status: { type: "running" } });
+    f.client.getSessionById.mockResolvedValue({ id: "session", is_running: true });
+    await act(() => f.session.refreshMetadata());
+    expect(ids()).toEqual(initial);
+    expect(thread().isRunning).toBe(true);
     const first = { ...user, id: "response", role: "assistant", text: "", status: "streaming" };
     for (const message of [first, { ...first, reasoning: { status: "streaming" } },
       { ...first, tool_calls: [{ id: "tool", name: "demo.read", status: "running" }] }]) {
@@ -42,6 +54,36 @@ describe("useAssistantUiRuntime", () => {
       await act(() => f.session.refresh());
       expect(ids()).toEqual(initial);
     }
+    f.client.listSessionMessages.mockResolvedValue({ data: [user, { ...first, text: "The answer", status: "completed" }], next_cursor: null } as never);
+    f.client.getSessionById.mockResolvedValue({ id: "session", is_running: false });
+    await act(() => Promise.all([f.session.refresh(), f.session.refreshMetadata()]));
+    expect(ids()).toEqual(initial);
+    expect(thread()).toMatchObject({ isRunning: false,
+      messages: [{ role: "user" }, { content: [{ type: "text", text: "The answer" }], status: { type: "complete" } }] });
+    hook.unmount(); await f.session.stop();
+  });
+
+  it("removes the placeholder when cancellation leaves the user message without a reply", async () => {
+    const f = fixture();
+    const user = { id: "saved", role: "user", text: "Research", status: "completed", created_at: "2026-10-24T00:00:00Z" };
+    f.client.listSessionMessages.mockResolvedValue({ data: [user], next_cursor: null } as never);
+    f.client.getSessionById.mockResolvedValue({ id: "session", is_running: false, has_pending_input: true });
+    const hook = renderHook(() => useAssistantUiRuntime(f.session));
+    await act(() => f.session.start());
+    const thread = () => hook.result.current.thread.getState();
+    expect(thread()).toMatchObject({ isRunning: false, messages: [
+      { id: user.id }, { role: "assistant", content: [], status: { type: "running" } },
+    ] });
+    expect(hook.result.current.thread.composer.getState().canCancel).toBe(false);
+    const pendingId = thread().messages[1]?.id;
+    f.client.getSessionById.mockResolvedValue({ id: "session", is_running: true, has_pending_input: false });
+    await act(() => f.session.refreshMetadata());
+    expect(thread().messages[1]?.id).toBe(pendingId);
+    expect(hook.result.current.thread.composer.getState().canCancel).toBe(true);
+    f.client.getSessionById.mockResolvedValue({ id: "session", is_running: false, has_pending_input: false });
+    await act(() => f.session.cancel());
+    expect(f.client.cancelSession).toHaveBeenCalledWith("session");
+    expect(thread()).toMatchObject({ isRunning: false, messages: [{ id: user.id }] });
     hook.unmount(); await f.session.stop();
   });
 

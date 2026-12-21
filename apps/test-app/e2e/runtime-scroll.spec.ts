@@ -54,3 +54,75 @@ for (const width of [360, 1280]) {
     expect(await page.evaluate(() => document.documentElement.scrollHeight)).toBeLessThanOrEqual(800);
   });
 }
+
+for (const width of [390, 1280]) {
+  test(`keeps a queued reply anchored and respects manual scrolling at ${width}px`, async ({ page }) => {
+    test.skip(process.env.CALTRA_DEMO_MODE !== "stub", "Uses the local queue simulation.");
+    await page.setViewportSize({ width, height: 800 });
+    await page.goto(sample);
+    await page.getByRole("button", { name: "Chats", exact: true }).click();
+    await page.getByRole("button", { name: "New chat", exact: true }).click();
+    const input = page.getByRole("textbox", { name: "Message input", exact: true });
+    const stop = page.getByRole("button", { name: "Stop generating", exact: true });
+    const viewport = page.locator("[data-slot=aui_thread-viewport]");
+    const latest = viewport.locator("[data-role=user]").last();
+    const offset = () => latest.evaluate(el =>
+      el.getBoundingClientRect().top - el.closest("[data-slot=aui_thread-viewport]")!.getBoundingClientRect().top);
+    const arrow = page.locator(".aui-thread-scroll-to-bottom");
+
+    // Seed a private chat so this test never changes the shared sample transcript.
+    await input.fill("Show several steps");
+    await input.press("Enter");
+    await expect(stop).toBeVisible();
+    await expect(stop).toBeHidden({ timeout: 15_000 });
+
+    for (const manual of [false, true]) {
+      // Hold submission until the optimistic scroll settles. A fast local response
+      // can otherwise hide a collapse between acceptance and the first token.
+      let release!: () => void;
+      const gate = new Promise<void>(resolve => { release = resolve; });
+      await page.route("**/sessions/*/messages", async route => {
+        await gate;
+        await route.continue();
+      }, { times: 1 });
+      try {
+        await input.fill("/queued");
+        await input.press("Enter");
+        await expect(stop).toBeVisible();
+        await expect(latest).toHaveText("/queued");
+        await expect.poll(async () => Math.abs(await offset())).toBeLessThan(2);
+      } finally {
+        release();
+      }
+
+      // The accepted input has no cancellable turn yet.
+      await expect(stop).toBeHidden();
+      await expect(viewport.locator("[data-slot=aui_assistant-message-indicator]").last()).toBeVisible();
+      expect(Math.abs(await offset())).toBeLessThan(2);
+      if (manual) {
+        await viewport.hover();
+        await page.mouse.wheel(0, -240);
+        await expect(arrow).toBeVisible();
+        await expect.poll(offset).toBeGreaterThan(150);
+      }
+      const expected = manual ? await offset() : 0;
+      await expect(stop).toBeVisible();
+      const answer = viewport.locator("[data-role=assistant]").last();
+      await expect(answer).toContainText("Incoming step 1");
+      expect(Math.abs(await offset() - expected)).toBeLessThan(2);
+      await expect(stop).toBeHidden();
+      expect(Math.abs(await offset() - expected)).toBeLessThan(2);
+      if (manual) {
+        await arrow.click();
+        // Returning to the latest content uses assistant-ui's sticky footer
+        // tolerance. Top alignment applies until the reader scrolls manually.
+        await expect.poll(offset).toBeLessThan(expected - 100);
+        await expect(latest).toBeInViewport({ ratio: 1 });
+        await expect(answer).toBeInViewport({ ratio: 1 });
+        const composerTop = await input.evaluate(el => el.getBoundingClientRect().top);
+        expect(await answer.evaluate(el => el.getBoundingClientRect().bottom)).toBeLessThan(composerTop);
+      }
+      await expect(arrow).toBeHidden();
+    }
+  });
+}

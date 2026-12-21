@@ -58,8 +58,12 @@ export function useAssistantUiRuntime(store: CaltraSessionRuntime, { getContext,
 
   const projection = useMemo(() => new MessageProjection(store.getMessageKey, { questionParts, compactionParts, turnActivity }),
     [store, questionParts, compactionParts, turnActivity]);
-  const messageRepository = useMemo(() => projection.repository(snapshot.messages, snapshot.isRunning),
-    [projection, snapshot.messages, snapshot.isRunning]);
+  // Keep the native reply anchor after submission while the accepted input is
+  // waiting for a worker. The native Cancel control still uses the run state.
+  const hasPendingReply = snapshot.session?.has_pending_input === true && snapshot.messages.at(-1)?.role === "user";
+  const hasActiveReply = snapshot.isRunning || hasPendingReply;
+  const messageRepository = useMemo(() => projection.repository(snapshot.messages, hasActiveReply),
+    [projection, snapshot.messages, hasActiveReply]);
   const runtime = useExternalStoreRuntime<ThreadMessage>({
     // A restored transcript can render while fresh permissions and composer controls load.
     isLoading: !snapshot.historyLoaded || snapshot.session === null || (initializing && !store.restoredHistory),

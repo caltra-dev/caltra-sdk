@@ -55,6 +55,8 @@ export interface CaltraPage<T> {
 export interface CaltraSession {
   /** Authoritative queued/running turn state; absent only on older servers. */
   is_running?: boolean;
+  /** The server accepted input that is still waiting to start a turn. */
+  has_pending_input?: boolean;
   auto_name: boolean;
   title: string | null;
   title_source: "generated" | "manual" | null;

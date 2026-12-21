@@ -25,6 +25,7 @@ export class DemoClient extends CaltraClient {
   private timers = new Set<ReturnType<typeof setTimeout>>();
   private generation = 0;
   private running = false;
+  private pendingInput = false;
   private failEarlier = false;
   messages: CaltraSessionMessage[] = Array.from({ length: 60 }, (_, index) => ({
     id: `80000000-0000-4000-8000-${String(index + 1).padStart(12, "0")}`,
@@ -60,7 +61,8 @@ export class DemoClient extends CaltraClient {
     }
   }
   override async getSessionById(id: string): Promise<CaltraSession> {
-    return { id, is_running: this.running, auto_name: false, title: this.sessionId === demoSessionId ? "Sample history" : this.questions ? "Session questions" : null, title_source: "manual", title_updated_at: null,
+    return { id, is_running: this.running, has_pending_input: this.pendingInput,
+      auto_name: false, title: this.sessionId === demoSessionId ? "Sample history" : this.questions ? "Session questions" : null, title_source: "manual", title_updated_at: null,
       agentIdentity: null, agent: { id: this.sessionId, name: this.questions ? "Session questions" : "Demo" }, created_at: createdAt,
       updated_at: createdAt, external_id: null, status: "active" };
   }
@@ -148,11 +150,10 @@ export class DemoClient extends CaltraClient {
     const timer = setTimeout(() => { this.timers.delete(timer); fn(); }, delay);
     this.timers.add(timer);
   }
-  streamSteps(toolsOnly = false) {
+  streamSteps(toolsOnly = false, count = toolsOnly ? 4 : 8) {
     const generation = ++this.generation;
     this.running = true;
     this.emit({ event: "session.updated", id: crypto.randomUUID(), data: { session_id: this.sessionId } });
-    const count = toolsOnly ? 4 : 8;
     for (let index = 0; index < count; index++) this.later(() => {
       if (generation !== this.generation) return;
       const messageId = crypto.randomUUID();
@@ -180,7 +181,7 @@ export class DemoClient extends CaltraClient {
           this.running = false;
           this.emit({ event: "session.updated", id: crypto.randomUUID(), data: { session_id: this.sessionId } });
         }
-      }, 550);
+      }, count === 1 ? 1600 : 550);
     }, 300 + index * 1000);
   }
   private streamThinking(effort: string | null = null) {
@@ -225,6 +226,18 @@ export class DemoClient extends CaltraClient {
     this.submittedSelections.push(selection ? { ...selection } : undefined);
     const id = crypto.randomUUID();
     this.messages.push({ id, created_at: createdAt, role: "user", status: "completed", text: input.text });
+    // The queue accepts the message before the worker creates a cancellable turn.
+    // Keep this gap observable without slowing down ordinary demo conversations.
+    this.pendingInput = input.text === "/queued";
+    if (this.pendingInput) {
+      const generation = ++this.generation;
+      this.later(() => {
+        if (generation !== this.generation) return;
+        this.pendingInput = false;
+        this.streamSteps(false, 1);
+      }, 2000);
+      return { message_id: id };
+    }
     if (input.text === "/tools") this.streamSteps(true);
     else if (input.text === "/compact" || input.text === "/compact fail") this.streamCompaction(input.text === "/compact fail");
     else if (input.text.startsWith("/think") || selection?.platformModelId === demoReasoningModelId) this.streamThinking(selection?.reasoningLevel);
@@ -237,6 +250,7 @@ export class DemoClient extends CaltraClient {
   }
   disposeTimers() {
     this.generation++;
+    this.pendingInput = false;
     for (const timer of this.timers) clearTimeout(timer);
     this.timers.clear();
     this.running = false;

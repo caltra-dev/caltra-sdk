@@ -4,7 +4,7 @@ import { SessionHistoryCache, type CachedSessionHistory } from "../src/session_h
 
 const history = (id = "A", text = "one"): CachedSessionHistory => ({
   session: { id, status: "active", agent: { id: "agent", name: "Agent" }, agentIdentity: null,
-    is_running: true, created_at: "", updated_at: "", auto_name: true, title: null,
+    is_running: true, has_pending_input: true, created_at: "", updated_at: "", auto_name: true, title: null,
     title_source: null, title_updated_at: null, external_id: null },
   messages: [{ id: "1", status: "completed", created_at: "", text, role: "assistant",
     tool_calls: [{ id: "call", name: "lookup", status: "completed", arguments: { secret: true }, result: "private" }] }],
@@ -32,6 +32,7 @@ describe("session history isolation", () => {
     expect(first.messages).toHaveLength(1);
     expect(first.messages[0]!.tool_calls).toEqual([{ id: "call", name: "lookup", status: "completed" }]);
     expect(first.session).not.toHaveProperty("is_running");
+    expect(first.session).not.toHaveProperty("has_pending_input");
     expect(first.session.agent.name).toBe("Agent");
     first.messages[0]!.tool_calls![0]!.name = "modified";
     expect(entry.read()!.messages[0]).toMatchObject({ text: "one", tool_calls: [{ name: "lookup" }] });
