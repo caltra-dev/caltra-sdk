@@ -72,6 +72,10 @@ describe("session bootstrap", () => {
       expect(runtime.getSnapshot()).toMatchObject({ isRunning: false, session: { has_pending_input: true }, messages: [user] });
       await runtime.refreshMetadata();
       expect(runtime.getSnapshot()).toMatchObject({ isRunning: false, session: { has_pending_input: false } });
+      const metadataHeaders = new Headers(fixture.fetch.mock.calls[fixture.paths.indexOf(path)]?.[1]?.headers);
+      expect(metadataHeaders.get("accept")?.split(", ")).toEqual([
+        "application/json", "application/vnd.caltra.pending-input+json",
+      ]);
     } finally { await runtime.stop(); }
   });
 
@@ -136,6 +140,7 @@ describe("session bootstrap", () => {
       expect(headers.get("accept")).toContain("application/vnd.caltra.compaction-status+json");
       expect(headers.get("accept")).toContain("application/vnd.caltra.turn-activity+json");
       expect(headers.get("accept")).toContain("application/vnd.caltra.turn-activity-details+json");
+      expect(headers.get("accept")).toContain("application/vnd.caltra.pending-input+json");
       expect(headers.get("x-caltra-live-transports")).toBe("webrtc, relay, webrtc-dcid-4");
       const eventHeaders = new Headers(fixture.fetch.mock.calls[1]?.[1]?.headers);
       expect(eventHeaders.get("accept")).toContain("text/event-stream");

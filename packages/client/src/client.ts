@@ -30,6 +30,8 @@ const messagePartsAccept = "application/json, application/vnd.caltra.message-par
 const turnActivityAccept = "application/vnd.caltra.turn-activity+json";
 const transcriptAccept = `${messagePartsAccept}, application/vnd.caltra.compaction-status+json, ${turnActivityAccept}, application/vnd.caltra.turn-activity-details+json`;
 const queuedMessageAccept = "application/vnd.caltra.queued-message+json";
+// The server keeps the legacy session shape unless the client opts into the pending input field.
+const pendingInputAccept = "application/vnd.caltra.pending-input+json";
 // Declares the Live transports this SDK supports. Cross-origin, the header is allowed only by
 // APIs whose CORS allow-list names it, which is every API that has the relay; an older API fails
 // the preflight of every Live request, so the API must be deployed before this SDK is released.
@@ -280,7 +282,7 @@ export class CaltraClient {
 
   async getSessionById(sessionId: string): Promise<CaltraSession> {
     return await this.sessionRead(sessionId, () => this.request(`/sessions/${encodeURIComponent(sessionId)}`, SessionSchema, {
-      method: "GET",
+      method: "GET", headers: { accept: `application/json, ${pendingInputAccept}` },
     }), session => session);
   }
 
@@ -306,7 +308,7 @@ export class CaltraClient {
     const path = `/sessions/${encodeURIComponent(sessionId)}/bootstrap?include_tools=${tools}`;
     const response = await this.fetchImplementation(this.url(path), {
       // Older SDKs strictly parse the bootstrap Live state. Only opted-in clients can receive the hint here.
-      method: "GET", signal, headers: await this.headers({ accept: transcriptAccept, [liveTransportsHeader]: `${liveTransports}, webrtc-dcid-4` }),
+      method: "GET", signal, headers: await this.headers({ accept: `${transcriptAccept}, ${pendingInputAccept}`, [liveTransportsHeader]: `${liveTransports}, webrtc-dcid-4` }),
     });
     if (!response.ok) {
       if (response.status === 404) {
