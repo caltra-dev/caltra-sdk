@@ -71,7 +71,7 @@ and use `hidden` when collapsing a panel to retain its draft and connection.
 
 ## Live calls and video (unreleased)
 
-When the session's runtime has Live enabled, CaltraChat shows a Start Live button in the composer. GPT Live (`gpt-live-1.2`) uses WebRTC and Gemini Live (`gemini-4-live`) uses Caltra's relay. Both models can see the caller's camera when the runtime allows video and the caller opts in. Camera images are input to the Live model only.
+When the session's runtime has Live enabled, CaltraChat shows a Start Live button in the composer. GPT Live (`gpt-live-1.2`) uses WebRTC and Gemini Live (`gemini-4-live`) uses Caltra's relay. Both models can see the caller's camera when the runtime allows video and the caller opts in.
 
 ```tsx
 <CaltraChat runtime={runtime} live={{ startWithVideo: true }} />
@@ -82,6 +82,8 @@ When the session's runtime has Live enabled, CaltraChat shows a Start Live butto
 On phones, the camera opens in a full screen view and prefers the rear camera. Pinch the feed to change what the Live model sees. Tap the zoom indicator to return to 1×. Cameras that support 0.5× can zoom out past 1×. The browser controls physical lens selection. The SDK can crop the outgoing video when native zoom is unavailable.
 
 **Minimize video** or Escape returns to chat and keeps sharing at the same zoom. Tap the thumbnail to expand. The bottom controls mute the microphone, switch cameras when available, stop video or end the call. Switching cameras resets zoom. Desktop calls retain the compact preview above the call controls.
+
+When the assistant requests a photo from the shared camera, CaltraChat shows the requested countdown with a **Cancel** button. Escape also cancels the pending shot in the full-screen camera. A zero-second request captures immediately. The still briefly shrinks into a corner thumbnail while Caltra saves it as a session attachment. When reduced motion is enabled, the thumbnail appears directly.
 
 Camera permission and errors are independent of voice. A short tooltip on the video button describes camera problems and supports mouse, keyboard and touch. If there is no camera, the button stays disabled until one is connected. If the call rejects video, the panel shows a notice. Stopping video or ending the call releases the camera.
 

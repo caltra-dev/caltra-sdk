@@ -46,6 +46,7 @@ export { CaltraLiveDisconnectSchema, type CaltraLiveDisconnect } from "./live_di
 export type { CaltraLiveDiagnosticReport } from "./live_diagnostics.js";
 export type { CaltraLiveStartupReport } from "./live_startup.js";
 export type { CaltraLiveSnapshot, CaltraLiveOwner, CaltraLiveResponse, CaltraLiveStartOptions, CaltraLiveVideoError } from "./live.js";
+export type { CaltraLivePhotoCaptureSnapshot, CaltraLivePhotoCaptureResult } from "./live_photo_capture.js";
 
 export { CaltraBrowserProfilesClient } from "./browser_profiles.js";
 export { CaltraWebCredentialsClient } from "./web_credentials.js";

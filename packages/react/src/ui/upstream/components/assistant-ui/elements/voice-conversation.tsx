@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useId, useRef, useState, type ComponentProps, type MouseEvent, type PointerEvent } from "react";
+import { useEffect, useId, useRef, useState, type ComponentProps, type MouseEvent, type PointerEvent, type ReactNode } from "react";
 import { MicIcon, MicOffIcon, PhoneOffIcon, SwitchCameraIcon, VideoIcon, VideoOffIcon } from "lucide-react";
 import { cn } from "../../../lib/utils.js";
 import { ghostButton, mono, paper } from "./surfaces.js";
@@ -40,6 +40,7 @@ export function VoiceConversation({
   video,
   onToggleVideo,
   videoStream,
+  previewOverlay,
   onSwitchCamera,
   videoNotice,
   videoBlocked = false,
@@ -72,6 +73,8 @@ export function VoiceConversation({
   onToggleVideo?: () => void;
   /** Self-preview shown above the call controls while the camera runs. */
   videoStream?: MediaStream | null;
+  /** Local camera feedback layered over the self-preview while the stream is visible. */
+  previewOverlay?: ReactNode;
   /** Shown on the preview when the device has more than one camera. */
   onSwitchCamera?: () => void;
   /** Short camera problem, shown as a brief tooltip on the video button and announced once. */
@@ -105,9 +108,9 @@ export function VoiceConversation({
       {videoStream && (compact
         // A full-width row of its own keeps the preview above the call bar at every width.
         ? <div data-slot="voice-conversation-preview-row" className="flex basis-full justify-center">
-            <SelfPreview stream={videoStream} compact onSwitchCamera={onSwitchCamera} />
+            <SelfPreview stream={videoStream} compact onSwitchCamera={onSwitchCamera}>{previewOverlay}</SelfPreview>
           </div>
-        : <SelfPreview stream={videoStream} compact={false} onSwitchCamera={onSwitchCamera} />)}
+        : <SelfPreview stream={videoStream} compact={false} onSwitchCamera={onSwitchCamera}>{previewOverlay}</SelfPreview>)}
       {compact ? (
         <span className="caltra-voice-signal" data-mode={mode} data-muted={muted || undefined} aria-hidden="true">
           <span className="caltra-voice-signal__body" style={{ transform: `scale(${0.63 + (active ? Math.sqrt(level) * 0.37 : 0)})` }}>
@@ -368,7 +371,9 @@ function VideoButton({ video, compact, onToggle, notice, blocked }: {
 }
 
 /** Small muted self-view of the shared camera; the stream itself is owned by the Live call. */
-function SelfPreview({ stream, compact, onSwitchCamera }: { stream: MediaStream; compact: boolean; onSwitchCamera?: () => void }) {
+function SelfPreview({ stream, compact, onSwitchCamera, children }: {
+  stream: MediaStream; compact: boolean; onSwitchCamera?: () => void; children?: ReactNode;
+}) {
   const video = useRef<HTMLVideoElement>(null);
   useEffect(() => {
     const element = video.current;
@@ -380,6 +385,7 @@ function SelfPreview({ stream, compact, onSwitchCamera }: { stream: MediaStream;
   return (
     <div data-slot="voice-conversation-preview" className={cn("relative shrink-0 overflow-hidden rounded-2xl bg-black", compact ? "h-24 sm:h-28" : "h-28 w-full")} style={compact ? { width: "10rem" } : undefined}>
       <video ref={video} muted playsInline autoPlay aria-label="Your camera" className="size-full object-cover" />
+      {children}
       {onSwitchCamera && <button
         type="button"
         aria-label="Switch camera"

@@ -41,7 +41,7 @@ export interface CaltraSessionRuntimeOptions {
 
 /** Minimal transport contract; useful for deterministic fixtures and custom transports. */
 export type CaltraSessionTransport = Pick<CaltraClient,
-  "listSessionMessages" | "getSessionById" | "sendMessage" | "cancelSession" | "invalidateToken"> & Partial<Pick<CaltraClient, "getSessionBootstrap" | "downloadAttachment" | "getAttachmentSettings" | "stageAttachment" | "finalizeAttachment" | "removeAttachment" | "getLiveConnection" | "startLiveConnection" | "stopLiveConnection" | "startLiveRelay" | "getLiveRelayAccess" | "reportLiveVideoUsage" | "reportLiveDisconnect" | "reportLiveStartup" | "listSessionToolSummaries" | "getSessionToolDetails" | "getSessionReasoning" | "openSessionReasoningEvents" | "getSessionQuestionBatch" | "submitSessionQuestionBatch" | "listOpenSessionQuestions" | "submitOpenSessionQuestions">> & {
+  "listSessionMessages" | "getSessionById" | "sendMessage" | "cancelSession" | "invalidateToken"> & Partial<Pick<CaltraClient, "getSessionBootstrap" | "downloadAttachment" | "getAttachmentSettings" | "stageAttachment" | "finalizeAttachment" | "removeAttachment" | "getLiveConnection" | "startLiveConnection" | "stopLiveConnection" | "startLiveRelay" | "getLiveRelayAccess" | "reportLiveVideoUsage" | "reportLiveDisconnect" | "reportLiveStartup" | "completeLivePhotoCapture" | "uploadLivePhoto" | "listSessionToolSummaries" | "getSessionToolDetails" | "getSessionReasoning" | "openSessionReasoningEvents" | "getSessionQuestionBatch" | "submitSessionQuestionBatch" | "listOpenSessionQuestions" | "submitOpenSessionQuestions">> & {
     openSessionEvents(...args: Parameters<CaltraClient["openSessionEvents"]>): Promise<{
       readonly supportsBootstrap?: boolean;
       close(): Promise<void>;
@@ -131,6 +131,11 @@ export class CaltraSessionRuntime {
       ...(client.reportLiveVideoUsage?{reportLiveVideoUsage:client.reportLiveVideoUsage.bind(client)}:{}),
       ...(client.reportLiveDisconnect?{reportLiveDisconnect:client.reportLiveDisconnect.bind(client)}:{}),
       ...(client.reportLiveStartup?{reportLiveStartup:client.reportLiveStartup.bind(client)}:{}),
+      ...(client.completeLivePhotoCapture&&client.uploadLivePhoto&&client.removeAttachment?{
+        completeLivePhotoCapture:client.completeLivePhotoCapture.bind(client),
+        uploadLivePhoto:client.uploadLivePhoto.bind(client),
+        removeAttachment:client.removeAttachment.bind(client),
+      }:{}),
     },sessionId,()=>{void this.connection?.close().catch(()=>undefined);});
   }
 

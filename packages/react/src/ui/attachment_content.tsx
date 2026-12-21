@@ -30,7 +30,9 @@ export function useAttachmentContent(id: string, mediaType: string, pending = fa
         if (previewableImage(mediaType)) {
           // S3 serves downloads as octet-stream. Only allowlisted raster images
           // become displayable blobs; HTML/SVG and other formats remain downloads.
-          const response = await fetch(url, { signal: controller.signal, credentials: "omit", cache: "no-store" });
+          // A private same-origin gateway needs its session cookie. External storage uses only the signed URL.
+          const credentials = new URL(url, window.location.href).origin === window.location.origin ? "same-origin" : "omit";
+          const response = await fetch(url, { signal: controller.signal, credentials, cache: "no-store" });
           if (!response.ok) throw new Error("Attachment unavailable");
           const blob = await response.blob();
           if (controller.signal.aborted) return;

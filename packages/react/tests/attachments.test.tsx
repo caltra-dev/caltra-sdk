@@ -45,8 +45,12 @@ describe("sent attachment access", () => {
     expect(screen.getByRole("link", { name: "Download saved.txt" })).toBeTruthy();
   });
 
-  it("restores native image preview from a reference and releases its object URL", async () => {
+  it.each([
+    { url: new URL("/caltra-attachments/photo.jpg", window.location.href).href, credentials: "same-origin" },
+    { url: "https://storage.test/initial", credentials: "omit" },
+  ])("restores the image preview with credentials set to $credentials and releases its object URL", async ({ url, credentials }) => {
     const client = fixture("image/png", "diagram.png");
+    client.downloadAttachment.mockResolvedValue({ url });
     client.getAttachmentSettings.mockResolvedValue({ enabled: false });
     const fetchImage = vi.fn(async () => ({ ok: true, blob: async () => new Blob(["pixels"]) }));
     vi.stubGlobal("fetch", fetchImage);
@@ -54,7 +58,7 @@ describe("sent attachment access", () => {
     const preview = await screen.findByRole("button", { name: "Preview diagram.png" });
     expect(screen.queryByRole("button", { name: "Add Attachment" })).toBeNull();
     expect(client.downloadAttachment).toHaveBeenCalledWith("session", "attachment");
-    expect(fetchImage).toHaveBeenCalledWith("https://storage.test/initial", expect.objectContaining({ credentials: "omit", cache: "no-store" }));
+    expect(fetchImage).toHaveBeenCalledWith(url, expect.objectContaining({ credentials, cache: "no-store" }));
     fireEvent.click(preview);
     expect(await screen.findByRole("dialog", { name: "Preview diagram.png" })).toBeTruthy();
     expect(screen.getByAltText("Preview of diagram.png").getAttribute("src")).toBe("blob:preview");

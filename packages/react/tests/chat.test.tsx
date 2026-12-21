@@ -529,6 +529,18 @@ function fakeLive(initial:Partial<CaltraLiveSnapshot>) {
  return {live,update};
 }
 
+it('keeps the Live trigger unavailable until the previous call finishes closing',()=>{
+ const {live,update}=fakeLive({status:'idle',awaitingClose:true});
+ render(<CaltraLiveContext.Provider value={{live:live as unknown as CaltraLive}}><CaltraCallPanel/><CaltraComposerControls/></CaltraLiveContext.Provider>);
+ const trigger=screen.getByRole('button',{name:'Ending Live call'});
+ expect((trigger as HTMLButtonElement).disabled).toBe(true);
+ expect(screen.getByRole('status')).toBeTruthy();
+ update({awaitingClose:false});
+ expect(screen.queryByRole('status')).toBeNull();
+ fireEvent.click(screen.getByRole('button',{name:'Start Live'}));
+ expect(live.start).toHaveBeenCalledOnce();
+});
+
 describe('Live video',()=>{
  it.each([{model:'gpt-live-1.2',transport:'webrtc'},{model:'gemini-4-live',transport:'relay'}] as const)(
   'places the video control between mute and end once a $model call is active',({model,transport})=>{
