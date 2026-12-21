@@ -60,6 +60,21 @@ class SessionFixture {
 }
 
 describe("session bootstrap", () => {
+  it("keeps queued input distinct from running through bootstrap and metadata refresh", async () => {
+    const fixture = new SessionFixture();
+    const user = { ...message, role: "user", text: "Queued input" };
+    fixture.bootstrap.mockResolvedValueOnce(Response.json({ ...snapshot, session: { ...session, has_pending_input: true },
+      messages: { data: [user], next_cursor: null } }));
+    fixture.metadata.mockResolvedValueOnce(Response.json({ ...session, has_pending_input: false }));
+    const runtime = fixture.runtime();
+    try {
+      await runtime.start();
+      expect(runtime.getSnapshot()).toMatchObject({ isRunning: false, session: { has_pending_input: true }, messages: [user] });
+      await runtime.refreshMetadata();
+      expect(runtime.getSnapshot()).toMatchObject({ isRunning: false, session: { has_pending_input: false } });
+    } finally { await runtime.stop(); }
+  });
+
   it("recovers a completed turn from a silent stream without resending the accepted message", async () => {
     vi.useFakeTimers();
     const fixture = new SessionFixture();

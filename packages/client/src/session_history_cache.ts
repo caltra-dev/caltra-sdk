@@ -147,7 +147,7 @@ export class SessionHistoryCache {
           } : row);
         // A provisional-only page is not evidence of an empty conversation.
         if (!messages.length && value.messages.length) return;
-        const { is_running, ...session } = value.session;
+        const { is_running, has_pending_input, ...session } = value.session;
         // Keep only one representation. A deletion seen in count mode also
         // invalidates any older summary-mode copy of the same transcript.
         slot.writer = writer;

@@ -374,7 +374,7 @@ export class CaltraSessionRuntime {
     if (!this.attemptController || this.attemptController.signal.aborted) return;
     const entry = this.cachedEntry;
     if (!entry?.isCurrent()) return;
-    const { is_running: _running, ...session } = this.durableSession;
+    const { is_running: _running, has_pending_input: _pendingInput, ...session } = this.durableSession;
     // The displayed transcript also contains optimistic input and SSE deltas.
     // Persist only server history while keeping the displayed order of its rows.
     const messages = this.snapshot.messages.flatMap(message => {

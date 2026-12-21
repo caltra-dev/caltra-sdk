@@ -42,6 +42,7 @@ const PageSchema = <T extends z.ZodType>(item: T) => z.object({
 
 const SessionSchema = z.object({
   is_running: z.boolean().optional(),
+  has_pending_input: z.boolean().optional(),
   auto_name: z.boolean(),
   title: z.string().nullable(),
   title_source: z.enum(["generated", "manual"]).nullable(),
