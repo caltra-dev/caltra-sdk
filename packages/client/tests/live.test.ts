@@ -283,6 +283,22 @@ it('cleans up a rejected start and reports ownership in another tab',async()=>{
  client.getLiveConnection.mockResolvedValue({enabled:true,connection:connection({connectionId:crypto.randomUUID(),controlToken:'other'})} as never);
  const live=new CaltraLive(client,sessionId,()=>{});await live.start();expect(live.getSnapshot()).toMatchObject({status:'idle',elsewhere:true,error:'Live already active'});expect(track.stop).toHaveBeenCalledOnce();
 });
+it('waits for server cleanup after stop without claiming another tab owns the call',async()=>{
+ const client=transport(),live=new CaltraLive(client,sessionId,()=>{});
+ await live.start();
+ const previous=connection(live.owner!);
+ client.getLiveConnection.mockResolvedValue({enabled:true,connection:{...previous,status:'ending',end_code:'user_stopped'}});
+ await live.stop();
+ expect(live.getSnapshot()).toMatchObject({status:'idle',elsewhere:false,awaitingClose:true});
+ await live.start();
+ expect(client.startLiveConnection).toHaveBeenCalledTimes(1);
+ client.getLiveConnection.mockResolvedValue({enabled:true,connection:{...previous,status:'failed',end_code:'provider_error'}});
+ await live.refresh();
+ expect(live.getSnapshot()).toMatchObject({elsewhere:false,awaitingClose:false});
+ await live.start();
+ expect(client.startLiveConnection).toHaveBeenCalledTimes(2);
+ await live.stop();
+});
 it('ends a connection that never becomes ready',async()=>{
  vi.useFakeTimers();const client=transport(),live=new CaltraLive(client,sessionId,()=>{});await live.start();await vi.advanceTimersByTimeAsync(20001);
  expect(live.getSnapshot()).toMatchObject({status:'idle',error:expect.stringContaining('timed out')});expect(client.stopLiveConnection).toHaveBeenCalledOnce();

@@ -27,9 +27,9 @@ function LiveButton({live,startWithVideo}:{live:CaltraLive;startWithVideo:boolea
   const state=useSyncExternalStore(live.subscribe,live.getSnapshot,live.getSnapshot);
   if(!state.enabled)return null;
   const connecting=state.status==='connecting';
-  const ending=state.status==='ending';
+  const ending=state.status==='ending'||state.awaitingClose===true;
   return <TooltipIconButton type="button" data-caltra-live-trigger="" className="ms-auto me-1.5 shrink-0" tooltip={state.elsewhere?'Live is active in another tab':ending?'Ending Live call':connecting?'Cancel Live connection':'Start Live'} aria-label={ending?'Ending Live call':connecting?'Cancel Live connection':'Start Live'} aria-busy={connecting||ending}
-    disabled={state.elsewhere||state.status==='active'||state.status==='ending'} onClick={()=>{void (connecting?live.stop():live.start({video:startWithVideo}));}} variant="ghost" size="icon">
+    disabled={state.elsewhere||state.status==='active'||ending} onClick={()=>{void (connecting?live.stop():live.start({video:startWithVideo}));}} variant="ghost" size="icon">
     {connecting||ending?<LoaderCircleIcon className="size-4 animate-spin motion-reduce:animate-none"/>:<AudioLinesIcon className="size-4"/>}
   </TooltipIconButton>;
 }
@@ -55,6 +55,7 @@ function LivePanel({live,labels}:{live:CaltraLive;labels?:CaltraChatLabels}) {
   const videoNotice=state.videoError&&state.videoError!=='rejected'?cameraText(labels,state.videoError):null;
   return <>
     {state.elsewhere&&<div className="caltra-chat__connection" role="status">Live is active in another tab.</div>}
+    {state.awaitingClose&&<div className="caltra-chat__connection" role="status">The previous Live call is still closing. You can start Live in another chat.</div>}
     {state.error&&<div className="caltra-chat__connection" role="alert">{state.error}</div>}
     {mobile&&state.videoStream&&state.status==='active'&&
       <MobileCamera live={live} stream={state.videoStream} notice={videoNotice} muted={state.muted}

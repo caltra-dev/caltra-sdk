@@ -32,6 +32,8 @@ export type CaltraLiveOwner={connectionId:string;controlToken:string};
 export type CaltraLiveVideoError='not-found'|'denied'|'stopped'|'failed'|'switch-failed'|'rejected';
 export interface CaltraLiveSnapshot {
   enabled:boolean; status:'idle'|'connecting'|'active'|'ending'; muted:boolean; elsewhere:boolean;
+  /** The server is still closing a call after browser ownership has been released. */
+  awaitingClose?:boolean;
   error:string|null; playbackBlocked:boolean; amplitude:number; speaking:boolean;
   transcript:readonly {id:string;role:'user'|'assistant';text:string}[];
   /** The Live model the runtime uses, such as gpt-live-1.2 or gemini-4-live; null when unknown. */
@@ -144,7 +146,10 @@ export class CaltraLive {
         this.videoAvailable=available;
         this.resetVideo();
       }
-      this.update({enabled:(enabled??false)&&(transport!=='relay'||relay),elsewhere:Boolean(open&&connection.id!==this.owner?.connectionId),
+      // An ending call reserves the session even when no browser is connected anymore.
+      const unowned = Boolean(open && connection.id !== this.owner?.connectionId);
+      this.update({enabled:(enabled??false)&&(transport!=='relay'||relay),
+        elsewhere:unowned && connection?.status!=='ending',awaitingClose:unowned && connection?.status==='ending',
         ...(idle?{transport,model}:{})});
       if(!current()) return false;
       if(!this.owner || connection?.id!==this.owner.connectionId) {
@@ -174,7 +179,7 @@ export class CaltraLive {
   }
   start(options:CaltraLiveStartOptions={}):Promise<void> {
     if(this.pending)return this.pending;
-    if(this.stopping||this.snapshot.status!=='idle')return Promise.resolve();
+    if(this.stopping||this.snapshot.awaitingClose||this.snapshot.status!=='idle')return Promise.resolve();
     this.loss=undefined;
     this.startedAt=performance.now();
     const relay=this.snapshot.transport==='relay'&&this.client.startLiveRelay&&this.client.getLiveRelayAccess;
