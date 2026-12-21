@@ -1,17 +1,34 @@
 import type { CaltraPhotoLocation } from "@caltra/client";
 
-/** Reads the source photo locally before JPEG conversion removes its embedded metadata. */
+/** Reads embedded location from the local source file while only the converted JPEG is staged. */
 export class GalleryPhotoLocation {
-  static async read(file: File): Promise<CaltraPhotoLocation | undefined> {
-    let cancelDeadline: (() => void) | undefined;
-    const timeout = new Promise<undefined>(resolve => {
-      const deadline = setTimeout(resolve, 1500);
-      cancelDeadline = () => clearTimeout(deadline);
+  static async read(file: File, automatic?: AbortSignal): Promise<CaltraPhotoLocation | undefined> {
+    if (automatic?.aborted) return;
+    const lifetime = new AbortController();
+    let cancel!: () => void;
+    const cancelled = new Promise<undefined>(resolve => {
+      cancel = () => { lifetime.abort(); resolve(undefined); };
     });
+    automatic?.addEventListener("abort", cancel, { once: true });
+    const deadline = setTimeout(cancel, 1500);
     try {
-      return await Promise.race([this.parse(file), timeout]);
+      return await Promise.race([automatic ? this.readWithPermission(file, lifetime.signal) : this.parse(file), cancelled]);
     } finally {
-      cancelDeadline?.();
+      clearTimeout(deadline);
+      automatic?.removeEventListener("abort", cancel);
+    }
+  }
+
+  private static async readWithPermission(file: File, signal: AbortSignal): Promise<CaltraPhotoLocation | undefined> {
+    try {
+      // Querying permission never prompts for or requests a current position.
+      const permission = await navigator.permissions.query({ name: "geolocation" });
+      if (permission.state !== "granted" || signal.aborted) return;
+      const location = await this.parse(file);
+      if (permission.state === "granted" && !signal.aborted) return location;
+    } catch {
+      // Browsers without a supported Permissions API keep gallery location private.
+      return;
     }
   }
 

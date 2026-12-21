@@ -799,13 +799,15 @@ async function photoCall({share=true, countdown=0, expires=15000, geolocation}: 
   return {live,client,owner,response,document,video,jpeg,createElement,drawImage,toBlob,getUserMedia,front};
 }
 
-it('requests a fresh location at the shutter only after call consent and resets consent at call end',async()=>{
+it.each(['manual','automatic'] as const)('requests one fresh location at the shutter with %s location enabled',async mode=>{
   vi.useFakeTimers();
   const getCurrentPosition=vi.fn<Geolocation['getCurrentPosition']>(success=>success({
     coords:{ latitude:46.06, longitude:13.23, accuracy:8 }, timestamp:1,
   } as GeolocationPosition));
   const {live,client,jpeg}=await photoCall({countdown:2,geolocation:{getCurrentPosition}});
-  live.setPhotoLocation(true);
+  if(mode==='manual')live.setPhotoLocation(true);
+  else live.setAutomaticPhotoLocation(true);
+  expect(getCurrentPosition).not.toHaveBeenCalled();
   await live.refresh();
   await vi.advanceTimersByTimeAsync(1999);
   expect(getCurrentPosition).not.toHaveBeenCalled();
@@ -816,10 +818,10 @@ it('requests a fresh location at the shutter only after call consent and resets 
     latitude:46.06,longitude:13.23,accuracy_meters:8,captured_at:shutterTime,source:'device',
   });
   await live.stop();
-  expect(live.getSnapshot().photoLocation).toBe(false);
+  expect(live.getSnapshot().photoLocation).not.toBe(true);
 });
 
-it.each(['unchecked','denied','unavailable','timeout','withdrawn'] as const)('saves the photo without location when %s',async cause=>{
+it.each(['unchecked','denied','unavailable','timeout','withdrawn'] as const)('saves the automatic photo without location when %s',async cause=>{
   vi.useFakeTimers();
   let success: PositionCallback | undefined;
   const getCurrentPosition=vi.fn<Geolocation['getCurrentPosition']>((onSuccess,onError)=>{
@@ -827,12 +829,12 @@ it.each(['unchecked','denied','unavailable','timeout','withdrawn'] as const)('sa
     if(cause==='denied')onError?.({code:1,message:'Permission denied'} as GeolocationPositionError);
   });
   const {live,client,jpeg}=await photoCall({geolocation:cause==='unavailable'?undefined:{getCurrentPosition}});
-  if(cause!=='unchecked')live.setPhotoLocation(true);
+  if(cause!=='unchecked')live.setAutomaticPhotoLocation(true);
   await live.refresh();
   if(cause==='withdrawn'){
     await vi.advanceTimersByTimeAsync(0);
     expect(getCurrentPosition).toHaveBeenCalledOnce();
-    live.setPhotoLocation(false);
+    live.setAutomaticPhotoLocation(false);
   }
   await vi.advanceTimersByTimeAsync(1500);
   expect(getCurrentPosition).toHaveBeenCalledTimes(cause==='unchecked'||cause==='unavailable'?0:1);

@@ -79,8 +79,8 @@ export interface CaltraChatPresentationProps {
   getContext?: () => CaltraMessageContext | undefined;
   /** Normalize JPEG and HEIC photos before staging their upload. */
   photoUpload?: CaltraPhotoUploadOptions;
-  /** Show opt-in controls for Live and gallery photo location when the API supports them. Defaults to false. */
-  photoLocation?: boolean;
+  /** Use opt-in controls (`true`) or browser permissions (`"automatic"`) with a compatible API. Defaults to false. */
+  photoLocation?: boolean | "automatic";
   /** Defaults to `auto`. Fetching is disclosure-owned; `hidden` opens no reasoning stream. */
   reasoningDisplay?: CaltraReasoningDisplay;
   /** Defaults to count for a chat-owned runtime. Custom Tool renderers use summary. */
@@ -144,8 +144,14 @@ function ChatSession(props: CaltraChatProps) {
   }, [session, props.runtime]);
   const snapshot = useSyncExternalStore(session.subscribe, session.getSnapshot, session.getSnapshot);
   const turnActivity = !components.Message && !components.Reasoning && !components.Tool;
-  const photoLocationSupported = props.photoLocation === true && snapshot.attachmentsEnabled === true && snapshot.photoLocationEnabled === true;
-  const photoLocationEnabled = photoLocationSupported && !hidden;
+  const photoLocationSupported = !!props.photoLocation && snapshot.attachmentsEnabled === true && snapshot.photoLocationEnabled === true;
+  const photoLocationEnabled = photoLocationSupported && !hidden && props.photoLocation === true;
+  const automaticPhotoLocation = photoLocationSupported && !hidden && props.photoLocation === "automatic";
+  useLayoutEffect(() => {
+    if (!automaticPhotoLocation) return;
+    session.live?.setAutomaticPhotoLocation(true);
+    return () => session.live?.setAutomaticPhotoLocation(false);
+  }, [session, automaticPhotoLocation]);
   const galleryConsent = useRef(false);
   const [galleryLocationChecked, setGalleryLocationChecked] = useState(false);
   const changeGalleryLocation = useCallback((checked: boolean) => {
@@ -163,7 +169,7 @@ function ChatSession(props: CaltraChatProps) {
   }, [session, photoLocationEnabled, changeGalleryLocation]);
   const runtime = useAssistantUiRuntime(session, { getContext: props.getContext, initializing: props.initializing,
     questionParts: true, compactionParts: true, turnActivity,
-    photoUpload: props.photoUpload ?? (photoLocationSupported ? {} : undefined), takePhotoLocationConsent });
+    photoUpload: props.photoUpload ?? (photoLocationSupported ? {} : undefined), takePhotoLocationConsent, automaticPhotoLocation });
   const labels = useMemo(() => ({ ...defaultCaltraChatLabels, ...(props.locale === "it" ? italian : {}), ...props.labels }), [props.labels, props.locale]);
   const resolvedTheme = typeof theme === "string" ? caltraThemes[theme] : theme;
   const [content, setContent] = useState<HTMLDivElement | null>(null);

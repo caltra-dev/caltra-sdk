@@ -41,6 +41,7 @@ export class CaltraLivePhotoCapture {
   private snapshot: CaltraLivePhotoCaptureSnapshot | null = null;
   private clearPreview?: ReturnType<typeof setTimeout>;
   private locationConsent?: AbortController;
+  private automaticLocation?: AbortController;
 
   constructor(private readonly handlers: {
     track: () => MediaStreamTrack | undefined;
@@ -57,6 +58,15 @@ export class CaltraLivePhotoCapture {
     else {
       this.locationConsent?.abort();
       this.locationConsent = undefined;
+    }
+  }
+
+  /** Host configuration survives call cleanup. Each lookup still belongs to one shutter. */
+  setAutomaticLocation(enabled: boolean): void {
+    if (enabled) this.automaticLocation ??= new AbortController();
+    else {
+      this.automaticLocation?.abort();
+      this.automaticLocation = undefined;
     }
   }
 
@@ -154,7 +164,7 @@ export class CaltraLivePhotoCapture {
     try {
       signal.throwIfAborted();
       const blob = await this.handlers.read(capture.track, signal, () => {
-        const consent = this.locationConsent?.signal;
+        const consent = this.automaticLocation?.signal ?? this.locationConsent?.signal;
         if (!consent || signal.aborted) return;
         const shutterTime = Date.now();
         // Reserve time for staging and uploading the still regardless of the location result.
