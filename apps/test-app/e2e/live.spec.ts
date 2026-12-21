@@ -171,6 +171,10 @@ for (const phone of [false, true]) test(`captures a Live photo in the ${phone ? 
   await expect(still).toBeVisible();
   await expect(still).toHaveCSS("animation-name", "caltra-photo-dock");
   await expect.poll(async () => (await still.boundingBox())!.width).toBeLessThan(phone ? 100 : 65);
+  if (phone) {
+    await expect.poll(() => still.evaluate((image: HTMLImageElement) =>
+      Math.abs(image.clientWidth / image.clientHeight - image.naturalWidth / image.naturalHeight))).toBeLessThan(.02);
+  }
   await shot(page, `photo-thumbnail-${viewport}`);
   if (phone) {
     await camera.getByRole("button", { name: "Minimize video" }).click();

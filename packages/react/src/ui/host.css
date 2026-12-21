@@ -204,8 +204,9 @@
 .caltra-chat .caltra-camera-photo[data-layout="fullscreen"] {
   --caltra-photo-edge: calc(max(env(safe-area-inset-left, 0px), env(safe-area-inset-right, 0px)) + 1rem);
   --caltra-photo-bottom: calc(env(safe-area-inset-bottom, 0px) + 6rem);
-  --caltra-photo-width: 5.5rem;
-  --caltra-photo-height: 4.125rem;
+  /* MobileViewfinder crops to the viewport. Shrink both axes by the same fraction. */
+  --caltra-photo-width: 14vw;
+  --caltra-photo-height: 14dvh;
 }
 
 .caltra-chat .caltra-camera-photo[data-layout="minimized"] {
