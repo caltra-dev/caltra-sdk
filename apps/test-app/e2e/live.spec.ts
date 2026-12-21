@@ -193,7 +193,11 @@ for (const phone of [false, true]) test(`captures a Live photo in the ${phone ? 
   await expect(still).toBeVisible();
   await expect(still).toHaveCSS("animation-name", "none");
   expect(stages).toBe(2);
+  // Let the final Live state refresh reach the stub and drain any in-flight fixtures before teardown.
+  photo = undefined;
   await (phone ? camera : page).getByRole("button", { name: "End the call" }).click();
+  await expect(page.getByRole("button", { name: "Start Live", exact: true })).toBeEnabled();
+  await page.unrouteAll({ behavior: "wait" });
   expect(browserErrors).toEqual([]);
 });
 
