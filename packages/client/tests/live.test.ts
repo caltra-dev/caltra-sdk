@@ -1,6 +1,7 @@
 import {afterEach,beforeEach,expect,it,vi} from 'vitest';
 import {CaltraLive,LiveResponseSchema,type CaltraLiveOwner,type CaltraLiveResponse} from '../src/live.js';
 import {CaltraClient} from '../src/client.js';
+import {CaltraApiError} from '../src/error.js';
 import {CaltraLiveDisconnectSchema} from '../src/live_disconnect.js';
 import {LiveDiagnosticReportSchema} from '../src/live_diagnostics.js';
 import type {CaltraLiveStartupReport} from '../src/live_startup.js';
@@ -613,6 +614,9 @@ it('meters the louder voice and keeps measuring replies with a muted microphone'
 
 class CameraTrack extends EventTarget {
   stop=vi.fn();
+  enabled=true;
+  muted=false;
+  readyState='live';
   get stream() { return {getTracks:()=>[this],getVideoTracks:()=>[this]}; }
 }
 
@@ -622,6 +626,187 @@ function videoTransport(video=true) {
   client.startLiveConnection.mockImplementation(async(_session,owner)=>({connection:connection(owner),sdp_answer:'answer',video}));
   return client;
 }
+
+const photoId='40000000-0000-4000-8000-000000000002';
+const photoAttachmentId='40000000-0000-4000-8000-000000000003';
+
+async function photoCall({share=true, countdown=0, expires=15000}: {share?:boolean; countdown?:number; expires?:number}={}) {
+  const front=new CameraTrack(),back=new CameraTrack();
+  const getUserMedia=vi.fn(async(constraints:MediaStreamConstraints)=>constraints.video
+    ? (typeof constraints.video==='object'&&typeof constraints.video.facingMode==='object'?back:front).stream
+    : stream);
+  vi.stubGlobal('navigator',{mediaDevices:{getUserMedia,enumerateDevices:async()=>[{kind:'videoinput'},{kind:'videoinput'}]}});
+  const jpeg=new Blob([new Uint8Array([255,216,255,217])],{type:'image/jpeg'});
+  const video={srcObject:null,videoWidth:640,videoHeight:480,readyState:2,play:vi.fn(async()=>{}),pause:vi.fn()};
+  const drawImage=vi.fn();
+  const toBlob=vi.fn((resolve:(blob:Blob|null)=>void)=>resolve(jpeg));
+  const canvas={width:0,height:0,getContext:()=>({drawImage}),toBlob};
+  const createElement=vi.fn((tag:string)=>tag==='canvas'?canvas:video);
+  const document=Object.assign(new EventTarget(),{visibilityState:'visible',createElement});
+  vi.stubGlobal('document',document);
+  const client={...videoTransport(),
+    completeLivePhotoCapture:vi.fn<CaltraClient['completeLivePhotoCapture']>(async()=>{}),
+    uploadLivePhoto:vi.fn<CaltraClient['uploadLivePhoto']>(async()=>photoAttachmentId),
+    removeAttachment:vi.fn<CaltraClient['removeAttachment']>(async()=>({id:photoAttachmentId})),
+  };
+  const live=new CaltraLive(client,sessionId,()=>{});
+  await live.refresh();await live.start();Peer.current.event('session.started');
+  if(share)await live.startVideo();
+  const owner=live.owner!;
+  const photo_capture={id:photoId,filename:'live-photo.jpg',countdown_seconds:countdown,expires_at:new Date(Date.now()+expires).toISOString()};
+  const response:CaltraLiveResponse={enabled:true,connection:{...connection(owner),photo_capture}};
+  client.getLiveConnection.mockResolvedValue(response);
+  return {live,client,owner,response,document,video,jpeg,createElement,drawImage,toBlob,getUserMedia,front};
+}
+
+it.each([0,2])('takes one still from the shared camera after %s seconds and holds its JPEG preview briefly',async countdown=>{
+  vi.useFakeTimers();
+  const {live,client,owner,video,jpeg,drawImage,toBlob,getUserMedia}=await photoCall({countdown});
+  await live.refresh();
+  await live.refresh();
+  if(countdown){
+    expect(live.getSnapshot().photoCapture?.remaining).toBe(countdown);
+    await vi.advanceTimersByTimeAsync(countdown*1000-1);
+    expect(drawImage).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+  }
+  await vi.advanceTimersByTimeAsync(0);
+  expect(client.getLiveConnection).toHaveBeenLastCalledWith(sessionId,undefined,owner);
+  expect(drawImage).toHaveBeenCalledExactlyOnceWith(video,0,0,640,480);
+  expect(toBlob).toHaveBeenCalledExactlyOnceWith(expect.any(Function),'image/jpeg',0.9);
+  expect(video.srcObject).toBeNull();
+  expect(getUserMedia).toHaveBeenCalledTimes(2);
+  expect(client.uploadLivePhoto).toHaveBeenCalledExactlyOnceWith(sessionId,'live-photo.jpg',jpeg,expect.any(AbortSignal));
+  expect(client.completeLivePhotoCapture).toHaveBeenCalledExactlyOnceWith(sessionId,owner,photoId,{attachment_id:photoAttachmentId});
+  const snapshot=live.getSnapshot().photoCapture;
+  expect(snapshot).toMatchObject({id:photoId,remaining:0,status:'saved'});
+  expect(await (await fetch(snapshot!.previewUrl!)).text()).toBe(await jpeg.text());
+  await vi.advanceTimersByTimeAsync(3000);
+  expect(live.getSnapshot().photoCapture).toBeNull();
+  await expect(fetch(snapshot!.previewUrl!)).rejects.toThrow();
+  await live.stop();
+});
+
+it.each(['user','visibility','camera off','switch','track ended','call stop'] as const)('cancels a countdown on %s without taking or uploading a photo',async cause=>{
+  vi.useFakeTimers();
+  const {live,client,owner,document,createElement,front}=await photoCall({countdown:3});
+  await live.refresh();
+  expect(live.getSnapshot().photoCapture).toMatchObject({id:photoId,remaining:3,status:'countdown'});
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(live.getSnapshot().photoCapture?.remaining).toBe(2);
+  if(cause==='user')live.cancelPhotoCapture();
+  if(cause==='visibility'){document.visibilityState='hidden';document.dispatchEvent(new Event('visibilitychange'));}
+  if(cause==='camera off')live.stopVideo();
+  if(cause==='switch')await live.switchCamera();
+  if(cause==='track ended')front.dispatchEvent(new Event('ended'));
+  if(cause==='call stop')await live.stop();
+  await live.refresh();
+  await vi.advanceTimersByTimeAsync(3000);
+  expect(live.getSnapshot().photoCapture).toBeNull();
+  expect(createElement).not.toHaveBeenCalled();
+  expect(client.uploadLivePhoto).not.toHaveBeenCalled();
+  expect(client.completeLivePhotoCapture).toHaveBeenCalledExactlyOnceWith(sessionId,owner,photoId,{error:'cancelled'});
+  if(cause!=='call stop')await live.stop();
+});
+
+it('declines a photo with the camera off and ignores expired or nonowned requests',async()=>{
+  const {live,client,owner,response,getUserMedia}=await photoCall({share:false});
+  const other=new CaltraLive(client,sessionId,()=>{});
+  await other.refresh();
+  expect(client.completeLivePhotoCapture).not.toHaveBeenCalled();
+  client.getLiveConnection.mockResolvedValueOnce({enabled:true,connection:{...connection(owner),
+    photo_capture:{...response.connection!.photo_capture!,expires_at:new Date(Date.now()-1).toISOString()}}});
+  await live.refresh();
+  expect(client.completeLivePhotoCapture).not.toHaveBeenCalled();
+  await live.refresh();
+  expect(client.completeLivePhotoCapture).toHaveBeenCalledExactlyOnceWith(sessionId,owner,photoId,{error:'camera_unavailable'});
+  expect(client.uploadLivePhoto).not.toHaveBeenCalled();
+  expect(getUserMedia).toHaveBeenCalledOnce();
+  await live.stop();
+});
+
+it('aborts an upload on camera stop and discards a finalized result arriving after cancellation',async()=>{
+  const {live,client,owner}=await photoCall();
+  let finish!: (id:string)=>void;
+  client.uploadLivePhoto.mockImplementation(()=>new Promise(resolve=>{finish=resolve;}));
+  await live.refresh();
+  await vi.waitFor(()=>expect(client.uploadLivePhoto).toHaveBeenCalledOnce());
+  const signal=client.uploadLivePhoto.mock.calls[0]![3];
+  live.stopVideo();
+  expect(signal.aborted).toBe(true);
+  finish(photoAttachmentId);
+  await vi.waitFor(()=>expect(client.removeAttachment).toHaveBeenCalledExactlyOnceWith(sessionId,photoAttachmentId));
+  expect(client.completeLivePhotoCapture).toHaveBeenCalledExactlyOnceWith(sessionId,owner,photoId,{error:'cancelled'});
+  await live.stop();
+});
+
+it.each(['saved','unconfirmed'] as const)('retries an ambiguous acknowledgement with the same attachment and reports %s',async status=>{
+  vi.useFakeTimers();
+  const {live,client,owner}=await photoCall({expires:1000});
+  let timeOut!:()=>void;
+  client.completeLivePhotoCapture.mockImplementationOnce(()=>new Promise((_resolve,reject)=>{
+    timeOut=()=>reject(new DOMException('Acknowledgement timed out','TimeoutError'));
+  }));
+  if(status==='unconfirmed')client.completeLivePhotoCapture.mockRejectedValueOnce(new TypeError('Network connection lost'));
+  await live.refresh();
+  await vi.advanceTimersByTimeAsync(1001);
+  expect(live.getSnapshot().photoCapture?.status).toBe('saving');
+  timeOut();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(live.getSnapshot().photoCapture).toMatchObject({status,previewUrl:expect.stringMatching(/^blob:/)});
+  const acknowledgement=[sessionId,owner,photoId,{attachment_id:photoAttachmentId}];
+  expect(client.completeLivePhotoCapture.mock.calls).toEqual([acknowledgement,acknowledgement]);
+  expect(client.uploadLivePhoto).toHaveBeenCalledOnce();
+  expect(client.removeAttachment).not.toHaveBeenCalled();
+  await live.stop();
+});
+
+it('cleans up a draft after a definite rejection of the first acknowledgement',async()=>{
+  const {live,client,owner}=await photoCall();
+  client.completeLivePhotoCapture.mockRejectedValueOnce(await CaltraApiError.fromResponse(new Response(null,{status:409})));
+  await live.refresh();
+  await vi.waitFor(()=>expect(live.getSnapshot().photoCapture?.status).toBe('failed'));
+  expect(client.completeLivePhotoCapture).toHaveBeenCalledExactlyOnceWith(sessionId,owner,photoId,{attachment_id:photoAttachmentId});
+  expect(client.removeAttachment).toHaveBeenCalledExactlyOnceWith(sessionId,photoAttachmentId);
+  await live.stop();
+});
+
+it('authorizes Live photo state and completion while uploading the JPEG with only signed storage headers',async()=>{
+  const owner={connectionId:'40000000-0000-4000-8000-000000000004',controlToken:'a'.repeat(64)};
+  const pending={id:photoId,filename:'live-photo.jpg',countdown_seconds:2,expires_at:new Date(Date.now()+15000).toISOString()};
+  const jpeg=new Blob(['jpeg-bytes'],{type:'image/jpeg'});
+  const uploadUrl='https://uploads.example.test/staged-photo';
+  const fetch=vi.fn<typeof globalThis.fetch>(async(input,init)=>{
+    const url=String(input);
+    if(url.endsWith('/auth/authenticate'))return Response.json({client_token:'token',expires_at:new Date(Date.now()+600000).toISOString(),refresh_after:new Date(Date.now()+500000).toISOString()});
+    if(url.endsWith('/live'))return Response.json({enabled:true,connection:{...connection(owner),photo_capture:pending}});
+    if(url.endsWith('/attachments'))return Response.json({attachment:{id:photoAttachmentId,...JSON.parse(String(init?.body))},url:uploadUrl,headers:[{name:'Content-Type',value:'image/jpeg'}]});
+    if(url===uploadUrl)return new Response(null,{status:200});
+    if(url.endsWith('/finalize'))return Response.json({id:photoAttachmentId});
+    if(url.endsWith(`/photo-captures/${photoId}`))return new Response(null,{status:204});
+    throw new Error(`Unexpected request to ${url}`);
+  });
+  const client=new CaltraClient({apiUrl:'https://api.example.test',authorizationCodeProvider:async()=>'code',fetch});
+  expect((await client.getLiveConnection(sessionId,undefined,owner)).connection?.photo_capture).toEqual(pending);
+  const id=await client.uploadLivePhoto(sessionId,pending.filename,jpeg,new AbortController().signal);
+  await client.completeLivePhotoCapture(sessionId,owner,photoId,{attachment_id:id});
+  const calls=fetch.mock.calls.filter(([url])=>!String(url).endsWith('/auth/authenticate'));
+  expect(calls.map(([url,init])=>[new URL(String(url)).pathname,init?.method??'GET'])).toEqual([
+    [`/client/v1/sessions/${sessionId}/live`,'GET'],
+    [`/client/v1/sessions/${sessionId}/attachments`,'POST'],
+    ['/staged-photo','PUT'],
+    [`/client/v1/sessions/${sessionId}/attachments/${photoAttachmentId}/finalize`,'POST'],
+    [`/client/v1/sessions/${sessionId}/live/${owner.connectionId}/photo-captures/${photoId}`,'POST'],
+  ]);
+  for(const init of [calls[0]![1],calls[4]![1]]){
+    const headers=new Headers(init?.headers);
+    expect(headers.get('x-caltra-live-connection-id')).toBe(owner.connectionId);
+    expect(headers.get('x-caltra-live-control-token')).toBe(owner.controlToken);
+  }
+  expect(JSON.parse(String(calls[1]![1]?.body))).toEqual({name:pending.filename,media_type:'image/jpeg',size_bytes:jpeg.size});
+  expect(calls[2]![1]).toMatchObject({body:jpeg,headers:{'Content-Type':'image/jpeg'}});
+  expect(JSON.parse(String(calls[4]![1]?.body))).toEqual({attachment_id:photoAttachmentId});
+});
 
 it('preserves the first WebRTC signal and camera state across a racing server failure and cleanup',async()=>{
   const camera=new CameraTrack(),client=videoTransport(),report=vi.fn();

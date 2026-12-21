@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { CaltraApiError } from './error.js';
 import type { CaltraLiveOwner } from './live.js';
 
 export const LivePhotoCaptureSchema = z.object({
@@ -17,7 +18,7 @@ export interface CaltraLivePhotoCaptureSnapshot {
   id: string;
   remaining: number;
   previewUrl?: string;
-  status: 'countdown' | 'saving' | 'saved' | 'failed';
+  status: 'countdown' | 'saving' | 'saved' | 'failed' | 'unconfirmed';
 }
 
 interface Capture {
@@ -132,29 +133,57 @@ export class CaltraLivePhotoCapture {
     const { id, filename } = capture.request;
     const { signal } = capture.controller;
     let error: 'capture_failed' | 'upload_failed' = 'capture_failed';
-    let attachmentId: string | undefined;
+    let previewUrl: string;
+    let attachmentId: string;
     this.publish({ id, remaining: 0, status: 'saving' });
     try {
       signal.throwIfAborted();
       const blob = await this.handlers.read(capture.track, signal);
       if (!this.canContinue(capture)) return;
-      const previewUrl = URL.createObjectURL(blob);
+      previewUrl = URL.createObjectURL(blob);
       this.publish({ id, remaining: 0, previewUrl, status: 'saving' });
       error = 'upload_failed';
       signal.throwIfAborted();
       attachmentId = await this.handlers.upload(filename, blob, signal);
-      if (!this.canContinue(capture)) return;
-      capture.submitting = true;
-      await this.handlers.report(capture.owner, id, { attachment_id: attachmentId });
-      if (this.capture === capture) this.finish(capture, { id, remaining: 0, previewUrl, status: 'saved' });
     } catch {
       if (this.capture === capture) {
         void this.handlers.report(capture.owner, id, { error }).catch(() => undefined);
         this.finish(capture, { id, remaining: 0, status: 'failed' });
       }
-    } finally {
-      // Once a completion is in flight it can have attached the JPEG even if the response was lost.
-      if (attachmentId && !capture.submitting) void this.handlers.discard(attachmentId).catch(() => undefined);
+      return;
+    }
+
+    if (!this.canContinue(capture)) {
+      void this.handlers.discard(attachmentId).catch(() => undefined);
+      return;
+    }
+    capture.submitting = true;
+    // A confirmation can arrive after the request expires. The server still checks whether it can publish.
+    clearTimeout(capture.expiry);
+    const status = await this.acknowledge(capture, attachmentId);
+    if (status === 'failed') void this.handlers.discard(attachmentId).catch(() => undefined);
+    if (this.capture === capture) {
+      this.finish(capture, { id, remaining: 0, status, ...(status === 'failed' ? {} : { previewUrl }) });
+    }
+  }
+
+  private async acknowledge(capture: Capture, attachmentId: string): Promise<'saved' | 'failed' | 'unconfirmed'> {
+    const report = () => this.handlers.report(capture.owner, capture.request.id, { attachment_id: attachmentId });
+    try {
+      await report();
+      return 'saved';
+    } catch (error) {
+      if (error instanceof CaltraApiError && error.status >= 400 && error.status < 500 && error.status !== 408) return 'failed';
+    }
+
+    // A timeout, connection loss or gateway failure can follow publication. Repeating the same
+    // attachment acknowledgement is idempotent. Any other result could conflict with it.
+    if (this.capture !== capture) return 'unconfirmed';
+    try {
+      await report();
+      return 'saved';
+    } catch {
+      return 'unconfirmed';
     }
   }
 

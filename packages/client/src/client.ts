@@ -38,6 +38,7 @@ const pendingInputAccept = "application/vnd.caltra.pending-input+json";
 // the preflight of every Live request, so the API must be deployed before this SDK is released.
 const liveTransportsHeader = "x-caltra-live-transports";
 const liveTransports = "webrtc, relay";
+const liveStartCapabilities = `${liveTransports}, photo-capture-v1`;
 const PageSchema = <T extends z.ZodType>(item: T) => z.object({
   data: z.array(item),
   next_cursor: z.string().nullable(),
@@ -342,12 +343,12 @@ export class CaltraClient {
   }
   async startLiveConnection(sessionId: string, owner: CaltraLiveOwner, sdp: string, signal?: AbortSignal, onRequestSent?: () => void) {
     return this.request(`/sessions/${encodeURIComponent(sessionId)}/live`,LiveResponseSchema,{method:'POST',signal:signal?AbortSignal.any([signal,AbortSignal.timeout(25000)]):AbortSignal.timeout(25000),
-      headers:{'content-type':'application/json','x-caltra-live-control-token':owner.controlToken,[liveTransportsHeader]:liveTransports},body:JSON.stringify({connection_id:owner.connectionId,sdp_offer:sdp})},onRequestSent);
+      headers:{'content-type':'application/json','x-caltra-live-control-token':owner.controlToken,[liveTransportsHeader]:liveStartCapabilities},body:JSON.stringify({connection_id:owner.connectionId,sdp_offer:sdp})},onRequestSent);
   }
   /** Reserves a relay call (Gemini Live). The response names the relay WebSocket path to attach to. */
   async startLiveRelay(sessionId: string, owner: CaltraLiveOwner, signal?: AbortSignal, onRequestSent?: () => void) {
     return this.request(`/sessions/${encodeURIComponent(sessionId)}/live`,LiveResponseSchema,{method:'POST',signal:signal?AbortSignal.any([signal,AbortSignal.timeout(25000)]):AbortSignal.timeout(25000),
-      headers:{'content-type':'application/json','x-caltra-live-control-token':owner.controlToken,[liveTransportsHeader]:liveTransports},body:JSON.stringify({connection_id:owner.connectionId,transport:'relay'})},onRequestSent);
+      headers:{'content-type':'application/json','x-caltra-live-control-token':owner.controlToken,[liveTransportsHeader]:liveStartCapabilities},body:JSON.stringify({connection_id:owner.connectionId,transport:'relay'})},onRequestSent);
   }
   /**
    * Resolves the relay WebSocket URL and a current access token for its first (auth) message.

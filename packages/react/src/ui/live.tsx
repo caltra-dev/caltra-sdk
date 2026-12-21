@@ -1,5 +1,5 @@
 "use client";
-import { createContext, useContext, useSyncExternalStore, type ComponentType } from 'react';
+import { createContext, useCallback, useContext, useRef, useSyncExternalStore, type ComponentType } from 'react';
 import type { CaltraLive, CaltraLiveVideoError } from '@caltra/client';
 import { AudioLinesIcon, LoaderCircleIcon } from 'lucide-react';
 import { TooltipIconButton } from './upstream/components/assistant-ui/elements/tooltip-icon-button.js';
@@ -42,6 +42,14 @@ export function CaltraCallPanel() {
 function LivePanel({live,labels}:{live:CaltraLive;labels?:CaltraChatLabels}) {
   const state=useSyncExternalStore(live.subscribe,live.getSnapshot,live.getSnapshot);
   const mobile=useMobileCamera();
+  const cancelPhoto=useCallback(()=>live.cancelPhotoCapture(),[live]);
+  // Resizing or expanding the camera remounts the viewfinder, but the shot only flashes once.
+  const animatedPhoto=useRef<string|null>(null);
+  const claimPhotoAnimation=useCallback((captureId:string)=>{
+    if(animatedPhoto.current===captureId)return false;
+    animatedPhoto.current=captureId;
+    return true;
+  },[]);
   // Camera problems are a brief tooltip on the video button, not a notice in the chat. Only a runtime
   // that stops accepting video removes the button, so that one case keeps a notice.
   const videoNotice=state.videoError&&state.videoError!=='rejected'?cameraText(labels,state.videoError):null;
@@ -51,7 +59,7 @@ function LivePanel({live,labels}:{live:CaltraLive;labels?:CaltraChatLabels}) {
     {mobile&&state.videoStream&&state.status==='active'&&
       <MobileCamera live={live} stream={state.videoStream} notice={videoNotice} muted={state.muted}
         canSwitchCamera={state.canSwitchCamera} cameraZoom={state.cameraZoom} playbackBlocked={state.playbackBlocked}
-        photoCapture={state.photoCapture}/>}
+        photoCapture={state.photoCapture} claimPhotoAnimation={claimPhotoAnimation}/>}
     {(state.status==='connecting'||state.status==='active')&&<VoiceConversation mode={state.status==='active'?(state.speaking?'speaking':'listening'):'connecting'}
         showStatusText={false} layout="composer"
         amplitude={state.amplitude} transcript={state.transcript} muted={state.muted}
@@ -62,7 +70,7 @@ function LivePanel({live,labels}:{live:CaltraLive;labels?:CaltraChatLabels}) {
         onToggleVideo={state.status==='active'?()=>{if(state.video==='off')void live.startVideo();else live.stopVideo();}:undefined}
         videoStream={mobile&&state.status==='active'?null:state.videoStream}
         previewOverlay={!mobile&&state.videoStream&&<CameraPhotoFeedback layout="compact" capture={state.photoCapture}
-          onCancel={()=>live.cancelPhotoCapture()}/>}
+          onCancel={cancelPhoto} claimAnimation={claimPhotoAnimation}/>}
         onSwitchCamera={state.canSwitchCamera?()=>{void live.switchCamera();}:undefined}
         videoNotice={videoNotice} videoBlocked={state.videoError==='not-found'}/>}
     {state.videoError==='rejected'&&<div className="caltra-chat__connection" role="status">{cameraText(labels,'rejected')}</div>}

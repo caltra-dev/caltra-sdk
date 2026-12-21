@@ -42,9 +42,9 @@ function magnification(start: Pinch, span: number, min: number, max: number) {
 
 /** Only re-render for camera and control changes. The call's audio meter updates every frame. */
 export const MobileCamera = memo(function MobileCamera({
-  live, stream, notice, muted, cameraZoom: zoom, canSwitchCamera, playbackBlocked, photoCapture,
+  live, stream, notice, muted, cameraZoom: zoom, canSwitchCamera, playbackBlocked, photoCapture, claimPhotoAnimation,
 }: Pick<CaltraLiveSnapshot, "muted" | "cameraZoom" | "canSwitchCamera" | "playbackBlocked" | "photoCapture"> & {
-  live: CaltraLive; stream: MediaStream; notice: string | null;
+  live: CaltraLive; stream: MediaStream; notice: string | null; claimPhotoAnimation: (captureId: string) => boolean;
 }) {
   const t = useThreadText();
   const [minimized, setMinimized] = useState(false);
@@ -95,7 +95,8 @@ export const MobileCamera = memo(function MobileCamera({
         <video ref={video} muted playsInline autoPlay aria-label={t("Your camera")} className="size-full object-contain" />
         <Maximize2Icon className="absolute right-1 bottom-1 size-6 rounded-full bg-black/65 p-1 text-white" />
       </Button>
-      <CameraPhotoFeedback layout="minimized" capture={photoCapture} onCancel={() => live.cancelPhotoCapture()} />
+      <CameraPhotoFeedback layout="minimized" capture={photoCapture}
+        onCancel={() => live.cancelPhotoCapture()} claimAnimation={claimPhotoAnimation} />
     </div>
   );
 
@@ -111,7 +112,8 @@ export const MobileCamera = memo(function MobileCamera({
       <video ref={video} muted playsInline autoPlay aria-label={t("Your camera")}
         className="absolute inset-0 size-full object-contain" style={{ touchAction: zoom ? "none" : "auto" }}
         onTouchStart={start} onTouchMove={move} onTouchEnd={reset} onTouchCancel={reset} />
-      <CameraPhotoFeedback layout="fullscreen" capture={photoCapture} onCancel={() => live.cancelPhotoCapture()} />
+      <CameraPhotoFeedback layout="fullscreen" capture={photoCapture}
+        onCancel={() => live.cancelPhotoCapture()} claimAnimation={claimPhotoAnimation} />
       <div className="caltra-camera-overlay">
         <div className="flex items-center justify-between gap-2">
           <Button type="button" size="icon" aria-label={t("Minimize video")} className={control}

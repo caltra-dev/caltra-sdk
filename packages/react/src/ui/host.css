@@ -202,7 +202,7 @@
 }
 
 .caltra-chat .caltra-camera-photo[data-layout="fullscreen"] {
-  --caltra-photo-edge: calc(env(safe-area-inset-left, 0px) + 1rem);
+  --caltra-photo-edge: calc(max(env(safe-area-inset-left, 0px), env(safe-area-inset-right, 0px)) + 1rem);
   --caltra-photo-bottom: calc(env(safe-area-inset-bottom, 0px) + 6rem);
   --caltra-photo-width: 5.5rem;
   --caltra-photo-height: 4.125rem;
@@ -277,6 +277,9 @@
 }
 
 .caltra-chat .caltra-camera-photo__shutter:not([data-loaded]) { visibility: hidden; }
+.caltra-chat [data-layout="fullscreen"] .caltra-camera-photo__still,
+.caltra-chat [data-layout="minimized"] .caltra-camera-photo__still { object-fit: contain; }
+
 .caltra-chat .caltra-camera-photo__status {
   position: absolute;
   inset-block-start: var(--caltra-photo-edge);
@@ -295,12 +298,9 @@
 
 /* Start with the same object fitting as the self-view, then shrink the actual still to its dock. */
 @media (prefers-reduced-motion: no-preference) {
-  .caltra-chat .caltra-camera-photo__shutter[data-loaded] .caltra-camera-photo__still {
+  .caltra-chat .caltra-camera-photo__shutter[data-animate] .caltra-camera-photo__still {
     animation: caltra-photo-dock 480ms cubic-bezier(.18, .8, .31, 1) 55ms backwards;
   }
-
-  .caltra-chat [data-layout="fullscreen"] .caltra-camera-photo__still,
-  .caltra-chat [data-layout="minimized"] .caltra-camera-photo__still { object-fit: contain; }
 
   .caltra-chat .caltra-camera-photo__flash {
     background: white;

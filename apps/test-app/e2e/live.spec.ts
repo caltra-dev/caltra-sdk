@@ -60,6 +60,139 @@ test("runs a stub Gemini Live call with camera and keeps voice controls independ
   await expect(composer.getByRole("button", { name: "Start Live", exact: true })).toBeEnabled();
 });
 
+for (const phone of [false, true]) test(`captures a Live photo in the ${phone ? "phone camera" : "desktop preview"}`, async ({ page }) => {
+  test.skip(process.env.CALTRA_DEMO_MODE === "real", "Uses the local stub relay.");
+  await page.setViewportSize(phone ? { width: 390, height: 844 } : { width: 1280, height: 800 });
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  const sessionId = session.split("=")[1]!;
+  const attachmentId = crypto.randomUUID();
+  const viewport = phone ? "phone" : "desktop";
+  const browserErrors: string[] = [];
+  page.on("pageerror", error => browserErrors.push(error.message));
+  let photo: { id: string; expires_at: string; countdown_seconds: number; filename: string } | undefined;
+  let stages = 0;
+
+  // Simulate the server's photo hint while leaving Live startup, relay, and the camera on their normal path.
+  await page.addInitScript(() => {
+    const fetch = window.fetch.bind(window);
+    window.fetch = (input, init) => {
+      const url = new URL(input instanceof Request ? input.url : String(input), location.href);
+      if (!/\/sessions\/[^/]+\/events$/u.test(url.pathname)) return fetch(input, init);
+      const signal = init?.signal ?? (input instanceof Request ? input.signal : undefined);
+      if (signal?.aborted) return Promise.reject(signal.reason);
+      let unsubscribe: () => void;
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          const encoder = new TextEncoder();
+          const send = (event: Event) => controller.enqueue(encoder.encode((event as CustomEvent<string>).detail));
+          const abort = () => { unsubscribe(); controller.close(); };
+          unsubscribe = () => {
+            window.removeEventListener("test-live-photo-event", send);
+            signal?.removeEventListener("abort", abort);
+          };
+          controller.enqueue(encoder.encode(": connected\n\n"));
+          window.addEventListener("test-live-photo-event", send);
+          signal?.addEventListener("abort", abort, { once: true });
+        },
+        cancel() { unsubscribe(); },
+      });
+      return Promise.resolve(new Response(stream, { headers: {
+        "content-type": "text/event-stream", "x-caltra-session-bootstrap": "1",
+      } }));
+    };
+  });
+  await page.route("**/live", async route => {
+    if (route.request().method() !== "GET" || !photo) return route.continue();
+    const pending = photo;
+    const response = await route.fetch();
+    const view = await response.json();
+    if (!view.connection) return route.fulfill({ response });
+    expect(route.request().headers()["x-caltra-live-connection-id"]).toBe(view.connection.id);
+    return route.fulfill({ response, json: { ...view, connection: { ...view.connection, photo_capture: pending } } });
+  });
+  await page.route("**/sessions/*/attachments", async route => {
+    if (route.request().method() !== "POST") return route.continue();
+    stages++;
+    const input = route.request().postDataJSON();
+    expect(input).toMatchObject({ name: "Live photo.jpg", media_type: "image/jpeg", size_bytes: expect.any(Number) });
+    await route.fulfill({ status: 201, json: {
+      attachment: { id: attachmentId, ...input },
+      url: new URL("/test-live-photo-upload", route.request().url()).href,
+      headers: [{ name: "content-type", value: "image/jpeg" }],
+    } });
+  });
+  await page.route("**/test-live-photo-upload", async route => {
+    expect(route.request().method()).toBe("PUT");
+    expect(route.request().postDataBuffer()?.subarray(0, 2)).toEqual(Buffer.from([0xff, 0xd8]));
+    await route.fulfill({ status: 204 });
+  });
+  await page.route("**/attachments/*/finalize", route => route.fulfill({ json: { id: attachmentId } }));
+  await page.route("**/live/*/photo-captures/*", route => route.fulfill({ status: 204 }));
+
+  await page.goto(session);
+  const started = page.waitForRequest(request => request.method() === "POST" && request.url().endsWith("/live"));
+  await page.getByRole("button", { name: "Start Live", exact: true }).click();
+  const connectionId = (await started).postDataJSON().connection_id;
+  await page.getByRole("button", { name: "Start video" }).click({ timeout: 15_000 });
+  const preview = page.getByLabel("Your camera");
+  await expect(preview).toBeVisible();
+  await expect.poll(() => preview.evaluate((element: HTMLVideoElement) => element.videoWidth)).toBeGreaterThan(0);
+  const camera = phone ? page.getByRole("dialog", { name: "Live camera" }) : page.locator('[data-slot="voice-conversation-preview"]');
+  const count = camera.locator(".caltra-camera-photo__count");
+  const cancel = camera.getByRole("button", { name: "Cancel photo" });
+  const announce = camera.getByRole("status");
+  const still = camera.locator(".caltra-camera-photo__still");
+
+  let revision = 1;
+  const requestPhoto = async (seconds: number) => {
+    photo = { id: crypto.randomUUID(), countdown_seconds: seconds, filename: "Live photo.jpg",
+      expires_at: new Date(Date.now() + 15_000).toISOString() };
+    const data = { session_id: sessionId, connection_id: connectionId, state_revision: ++revision };
+    const completed = page.waitForRequest(`**/photo-captures/${photo.id}`);
+    await page.evaluate(detail => window.dispatchEvent(new CustomEvent("test-live-photo-event", { detail })),
+      `event: session.live.updated\nid: ${photo.id}\ndata: ${JSON.stringify(data)}\n\n`);
+    return { completed };
+  };
+
+  const declined = await requestPhoto(3);
+  await expect(count).toHaveText("3");
+  await shot(page, `photo-countdown-${viewport}`);
+  if (phone) await cancel.click();
+  else await cancel.press("Enter");
+  expect((await declined.completed).postDataJSON()).toEqual({ error: "cancelled" });
+  await expect(cancel).toBeHidden();
+  await expect(still).toBeHidden();
+  expect(stages).toBe(0);
+
+  const delayed = await requestPhoto(3);
+  for (const number of [3, 2, 1]) await expect(count).toHaveText(String(number));
+  expect((await delayed.completed).postDataJSON()).toEqual({ attachment_id: attachmentId });
+  await expect(announce).toHaveText("Photo saved");
+  await expect(still).toBeVisible();
+  await expect(still).toHaveCSS("animation-name", "caltra-photo-dock");
+  await expect.poll(async () => (await still.boundingBox())!.width).toBeLessThan(phone ? 100 : 65);
+  await shot(page, `photo-thumbnail-${viewport}`);
+  if (phone) {
+    await camera.getByRole("button", { name: "Minimize video" }).click();
+    const docked = page.locator('[data-layout="minimized"] .caltra-camera-photo__still');
+    await expect(docked).toBeVisible();
+    await expect(docked).toHaveCSS("animation-name", "none");
+    await page.getByRole("button", { name: "Expand video" }).click();
+  }
+  await expect(still).toBeHidden({ timeout: 5_000 });
+
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  const instant = await requestPhoto(0);
+  expect((await instant.completed).postDataJSON()).toEqual({ attachment_id: attachmentId });
+  await expect(announce).toHaveText("Photo saved");
+  await expect(cancel).toBeHidden();
+  await expect(still).toBeVisible();
+  await expect(still).toHaveCSS("animation-name", "none");
+  expect(stages).toBe(2);
+  await (phone ? camera : page).getByRole("button", { name: "End the call" }).click();
+  expect(browserErrors).toEqual([]);
+});
+
 for (const { source, native } of [
   { source: "bootstrap", native: true },
   { source: "standalone", native: true },

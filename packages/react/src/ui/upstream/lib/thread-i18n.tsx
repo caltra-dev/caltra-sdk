@@ -112,6 +112,7 @@ const italianThreadLabels = {
   "Saving photo…": "Salvataggio foto…",
   "Photo saved": "Foto salvata",
   "Could not save photo": "Impossibile salvare la foto",
+  "Photo save unconfirmed": "Salvataggio foto non confermato",
   "Camera zoom": "Zoom della fotocamera",
   "Reset camera zoom": "Ripristina zoom della fotocamera",
   "Turn the microphone on": "Attiva microfono",
