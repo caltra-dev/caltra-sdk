@@ -62,13 +62,32 @@ function fixture(initiallyRunning = false, includeDetails = true) {
     getSessionToolDetails: vi.fn(async () => ({ ...tool, arguments: { operation: "divide" }, result: "132" })),
   };
   const runtime = new CaltraSessionRuntime(client as never, "activity-session", { toolHistory: "count" });
-  return { client, runtime, complete: () => {
+  return { client, runtime, user, finalAnswer, complete: () => {
     running = false;
     updated.resolve({ event: "session.updated", id: "settled", data: { session_id: "activity-session" } });
   } };
 }
 
 describe("turn activity", () => {
+  it.each([
+    { scenario: "timestamps alone", reasoning: [], hidden: false },
+    { scenario: "a temporary status heading", reasoning: [{ position: 0, text: "**Thinking**" }], hidden: false },
+    { scenario: "hidden reasoning", reasoning: [{ position: 0, text: "Checking the count." }], hidden: true },
+  ])("shows the answer without a duration for $scenario", async ({ reasoning, hidden }) => {
+    const { client, runtime, user, finalAnswer } = fixture();
+    const answer = finalAnswer();
+    answer.turn_activity!.details = { reasoning, tools: [] };
+    client.listSessionMessages.mockResolvedValue({ data: [user, answer], next_cursor: null });
+    await runtime.start();
+    try {
+      render(<CaltraChat runtime={runtime} reasoningDisplay={hidden ? "hidden" : "auto"} />);
+      expect(await screen.findByText(answer.text)).toBeTruthy();
+      expect(screen.queryByText(/Worked for/)).toBeNull();
+      expect(client.getSessionReasoning).not.toHaveBeenCalled();
+      expect(client.listSessionToolSummaries).not.toHaveBeenCalled();
+    } finally { await runtime.stop(); }
+  });
+
   it("opens and reopens settled activity immediately from the transcript", async () => {
     const { client, runtime } = fixture();
     await runtime.start();
