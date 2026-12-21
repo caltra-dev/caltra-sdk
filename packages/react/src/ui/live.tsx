@@ -7,6 +7,7 @@ import { VoiceConversation } from './upstream/components/assistant-ui/elements/v
 import { Button } from './upstream/components/ui/button.js';
 import { defaultCaltraChatLabels, type CaltraChatLabels } from './labels.js';
 import { MobileCamera, useMobileCamera } from './mobile_camera.js';
+import { CameraPhotoFeedback } from './camera_photo_feedback.js';
 
 /** Keeps media state outside assistant-ui's mutually exclusive text/voice execution runtime. */
 export const CaltraLiveContext=createContext<{live?:CaltraLive;Controls?:ComponentType;startWithVideo?:boolean;labels?:CaltraChatLabels}>({});
@@ -49,7 +50,8 @@ function LivePanel({live,labels}:{live:CaltraLive;labels?:CaltraChatLabels}) {
     {state.error&&<div className="caltra-chat__connection" role="alert">{state.error}</div>}
     {mobile&&state.videoStream&&state.status==='active'&&
       <MobileCamera live={live} stream={state.videoStream} notice={videoNotice} muted={state.muted}
-        canSwitchCamera={state.canSwitchCamera} cameraZoom={state.cameraZoom} playbackBlocked={state.playbackBlocked}/>}
+        canSwitchCamera={state.canSwitchCamera} cameraZoom={state.cameraZoom} playbackBlocked={state.playbackBlocked}
+        photoCapture={state.photoCapture}/>}
     {(state.status==='connecting'||state.status==='active')&&<VoiceConversation mode={state.status==='active'?(state.speaking?'speaking':'listening'):'connecting'}
         showStatusText={false} layout="composer"
         amplitude={state.amplitude} transcript={state.transcript} muted={state.muted}
@@ -59,6 +61,8 @@ function LivePanel({live,labels}:{live:CaltraLive;labels?:CaltraChatLabels}) {
         video={state.video==='unavailable'?undefined:state.video}
         onToggleVideo={state.status==='active'?()=>{if(state.video==='off')void live.startVideo();else live.stopVideo();}:undefined}
         videoStream={mobile&&state.status==='active'?null:state.videoStream}
+        previewOverlay={!mobile&&state.videoStream&&<CameraPhotoFeedback layout="compact" capture={state.photoCapture}
+          onCancel={()=>live.cancelPhotoCapture()}/>}
         onSwitchCamera={state.canSwitchCamera?()=>{void live.switchCamera();}:undefined}
         videoNotice={videoNotice} videoBlocked={state.videoError==='not-found'}/>}
     {state.videoError==='rejected'&&<div className="caltra-chat__connection" role="status">{cameraText(labels,'rejected')}</div>}

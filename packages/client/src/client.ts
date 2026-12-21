@@ -1,5 +1,6 @@
 import { OpenSessionQuestionsSchema, QuestionAnswersPartSchema, SessionQuestionBatchSchema, SessionQuestionHistorySchema, type CaltraSessionQuestionAnswer } from "./session_questions.js";
 import { LiveResponseSchema, type CaltraLiveOwner } from "./live.js";
+import type { CaltraLivePhotoCaptureResult } from "./live_photo_capture.js";
 import { LiveDiagnosticReportSchema, type CaltraLiveDiagnosticReport } from "./live_diagnostics.js";
 import { LiveStartupReportSchema, type CaltraLiveStartupReport } from "./live_startup.js";
 import type { CaltraModelChoice } from "./types.js";
@@ -331,9 +332,13 @@ export class CaltraClient {
       });
   }
 
-  async getLiveConnection(sessionId: string, signal?: AbortSignal) {
+  async getLiveConnection(sessionId: string, signal?: AbortSignal, owner?: CaltraLiveOwner) {
     const timeout = AbortSignal.timeout(10000);
-    return this.request(`/sessions/${encodeURIComponent(sessionId)}/live`,LiveResponseSchema,{signal:signal?AbortSignal.any([signal,timeout]):timeout,headers:{[liveTransportsHeader]:liveTransports}});
+    return this.request(`/sessions/${encodeURIComponent(sessionId)}/live`, LiveResponseSchema, {
+      signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+      headers: { [liveTransportsHeader]: liveTransports,
+        ...(owner ? { "x-caltra-live-connection-id": owner.connectionId, "x-caltra-live-control-token": owner.controlToken } : {}) },
+    });
   }
   async startLiveConnection(sessionId: string, owner: CaltraLiveOwner, sdp: string, signal?: AbortSignal, onRequestSent?: () => void) {
     return this.request(`/sessions/${encodeURIComponent(sessionId)}/live`,LiveResponseSchema,{method:'POST',signal:signal?AbortSignal.any([signal,AbortSignal.timeout(25000)]):AbortSignal.timeout(25000),
@@ -357,6 +362,15 @@ export class CaltraClient {
   async stopLiveConnection(sessionId: string, owner: CaltraLiveOwner) {
     return this.request(`/sessions/${encodeURIComponent(sessionId)}/live/${encodeURIComponent(owner.connectionId)}/stop`,LiveResponseSchema,{method:'POST',signal:AbortSignal.timeout(15000),
       headers:{'content-type':'application/json','x-caltra-live-control-token':owner.controlToken},body:'{}'});
+  }
+  /** Completes one pending photo request under the Live connection owner's control token. */
+  async completeLivePhotoCapture(sessionId: string, owner: CaltraLiveOwner, captureId: string, result: CaltraLivePhotoCaptureResult): Promise<void> {
+    await this.requestNoContent(`/sessions/${encodeURIComponent(sessionId)}/live/${encodeURIComponent(owner.connectionId)}/photo-captures/${encodeURIComponent(captureId)}`, {
+      method: "POST",
+      signal: AbortSignal.timeout(10000),
+      headers: { "content-type": "application/json", "x-caltra-live-connection-id": owner.connectionId, "x-caltra-live-control-token": owner.controlToken },
+      body: JSON.stringify(result),
+    });
   }
   /** Reports the browser's cumulative estimate for video sent on one WebRTC call. */
   async reportLiveVideoUsage(sessionId: string, owner: CaltraLiveOwner, milliseconds: number): Promise<void> {
@@ -474,6 +488,30 @@ export class CaltraClient {
   async finalizeAttachment(sessionId: string, id: string) {
     return this.request(`/sessions/${encodeURIComponent(sessionId)}/attachments/${encodeURIComponent(id)}/finalize`, z.object({ id: z.string().uuid() }).strict(),
       { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
+  }
+
+  /** Uploads a JPEG with the ordinary attachment flow and releases an abandoned staging record. */
+  async uploadLivePhoto(sessionId: string, name: string, blob: Blob, signal: AbortSignal): Promise<string> {
+    signal.throwIfAborted();
+    const staged = await this.stageAttachment(sessionId, { name, media_type: "image/jpeg", size_bytes: blob.size });
+    const id = staged.attachment.id;
+    try {
+      signal.throwIfAborted();
+      const response = await this.fetchImplementation(staged.url, {
+        method: "PUT",
+        headers: Object.fromEntries(staged.headers.map(header => [header.name, header.value])),
+        body: blob,
+        signal,
+      });
+      if (!response.ok) throw new Error("Live photo upload failed.");
+      signal.throwIfAborted();
+      await this.finalizeAttachment(sessionId, id);
+      signal.throwIfAborted();
+      return id;
+    } catch (error) {
+      void this.removeAttachment(sessionId, id).catch(() => undefined);
+      throw error;
+    }
   }
 
   async removeAttachment(sessionId: string, id: string) {

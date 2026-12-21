@@ -37,6 +37,63 @@ export class CaltraLiveCamera {
   private get output(): MediaStream | undefined { return this.view?.output ?? this.stream; }
   get track(): MediaStreamTrack | undefined { return this.output?.getVideoTracks()[0]; }
 
+  /** Uses the physical track to detect a paused sensor even when the viewfinder has a canvas track. */
+  get photoTrack(): MediaStreamTrack | undefined {
+    const track = this.stream?.getVideoTracks()[0];
+    if (!this.switching && track?.readyState === 'live' && track.enabled && !track.muted) return track;
+  }
+
+  /** Encode the current viewfinder image with a dedicated canvas, preserving mobile framing and zoom. */
+  async capturePhoto(track: MediaStreamTrack, signal: AbortSignal): Promise<Blob> {
+    const stream = this.output;
+    if (!stream || this.photoTrack !== track) throw new Error('The Live camera changed.');
+    let temporary: HTMLVideoElement | undefined;
+    try {
+      const image = this.view?.image;
+      let video = this.video;
+      if (!image && (!video || video.readyState < 2)) {
+        temporary = document.createElement('video');
+        temporary.muted = true;
+        temporary.playsInline = true;
+        temporary.srcObject = stream;
+        video = temporary;
+        await CaltraLiveCamera.playForPhoto(temporary, signal);
+      }
+      signal.throwIfAborted();
+      if (this.photoTrack !== track) throw new Error('The Live camera changed.');
+
+      const width = image?.width ?? video?.videoWidth;
+      const height = image?.height ?? video?.videoHeight;
+      const source = image ?? video;
+      if (!source || !width || !height) throw new Error('No camera frame is available.');
+      const canvas = document.createElement('canvas');
+      canvas.width = width;
+      canvas.height = height;
+      const context = canvas.getContext('2d', { alpha: false });
+      if (!context) throw new Error('Camera frame encoding is unavailable.');
+      context.drawImage(source, 0, 0, width, height);
+      const blob = await new Promise<Blob | null>(resolve => canvas.toBlob(resolve, 'image/jpeg', 0.9));
+      if (!blob?.size || blob.type !== 'image/jpeg') throw new Error('Could not encode a JPEG frame.');
+      return blob;
+    } finally {
+      if (temporary) { temporary.pause(); temporary.srcObject = null; }
+    }
+  }
+
+  private static async playForPhoto(video: HTMLVideoElement, signal: AbortSignal): Promise<void> {
+    signal.throwIfAborted();
+    let abort: (() => void) | undefined;
+    try {
+      await new Promise<void>((resolve, reject) => {
+        abort = () => reject(signal.reason);
+        signal.addEventListener('abort', abort, { once: true });
+        video.play().then(resolve, reject);
+      });
+    } finally {
+      if (abort) signal.removeEventListener('abort', abort);
+    }
+  }
+
   /** Resolves false when stop() ran while the browser was still asking for permission. */
   async start(encodeFrames: boolean): Promise<boolean> {
     const generation = ++this.generation;

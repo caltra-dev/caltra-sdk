@@ -9,10 +9,12 @@ import { CaltraLiveVideoUsage } from './live_video_usage.js';
 import { LiveDisconnectCode, type CaltraLiveDisconnect } from './live_disconnect.js';
 import { CaltraLiveDiagnostics } from './live_diagnostics.js';
 import { CaltraLiveStartup } from './live_startup.js';
+import { CaltraLivePhotoCapture, LivePhotoCaptureSchema, type CaltraLivePhotoCaptureSnapshot } from './live_photo_capture.js';
 
 export const LiveResponseSchema=z.object({enabled:z.boolean().optional(),sdp_answer:z.string().nullable().optional(),connection:z.object({
   id:z.string().uuid(),session_id:z.string().uuid(),status:z.enum(['starting','active','ending','ended','failed']),state_revision:z.number(),
   created_at:z.string(),connected_at:z.string().nullable(),ended_at:z.string().nullable(),end_code:z.string().nullable(),
+  photo_capture:LivePhotoCaptureSchema.nullish().catch(undefined),
 }).nullable(),
   // Only a successful start can authorize reporting. Invalid or missing hints never block calls.
   diagnostics:z.object({enhanced_until:z.iso.datetime({offset:true}).nullable(),grant_id:z.uuidv4().nullish().catch(undefined),
@@ -45,9 +47,11 @@ export interface CaltraLiveSnapshot {
   canSwitchCamera:boolean;
   /** Effective magnification and supported limits for the current mobile feed. */
   cameraZoom?:CameraZoom;
+  /** Countdown and temporary confirmation for a still from the currently shared camera. */
+  photoCapture?:CaltraLivePhotoCaptureSnapshot|null;
 }
 type Transport=Pick<CaltraClient,'getLiveConnection'|'startLiveConnection'|'stopLiveConnection'>
-  & Partial<Pick<CaltraClient,'startLiveRelay'|'getLiveRelayAccess'|'reportLiveVideoUsage'|'reportLiveDisconnect'|'reportLiveStartup'>>;
+  & Partial<Pick<CaltraClient,'startLiveRelay'|'getLiveRelayAccess'|'reportLiveVideoUsage'|'reportLiveDisconnect'|'reportLiveStartup'|'completeLivePhotoCapture'|'uploadLivePhoto'|'removeAttachment'>>;
 export interface CaltraLiveStartOptions {
   /** Ask for the camera as the call starts when the runtime allows video. */
   video?:boolean;
@@ -86,8 +90,21 @@ export class CaltraLive {
     changed:({stream,canSwitch,zoom})=>this.update({videoStream:stream,canSwitchCamera:canSwitch,cameraZoom:zoom}),
     ended:()=>{this.stopVideo();this.setVideoError('stopped');},
   });
+  private readonly photoCapture?:CaltraLivePhotoCapture;
   owner?:CaltraLiveOwner;
-  constructor(private readonly client:Transport,private readonly sessionId:string,private readonly ownerChanged:()=>void) {}
+  constructor(private readonly client:Transport,private readonly sessionId:string,private readonly ownerChanged:()=>void) {
+    const { completeLivePhotoCapture, uploadLivePhoto, removeAttachment } = client;
+    if (completeLivePhotoCapture && uploadLivePhoto && removeAttachment) {
+      this.photoCapture = new CaltraLivePhotoCapture({
+        track: () => this.snapshot.status === 'active' && this.snapshot.video === 'on' ? this.camera.photoTrack : undefined,
+        read: (track, signal) => this.camera.capturePhoto(track, signal),
+        upload: (name, blob, signal) => uploadLivePhoto.call(client, sessionId, name, blob, signal),
+        discard: id => removeAttachment.call(client, sessionId, id),
+        report: (owner, id, result) => completeLivePhotoCapture.call(client, sessionId, owner, id, result),
+        changed: photoCapture => this.update({ photoCapture }),
+      });
+    }
+  }
   readonly subscribe=(listener:()=>void)=>{this.listeners.add(listener);return()=>this.listeners.delete(listener);};
   readonly getSnapshot=()=>this.snapshot;
   /** Indicates whether this call uses the authenticated API for automatic disconnect reports. */
@@ -112,7 +129,8 @@ export class CaltraLive {
     try {
       const state=initial?await initial:null;
       if(!current()||state===undefined)return false;
-      const response=state??await this.client.getLiveConnection(this.sessionId,signal);
+      // An owned tab refreshes directly after SSE reconnects because bootstrap omits pending photos.
+      const response=(this.owner&&this.photoCapture?null:state)??await this.client.getLiveConnection(this.sessionId,signal,this.owner);
       if(!current())return false;
       const { connection, enabled, transport = null, video, model = null, webrtc_data_channel_id } = response;
       this.negotiatedEvents=enabled===true&&transport==='webrtc'&&model==='gpt-live-1.2'&&webrtc_data_channel_id===4;
@@ -128,8 +146,14 @@ export class CaltraLive {
       }
       this.update({enabled:(enabled??false)&&(transport!=='relay'||relay),elsewhere:Boolean(open&&connection.id!==this.owner?.connectionId),
         ...(idle?{transport,model}:{})});
-      if(!this.owner || connection?.id!==this.owner.connectionId) return false;
+      if(!current()) return false;
+      if(!this.owner || connection?.id!==this.owner.connectionId) {
+        this.photoCapture?.cancel(false);
+        return false;
+      }
       const { status, end_code: endCode } = connection;
+      if(status==='active'&&this.snapshot.status==='active')this.photoCapture?.observe(this.owner,connection.photo_capture);
+      else if(status!=='active')this.photoCapture?.cancel(false);
       const expectedClose = status !== 'failed' && endCode!==null && expectedEndCodes.has(endCode);
       const terminal=!open&&this.snapshot.status!=='idle'&&this.snapshot.status!=='ending';
       if(terminal&&!expectedClose)this.captureLoss('server-ended');
@@ -501,6 +525,9 @@ export class CaltraLive {
       this.setVideoError(error instanceof DOMException&&error.name==='NotAllowedError'?'denied':error instanceof DOMException&&error.name==='NotFoundError'?'not-found':'failed');
     }
   }
+  /** Decline the pending still before the countdown completes. */
+  cancelPhotoCapture():void { this.photoCapture?.cancelCountdown(); }
+
   /** Change both the preview and outgoing mobile video without interrupting voice. */
   setCameraZoom(value:number):void {
     if(this.snapshot.video==='on')this.camera.setZoom(value);
@@ -513,6 +540,7 @@ export class CaltraLive {
   /** Flips between front and back cameras when more than one is present. */
   async switchCamera():Promise<void> {
     if(this.snapshot.video!=='on'||!this.snapshot.canSwitchCamera)return;
+    this.photoCapture?.cancel();
     const attempt=this.videoAttempt;
     this.setVideoError(null);
     try {
@@ -550,6 +578,7 @@ export class CaltraLive {
   /** Releases the camera and invalidates any pending permission answer. */
   private resetVideo():void {
     this.videoAttempt++;
+    this.photoCapture?.cancel();
     // Read the final counters before releasing the track, but turn the hardware off synchronously.
     void this.videoUsage?.pause();
     this.camera.stop();
@@ -690,6 +719,7 @@ export class CaltraLive {
     return Math.min(1, Math.sqrt(sum / samples.length) * 4);
   }
   private cleanup(peerAwaitingStats?:RTCPeerConnection):void {
+    this.photoCapture?.close();
     this.startup?.finish('failed');this.startup=undefined;
     this.webRtcMicrophoneEnabled=false;
     this.diagnostics?.close();this.diagnostics=undefined;this.reporting=false;

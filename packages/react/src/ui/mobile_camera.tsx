@@ -2,6 +2,7 @@
 import { memo, useEffect, useId, useLayoutEffect, useRef, useState, type TouchEvent } from "react";
 import { CaltraLive, type CaltraLiveSnapshot } from "@caltra/client";
 import { Maximize2Icon, MicIcon, MicOffIcon, Minimize2Icon, PhoneOffIcon, SwitchCameraIcon, VideoOffIcon, ZoomInIcon } from "lucide-react";
+import { CameraPhotoFeedback } from "./camera_photo_feedback.js";
 import { Button } from "./upstream/components/ui/button.js";
 import { useThreadText } from "./upstream/lib/thread-i18n.js";
 
@@ -41,8 +42,8 @@ function magnification(start: Pinch, span: number, min: number, max: number) {
 
 /** Only re-render for camera and control changes. The call's audio meter updates every frame. */
 export const MobileCamera = memo(function MobileCamera({
-  live, stream, notice, muted, cameraZoom: zoom, canSwitchCamera, playbackBlocked,
-}: Pick<CaltraLiveSnapshot, "muted" | "cameraZoom" | "canSwitchCamera" | "playbackBlocked"> & {
+  live, stream, notice, muted, cameraZoom: zoom, canSwitchCamera, playbackBlocked, photoCapture,
+}: Pick<CaltraLiveSnapshot, "muted" | "cameraZoom" | "canSwitchCamera" | "playbackBlocked" | "photoCapture"> & {
   live: CaltraLive; stream: MediaStream; notice: string | null;
 }) {
   const t = useThreadText();
@@ -88,21 +89,29 @@ export const MobileCamera = memo(function MobileCamera({
   };
 
   if (minimized) return (
-    <Button autoFocus type="button" aria-label={t("Expand video")} onClick={() => setMinimized(false)}
-      className="relative mx-auto flex h-24 w-20 overflow-hidden rounded-xl bg-black p-0 hover:bg-black">
-      <video ref={video} muted playsInline autoPlay aria-label={t("Your camera")} className="size-full object-contain" />
-      <Maximize2Icon className="absolute right-1 bottom-1 size-6 rounded-full bg-black/65 p-1 text-white" />
-    </Button>
+    <div className="relative mx-auto h-24 w-20 rounded-xl">
+      <Button autoFocus type="button" aria-label={t("Expand video")} onClick={() => setMinimized(false)}
+        className="relative flex size-full overflow-hidden rounded-xl bg-black p-0 hover:bg-black">
+        <video ref={video} muted playsInline autoPlay aria-label={t("Your camera")} className="size-full object-contain" />
+        <Maximize2Icon className="absolute right-1 bottom-1 size-6 rounded-full bg-black/65 p-1 text-white" />
+      </Button>
+      <CameraPhotoFeedback layout="minimized" capture={photoCapture} onCancel={() => live.cancelPhotoCapture()} />
+    </div>
   );
 
   const canReset = zoom && zoom.value !== 1 && zoom.min <= 1 && zoom.max >= 1;
   return (
     <dialog ref={dialog} aria-label={t("Live camera")}
       className="fixed inset-0 m-0 h-dvh max-h-none w-screen max-w-none overflow-hidden overscroll-none border-0 bg-black p-0 text-white"
-      onCancel={event => { event.preventDefault(); setMinimized(true); }}>
+      onCancel={event => {
+        event.preventDefault();
+        if (photoCapture?.status === "countdown") live.cancelPhotoCapture();
+        else setMinimized(true);
+      }}>
       <video ref={video} muted playsInline autoPlay aria-label={t("Your camera")}
         className="absolute inset-0 size-full object-contain" style={{ touchAction: zoom ? "none" : "auto" }}
         onTouchStart={start} onTouchMove={move} onTouchEnd={reset} onTouchCancel={reset} />
+      <CameraPhotoFeedback layout="fullscreen" capture={photoCapture} onCancel={() => live.cancelPhotoCapture()} />
       <div className="caltra-camera-overlay">
         <div className="flex items-center justify-between gap-2">
           <Button type="button" size="icon" aria-label={t("Minimize video")} className={control}

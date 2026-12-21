@@ -108,7 +108,9 @@ live.setMuted(true);               // independent of video
 await live.stop();
 ```
 
-On either provider, camera sharing requires an opt-in when starting the call or turning video on during it. Camera images are input to the Live model only.
+On either provider, camera sharing requires an opt-in when starting the call or turning video on during it. The shared feed is input to the Live model. On servers that enable `capture_photo`, Live can also request a JPEG still as an attachment in the same session. Only the tab that owns the call can capture, and the camera must already be sharing in a visible tab. The SDK never starts video for a photo request.
+
+Custom viewfinders can render `snapshot.photoCapture` as `countdown`, `saving`, `saved` or `failed`. During the countdown, render `remaining` and call `live.cancelPhotoCapture()` from the cancel control. An immediate request goes straight to `saving`. `previewUrl` displays the JPEG being saved and is revoked when the confirmation clears, about three seconds after success. Use the ordinary session attachment APIs to access the saved image later.
 
 For startup debugging, filter the browser's User Timing measures by `caltra.live.startup.`. Each name includes the transport, outcome and milestone. Durations are milliseconds from `live.start()`. Group entries by `startTime` to compare milestones from one attempt. The SDK replaces the last entry of each name. `readyMs` records the first provider readiness signal. `playbackMs` indicates that playback could start, without confirming that speech was heard.
 
