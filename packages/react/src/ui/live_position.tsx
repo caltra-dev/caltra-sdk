@@ -12,7 +12,7 @@ type Drag = {
 };
 
 const topRight = { x: 1, y: 0 };
-const interactiveSelector = "button, a[href], input, select, textarea, [role='button'], [contenteditable]";
+const interactiveSelector = "button, a[href], input, select, textarea, [role='button'], [contenteditable], [data-live-photo-location]";
 const arrows = new Map([
   ["ArrowUp", { x: 0, y: -0.5 }],
   ["ArrowDown", { x: 0, y: 0.5 }],

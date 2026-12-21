@@ -16,6 +16,16 @@ export interface CaltraMessageInput {
 /** Display metadata only; original bytes stay in private attachment storage. */
 export interface CaltraAttachment { id: string; name: string; media_type: string; size_bytes: number; }
 
+/** Optional location recorded separately from an image's bytes. */
+export interface CaltraPhotoLocation {
+  latitude: number;
+  longitude: number;
+  accuracy_meters: number | null;
+  /** Shutter time with its time zone. Unknown capture times stay null. */
+  captured_at: string | null;
+  source: "device" | "exif";
+}
+
 export type CaltraAuthorizationCodeProvider = () => Promise<string>;
 
 export interface CaltraTokenConfiguration {

@@ -51,6 +51,7 @@ export interface CaltraLiveSnapshot {
   cameraZoom?:CameraZoom;
   /** Countdown and temporary confirmation for a still from the currently shared camera. */
   photoCapture?:CaltraLivePhotoCaptureSnapshot|null;
+  photoLocation?:boolean;
 }
 type Transport=Pick<CaltraClient,'getLiveConnection'|'startLiveConnection'|'stopLiveConnection'>
   & Partial<Pick<CaltraClient,'startLiveRelay'|'getLiveRelayAccess'|'reportLiveVideoUsage'|'reportLiveDisconnect'|'reportLiveStartup'|'completeLivePhotoCapture'|'uploadLivePhoto'|'removeAttachment'>>;
@@ -103,8 +104,10 @@ export class CaltraLive {
     if (completeLivePhotoCapture && uploadLivePhoto && removeAttachment) {
       this.photoCapture = new CaltraLivePhotoCapture({
         track: () => this.snapshot.status === 'active' && this.snapshot.video === 'on' ? this.camera.photoTrack : undefined,
-        read: (track, signal) => this.camera.capturePhoto(track, signal),
-        upload: (name, blob, signal) => uploadLivePhoto.call(client, sessionId, name, blob, signal),
+        read: (track, signal, onShutter) => this.camera.capturePhoto(track, signal, onShutter),
+        upload: (name, blob, signal, location) => location
+          ? uploadLivePhoto.call(client, sessionId, name, blob, signal, location)
+          : uploadLivePhoto.call(client, sessionId, name, blob, signal),
         discard: id => removeAttachment.call(client, sessionId, id),
         report: (owner, id, result) => completeLivePhotoCapture.call(client, sessionId, owner, id, result),
         changed: photoCapture => this.update({ photoCapture }),
@@ -551,6 +554,13 @@ export class CaltraLive {
   /** Decline the pending still before the countdown completes. */
   cancelPhotoCapture():void { this.photoCapture?.cancelCountdown(); }
 
+  /** Applies a user's explicit choice to stills taken during the current Live call. */
+  setPhotoLocation(enabled:boolean):void {
+    if(!this.photoCapture||(enabled&&this.snapshot.status!=='active')||enabled===(this.snapshot.photoLocation===true))return;
+    this.photoCapture.setLocationConsent(enabled);
+    this.update({photoLocation:enabled});
+  }
+
   /** Change both the preview and outgoing mobile video without interrupting voice. */
   setCameraZoom(value:number):void {
     if(this.snapshot.video==='on')this.camera.setZoom(value);
@@ -780,6 +790,7 @@ export class CaltraLive {
     return Math.min(1, Math.sqrt(sum / samples.length) * 4);
   }
   private cleanup(peerAwaitingStop?:RTCPeerConnection):void {
+    this.setPhotoLocation(false);
     this.photoCapture?.close();
     this.startup?.finish('failed');this.startup=undefined;
     this.webRtcMicrophoneEnabled=false;

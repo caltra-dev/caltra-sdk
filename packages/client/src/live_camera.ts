@@ -44,7 +44,7 @@ export class CaltraLiveCamera {
   }
 
   /** Encode the current viewfinder image with a dedicated canvas, preserving mobile framing and zoom. */
-  async capturePhoto(track: MediaStreamTrack, signal: AbortSignal): Promise<Blob> {
+  async capturePhoto(track: MediaStreamTrack, signal: AbortSignal, onShutter: () => void): Promise<Blob> {
     const stream = this.output;
     if (!stream || this.photoTrack !== track) throw new Error('The Live camera changed.');
     let temporary: HTMLVideoElement | undefined;
@@ -72,6 +72,7 @@ export class CaltraLiveCamera {
       const context = canvas.getContext('2d', { alpha: false });
       if (!context) throw new Error('Camera frame encoding is unavailable.');
       context.drawImage(source, 0, 0, width, height);
+      onShutter();
       const blob = await new Promise<Blob | null>(resolve => canvas.toBlob(resolve, 'image/jpeg', 0.9));
       if (!blob?.size || blob.type !== 'image/jpeg') throw new Error('Could not encode a JPEG frame.');
       return blob;

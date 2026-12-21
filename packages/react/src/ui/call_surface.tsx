@@ -31,9 +31,10 @@ function magnification(start: Pinch, span: number, min: number, max: number) {
  * the browser's top layer. The native modal is opened only for full screen. */
 export const CallSurface = memo(function CallSurface({
   live, stream, notice, muted, cameraZoom: zoom, canSwitchCamera, playbackBlocked, photoCapture, claimPhotoAnimation,
-  host, view, fullscreenSupported, onMinimize, onViewChange, children,
+  locationControl, host, view, fullscreenSupported, onMinimize, onViewChange, children,
 }: Pick<CaltraLiveSnapshot, "muted" | "cameraZoom" | "canSwitchCamera" | "playbackBlocked" | "photoCapture"> & {
   live: CaltraLive; stream: MediaStream | null; notice: string | null; claimPhotoAnimation: (captureId: string) => boolean;
+  locationControl?: ReactNode;
   host: HTMLElement | null; view: "expanded" | "fullscreen"; fullscreenSupported: boolean;
   onMinimize(): void; onViewChange(view: "expanded" | "fullscreen"): void; children: ReactNode;
 }) {
@@ -164,24 +165,27 @@ export const CallSurface = memo(function CallSurface({
       {stream && <CameraPhotoFeedback layout="fullscreen" capture={photoCapture}
         onCancel={() => live.cancelPhotoCapture()} claimAnimation={claimPhotoAnimation} />}
       <div className="caltra-camera-overlay">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <Button ref={minimizeButton} type="button" size="icon" aria-label={stream ? t("Minimize video") : t("Minimize call")} className={control}
-            onClick={onMinimize}><Minimize2Icon className="size-6" /></Button>
-          {zoom && (pinching || zoom.value !== 1) && <div className="relative">
-            <output id={zoomId} aria-label={t("Camera zoom")} aria-live="off"
-              className="flex min-h-11 min-w-20 items-center justify-center gap-1.5 rounded-full bg-black/65 px-3 py-2 text-sm font-medium tabular-nums">
-              <ZoomInIcon className="size-4" />{Math.round(zoom.value * 10) / 10}×
-            </output>
-            {canReset && <Button type="button" aria-label={t("Reset camera zoom")} aria-describedby={zoomId}
-              onClick={() => live.setCameraZoom(1)}
-              className="absolute inset-0 size-full rounded-full bg-transparent hover:bg-white/10 focus-visible:ring-2 focus-visible:ring-white" />}
-          </div>}
-          {fullscreenSupported && !fillsViewport &&
-            <Button ref={fullscreenButton} type="button" size="icon"
-              aria-label={fullscreen ? t("Exit full screen") : t("Enter full screen")} className={`${control} ms-auto`}
-              onClick={() => { focusFullscreenButton.current = true; onViewChange(fullscreen ? "expanded" : "fullscreen"); }}>
-              {fullscreen ? <MinimizeIcon className="size-6" /> : <MaximizeIcon className="size-6" />}
-            </Button>}
+        <div className="flex flex-col items-center gap-2">
+          <div className="flex w-full flex-wrap items-center justify-between gap-2">
+            <Button ref={minimizeButton} type="button" size="icon" aria-label={stream ? t("Minimize video") : t("Minimize call")} className={control}
+              onClick={onMinimize}><Minimize2Icon className="size-6" /></Button>
+            {zoom && (pinching || zoom.value !== 1) && <div className="relative">
+              <output id={zoomId} aria-label={t("Camera zoom")} aria-live="off"
+                className="flex min-h-11 min-w-20 items-center justify-center gap-1.5 rounded-full bg-black/65 px-3 py-2 text-sm font-medium tabular-nums">
+                <ZoomInIcon className="size-4" />{Math.round(zoom.value * 10) / 10}×
+              </output>
+              {canReset && <Button type="button" aria-label={t("Reset camera zoom")} aria-describedby={zoomId}
+                onClick={() => live.setCameraZoom(1)}
+                className="absolute inset-0 size-full rounded-full bg-transparent hover:bg-white/10 focus-visible:ring-2 focus-visible:ring-white" />}
+            </div>}
+            {fullscreenSupported && !fillsViewport &&
+              <Button ref={fullscreenButton} type="button" size="icon"
+                aria-label={fullscreen ? t("Exit full screen") : t("Enter full screen")} className={`${control} ms-auto`}
+                onClick={() => { focusFullscreenButton.current = true; onViewChange(fullscreen ? "expanded" : "fullscreen"); }}>
+                {fullscreen ? <MinimizeIcon className="size-6" /> : <MaximizeIcon className="size-6" />}
+              </Button>}
+          </div>
+          {locationControl}
         </div>
         <div className="flex flex-col items-center gap-4">
           {notice && <span role="alert" className="rounded-xl bg-black/75 px-4 py-2 text-center">{notice}</span>}

@@ -12,7 +12,7 @@ import {
   ComposerPrimitive, MessagePrimitive, ThreadPrimitive, makeAssistantDataUI, useAuiState, type ToolCallMessagePartProps,
 } from "@assistant-ui/react";
 import { TriangleAlert } from "lucide-react";
-import { createContext, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentType, type ComponentPropsWithoutRef, type CSSProperties } from "react";
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentType, type ComponentPropsWithoutRef, type CSSProperties } from "react";
 import { CaltraSessionRuntime, type CaltraMessageContext, type CaltraQuestionAnswersPart, type CaltraSessionMessage } from "@caltra/client";
 import { useAssistantUiRuntime, useCaltraReasoningMessages, type CaltraPhotoUploadOptions, type CountedToolMessage, type TurnActivity } from "@caltra/assistant-ui";
 import { type UseCaltraRuntimeOptions, type UseCaltraRuntimeResult } from "../use_caltra_runtime.js";
@@ -31,6 +31,7 @@ import { Thread, AssistantMessage, UserMessage, ThreadWelcome, ThreadHistorySkel
 import { ThreadLocaleProvider, ThreadTextOverrides, type ThreadLocale, type ThreadLabel } from "./upstream/lib/thread-i18n.js";
 import { ThreadPortalContainer } from "./upstream/lib/portal-container.js";
 import { PopoverPortalContainer } from "./upstream/components/ui/popover.js";
+import { PhotoLocationControl } from "./photo_location_control.js";
 
 const ToolContext = createContext<{ locale?: ThreadLocale; Question?: ComponentType<SessionQuestionCardProps>; labels: CaltraChatLabels; session?: CaltraSessionRuntime; Tool?: ComponentType<ToolCallMessagePartProps>; reasoningDisplay?: CaltraReasoningDisplay; Reasoning?: ComponentType<CaltraReasoningProps> }>({ labels: defaultCaltraChatLabels });
 
@@ -78,6 +79,8 @@ export interface CaltraChatPresentationProps {
   getContext?: () => CaltraMessageContext | undefined;
   /** Normalize JPEG and HEIC photos before staging their upload. */
   photoUpload?: CaltraPhotoUploadOptions;
+  /** Show opt-in controls for Live and gallery photo location when the API supports them. Defaults to false. */
+  photoLocation?: boolean;
   /** Defaults to `auto`. Fetching is disclosure-owned; `hidden` opens no reasoning stream. */
   reasoningDisplay?: CaltraReasoningDisplay;
   /** Defaults to count for a chat-owned runtime. Custom Tool renderers use summary. */
@@ -124,7 +127,8 @@ export function CaltraChat(props: CaltraChatProps) {
 }
 
 
-const ChatSlots = createContext<{ labels: CaltraChatLabels; components: CaltraChatComponents; submitMode: CaltraComposerProps["submitMode"]; inputProps?: CaltraComposerInputProps }>({ labels: defaultCaltraChatLabels, components: {}, submitMode: "enter" });
+const ChatSlots = createContext<{ labels: CaltraChatLabels; components: CaltraChatComponents; submitMode: CaltraComposerProps["submitMode"];
+  inputProps?: CaltraComposerInputProps; galleryLocation?: { checked: boolean; change(checked: boolean): void } }>({ labels: defaultCaltraChatLabels, components: {}, submitMode: "enter" });
 const threadStyle = { "--thread-max-width": "var(--caltra-content-width, var(--caltra-theme-content-width, 44rem))" } as CSSProperties;
 const emptyComponents: CaltraChatComponents = {};
 
@@ -140,8 +144,26 @@ function ChatSession(props: CaltraChatProps) {
   }, [session, props.runtime]);
   const snapshot = useSyncExternalStore(session.subscribe, session.getSnapshot, session.getSnapshot);
   const turnActivity = !components.Message && !components.Reasoning && !components.Tool;
+  const photoLocationSupported = props.photoLocation === true && snapshot.attachmentsEnabled === true && snapshot.photoLocationEnabled === true;
+  const photoLocationEnabled = photoLocationSupported && !hidden;
+  const galleryConsent = useRef(false);
+  const [galleryLocationChecked, setGalleryLocationChecked] = useState(false);
+  const changeGalleryLocation = useCallback((checked: boolean) => {
+    galleryConsent.current = checked;
+    setGalleryLocationChecked(checked);
+  }, []);
+  const takePhotoLocationConsent = useCallback(() => {
+    const checked = galleryConsent.current;
+    if (checked) changeGalleryLocation(false);
+    return checked;
+  }, [changeGalleryLocation]);
+  useLayoutEffect(() => {
+    if (!photoLocationEnabled) changeGalleryLocation(false);
+    return () => { galleryConsent.current = false; };
+  }, [session, photoLocationEnabled, changeGalleryLocation]);
   const runtime = useAssistantUiRuntime(session, { getContext: props.getContext, initializing: props.initializing,
-    questionParts: true, compactionParts: true, turnActivity, photoUpload: props.photoUpload });
+    questionParts: true, compactionParts: true, turnActivity,
+    photoUpload: props.photoUpload ?? (photoLocationSupported ? {} : undefined), takePhotoLocationConsent });
   const labels = useMemo(() => ({ ...defaultCaltraChatLabels, ...(props.locale === "it" ? italian : {}), ...props.labels }), [props.labels, props.locale]);
   const resolvedTheme = typeof theme === "string" ? caltraThemes[theme] : theme;
   const [content, setContent] = useState<HTMLDivElement | null>(null);
@@ -168,7 +190,9 @@ function ChatSession(props: CaltraChatProps) {
     WorkingStatus: turnActivity ? WorkingStatus : undefined,
   }), [components, props.labels?.welcomeDescription, turnActivity]);
   const textOverrides = useMemo(() => nativeLabels(props.labels), [props.labels]);
-  const slots = useMemo(() => ({ labels, components, submitMode, inputProps: slotProps.composerInput }), [labels, components, submitMode, slotProps.composerInput]);
+  const slots = useMemo(() => ({ labels, components, submitMode, inputProps: slotProps.composerInput,
+    galleryLocation: photoLocationEnabled ? { checked: galleryLocationChecked, change: changeGalleryLocation } : undefined }),
+  [labels, components, submitMode, slotProps.composerInput, photoLocationEnabled, galleryLocationChecked, changeGalleryLocation]);
   const toolSettings = useMemo(() => ({ labels, session, Tool: components.Tool, Question: components.Question, locale: props.locale,
     reasoningDisplay: hidden ? "hidden" as const : (props.reasoningDisplay ?? "auto"), Reasoning: components.Reasoning }),
   [labels, session, components.Tool, components.Question, components.Reasoning, hidden, props.reasoningDisplay, props.locale]);
@@ -182,8 +206,8 @@ function ChatSession(props: CaltraChatProps) {
   const expandTo = props.live?.expandTo;
   const liveContext = useMemo(() => ({
     live: session.live, Controls: components.ComposerControls, startWithVideo, initialView, expandTo,
-    labels,
-  }), [session.live, components.ComposerControls, startWithVideo, initialView, expandTo, labels]);
+    labels, photoLocationEnabled,
+  }), [session.live, components.ComposerControls, startWithVideo, initialView, expandTo, labels, photoLocationEnabled]);
   return <CaltraLiveContext.Provider value={liveContext}><AssistantRuntimeProvider runtime={runtime}>
     <ThreadLocaleProvider value={props.locale ?? "en"}><ThreadTextOverrides.Provider value={textOverrides}>
     <ChatSlots.Provider value={slots}>
@@ -225,12 +249,14 @@ function LoadingSlot() { const { components, labels } = useContext(ChatSlots); c
 function EarlierHistorySlot() { const { session, labels } = useContext(ToolContext); return session ? <EarlierHistory session={session} labels={labels} /> : null; }
 function MessageSlot() { const { components, labels } = useContext(ChatSlots); const Component = components.Message!; return <Component labels={labels} />; }
 function ComposerSlot({ autoFocus }: { autoFocus?: boolean }) {
-  const { components, ...props } = useContext(ChatSlots);
+  const { components, galleryLocation, ...props } = useContext(ChatSlots);
   const { session, locale, Question } = useContext(ToolContext);
   const CustomComposer = components.Composer;
   return <>
     <CaltraCallPanel />
     {session && <SessionQuestionPanel key={session.sessionId} session={session} locale={locale} Question={Question} />}
+    {galleryLocation && <PhotoLocationControl label="Include saved location with the next JPEG or HEIC photo"
+      checked={galleryLocation.checked} onChange={galleryLocation.change} />}
     {CustomComposer ? <CustomComposer {...props} /> : <Composer autoFocus={autoFocus} allowSteering />}
   </>;
 }

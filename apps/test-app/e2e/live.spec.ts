@@ -53,6 +53,7 @@ test("runs a stub Gemini Live call with camera and keeps voice controls independ
   await expect(page.getByRole("button", { name: "Turn the microphone off" })).toBeEnabled();
   await video.click();
   await expect(page.getByLabel("Your camera")).toBeVisible();
+  await expect(page.getByRole("checkbox", { name: /include location with live photos/i })).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Stop video" })).toHaveAttribute("aria-pressed", "true");
   // Audio (0x01) and at least one camera frame (0x02) reach the relay.
   await expect.poll(() => relayFrames.includes(0x02), { timeout: 5_000 }).toBe(true);
@@ -72,20 +73,28 @@ test("runs a stub Gemini Live call with camera and keeps voice controls independ
   await expect(composer.getByRole("button", { name: "Start Live", exact: true })).toBeEnabled();
 });
 
-for (const phone of [false, true]) test(`captures a Live photo in the ${phone ? "phone camera" : "desktop preview"}`, async ({ page }) => {
+for (const view of ["embedded", "expanded", "fullscreen"] as const) test(`captures a Live photo in the ${view} camera`, async ({ page, context }) => {
   test.skip(process.env.CALTRA_DEMO_MODE === "real", "Uses the local stub relay.");
+  const phone = view === "fullscreen";
+  const floating = view === "embedded";
   await page.setViewportSize(phone ? { width: 390, height: 844 } : { width: 1280, height: 800 });
   await page.emulateMedia({ reducedMotion: "no-preference" });
+  await context.grantPermissions(["camera", "microphone", "geolocation"]);
+  await context.setGeolocation({ latitude: 46.06, longitude: 13.23, accuracy: 10 });
   const sessionId = session.split("=")[1]!;
   const attachmentId = crypto.randomUUID();
-  const viewport = phone ? "phone" : "desktop";
   const browserErrors: string[] = [];
   page.on("pageerror", error => browserErrors.push(error.message));
   let photo: { id: string; expires_at: string; countdown_seconds: number; filename: string } | undefined;
   let stages = 0;
+  const geolocationReads = () => page.evaluate(() => (window as Window & { photoGeoReads: number }).photoGeoReads);
 
   // Simulate the server's photo hint while leaving Live startup, relay, and the camera on their normal path.
   await page.addInitScript(() => {
+    const state = window as Window & { photoGeoReads: number };
+    const getCurrentPosition = navigator.geolocation.getCurrentPosition.bind(navigator.geolocation);
+    state.photoGeoReads = 0;
+    navigator.geolocation.getCurrentPosition = (...args) => { state.photoGeoReads++; getCurrentPosition(...args); };
     const fetch = window.fetch.bind(window);
     window.fetch = (input, init) => {
       const url = new URL(input instanceof Request ? input.url : String(input), location.href);
@@ -113,6 +122,12 @@ for (const phone of [false, true]) test(`captures a Live photo in the ${phone ? 
       } }));
     };
   });
+  await page.route("**/sessions/*/bootstrap?*", async route => {
+    const response = await route.fetch();
+    const bootstrap = await response.json();
+    expect(route.request().headers().accept).toContain("application/vnd.caltra.photo-location.v1+json");
+    await route.fulfill({ response, json: { ...bootstrap, attachments: { enabled: true, photo_location_enabled: true } } });
+  });
   await page.route("**/live", async route => {
     if (route.request().method() !== "GET" || !photo) return route.continue();
     const pending = photo;
@@ -125,8 +140,11 @@ for (const phone of [false, true]) test(`captures a Live photo in the ${phone ? 
   await page.route("**/sessions/*/attachments", async route => {
     if (route.request().method() !== "POST") return route.continue();
     stages++;
-    const input = route.request().postDataJSON();
+    const { photo_location, ...input } = route.request().postDataJSON();
     expect(input).toMatchObject({ name: "Live photo.jpg", media_type: "image/jpeg", size_bytes: expect.any(Number) });
+    if (stages === 1) expect(photo_location).toBeUndefined();
+    else expect(photo_location).toEqual({ latitude: 46.06, longitude: 13.23, accuracy_meters: 10,
+      source: "device", captured_at: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T.*Z$/) });
     await route.fulfill({ status: 201, json: {
       attachment: { id: attachmentId, ...input },
       url: new URL("/test-live-photo-upload", route.request().url()).href,
@@ -142,7 +160,7 @@ for (const phone of [false, true]) test(`captures a Live photo in the ${phone ? 
   await page.route("**/live/*/photo-captures/*", route => route.fulfill({ status: 204 }));
 
   await page.goto(session);
-  await selectView(page, phone ? "fullscreen" : "embedded");
+  if (view !== "expanded") await selectView(page, view);
   const started = page.waitForRequest(request => request.method() === "POST" && request.url().endsWith("/live"));
   await page.getByRole("button", { name: "Start Live", exact: true }).click();
   const connectionId = (await started).postDataJSON().connection_id;
@@ -150,11 +168,17 @@ for (const phone of [false, true]) test(`captures a Live photo in the ${phone ? 
   const preview = page.getByLabel("Your camera");
   await expect(preview).toBeVisible();
   await expect.poll(() => preview.evaluate((element: HTMLVideoElement) => element.videoWidth)).toBeGreaterThan(0);
-  const camera = phone ? page.getByRole("dialog", { name: "Live camera" }) : page.locator('[data-slot="voice-conversation-preview"]');
+  const camera = floating ? page.locator('[data-slot="voice-conversation-preview"]') : page.getByRole("dialog", { name: "Live camera" });
   const count = camera.locator(".caltra-camera-photo__count");
   const cancel = camera.getByRole("button", { name: "Cancel photo" });
   const announce = camera.getByRole("status");
   const still = camera.locator(".caltra-camera-photo__still");
+  const locationName = "Include location with Live photos for this call";
+  const location = (floating ? page : camera).getByRole("checkbox", { name: locationName });
+  await expect(location).toBeVisible();
+  await expect(location).not.toBeChecked();
+  await location.check();
+  expect(await geolocationReads()).toBe(0);
 
   let revision = 1;
   const requestPhoto = async (seconds: number) => {
@@ -169,37 +193,51 @@ for (const phone of [false, true]) test(`captures a Live photo in the ${phone ? 
 
   const declined = await requestPhoto(3);
   await expect(count).toHaveText("3");
-  await shot(page, `photo-countdown-${viewport}`);
+  await shot(page, `photo-countdown-${view}`);
   if (phone) await cancel.click();
   else await cancel.press("Enter");
   expect((await declined.completed).postDataJSON()).toEqual({ error: "cancelled" });
   await expect(cancel).toBeHidden();
   await expect(still).toBeHidden();
   expect(stages).toBe(0);
+  expect(await geolocationReads()).toBe(0);
+  await location.uncheck();
 
   const delayed = await requestPhoto(3);
   for (const number of [3, 2, 1]) await expect(count).toHaveText(String(number));
   expect((await delayed.completed).postDataJSON()).toEqual({ attachment_id: attachmentId });
   await expect(announce).toHaveText("Photo saved");
+  expect(await geolocationReads()).toBe(0);
   await expect(still).toBeVisible();
   await expect(still).toHaveCSS("animation-name", "caltra-photo-dock");
-  await expect.poll(async () => (await still.boundingBox())!.width).toBeLessThan(phone ? 100 : 65);
+  await expect.poll(async () => (await still.boundingBox())!.width).toBeLessThan(floating ? 65 : phone ? 100 : 190);
   if (phone) {
     await expect.poll(() => still.evaluate((image: HTMLImageElement) =>
       Math.abs(image.clientWidth / image.clientHeight - image.naturalWidth / image.naturalHeight))).toBeLessThan(.02);
   }
-  await shot(page, `photo-thumbnail-${viewport}`);
+  await shot(page, `photo-thumbnail-${view}`);
   if (phone) {
     // Minimize immediately while the three-second thumbnail is still visible.
     await page.keyboard.press("Escape");
     const docked = page.locator('[data-layout="minimized"] .caltra-camera-photo__still');
     await expect(docked).toBeVisible();
     await expect(docked).toHaveCSS("animation-name", "none");
+    const floatingLocation = page.getByRole("checkbox", { name: locationName });
+    await expect(floatingLocation).not.toBeChecked();
+    await floatingLocation.check();
     await page.getByRole("button", { name: "Expand video" }).click();
+    await expect(location).toBeChecked();
+    expect(await geolocationReads()).toBe(0);
   }
   await expect(still).toBeHidden({ timeout: 5_000 });
 
   await page.emulateMedia({ reducedMotion: "reduce" });
+  if (phone) await location.check();
+  else {
+    await location.press("Space");
+    await expect(location).toBeChecked();
+  }
+  expect(await geolocationReads()).toBe(0);
   const instant = await requestPhoto(0);
   expect((await instant.completed).postDataJSON()).toEqual({ attachment_id: attachmentId });
   await expect(announce).toHaveText("Photo saved");
@@ -207,9 +245,10 @@ for (const phone of [false, true]) test(`captures a Live photo in the ${phone ? 
   await expect(still).toBeVisible();
   await expect(still).toHaveCSS("animation-name", "none");
   expect(stages).toBe(2);
+  expect(await geolocationReads()).toBe(1);
   // Let the final Live state refresh reach the stub and drain any in-flight fixtures before teardown.
   photo = undefined;
-  await (phone ? camera : page).getByRole("button", { name: "End the call" }).click();
+  await (floating ? page : camera).getByRole("button", { name: "End the call" }).click();
   await expect(page.getByRole("button", { name: "Start Live", exact: true })).toBeEnabled();
   await page.unrouteAll({ behavior: "wait" });
   expect(browserErrors).toEqual([]);

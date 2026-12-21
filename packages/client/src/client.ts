@@ -21,6 +21,7 @@ import type {
   CaltraMessageSubmission,
   CaltraPage,
   CaltraPageInput,
+  CaltraPhotoLocation,
   CaltraSession,
   CaltraSessionLookup,
   CaltraSessionHistoryInput,
@@ -33,6 +34,7 @@ const transcriptAccept = `${messagePartsAccept}, application/vnd.caltra.compacti
 const queuedMessageAccept = "application/vnd.caltra.queued-message+json";
 // The server keeps the legacy session shape unless the client opts into the pending input field.
 const pendingInputAccept = "application/vnd.caltra.pending-input+json";
+const photoLocationAccept = "application/vnd.caltra.photo-location.v1+json";
 // Declares the Live transports this SDK supports. Cross-origin, the header is allowed only by
 // APIs whose CORS allow-list names it, which is every API that has the relay; an older API fails
 // the preflight of every Live request, so the API must be deployed before this SDK is released.
@@ -88,7 +90,7 @@ const SubmissionSchema = z.object({
   turn_id: z.string().uuid().optional(),
 }).strict();
 
-const AttachmentSettingsSchema = z.object({ enabled: z.boolean() }).strict();
+const AttachmentSettingsSchema = z.object({ enabled: z.boolean(), photo_location_enabled: z.boolean().optional() }).strict();
 const SessionBootstrapSchema = z.object({
   session: SessionSchema.required({ is_running: true }),
   messages: PageSchema(MessageSchema),
@@ -310,7 +312,7 @@ export class CaltraClient {
     const path = `/sessions/${encodeURIComponent(sessionId)}/bootstrap?include_tools=${tools}`;
     const response = await this.fetchImplementation(this.url(path), {
       // Older SDKs strictly parse the bootstrap Live state. Only opted-in clients can receive the hint here.
-      method: "GET", signal, headers: await this.headers({ accept: `${transcriptAccept}, ${pendingInputAccept}`, [liveTransportsHeader]: `${liveTransports}, webrtc-dcid-4` }),
+      method: "GET", signal, headers: await this.headers({ accept: `${transcriptAccept}, ${pendingInputAccept}, ${photoLocationAccept}`, [liveTransportsHeader]: `${liveTransports}, webrtc-dcid-4` }),
     });
     if (!response.ok) {
       if (response.status === 404) {
@@ -469,8 +471,10 @@ export class CaltraClient {
       { method: "POST", headers: { "content-type": audio.type }, body: audio, signal });
   }
 
-  async getAttachmentSettings(sessionId: string): Promise<{ enabled: boolean }> {
-    return this.request(`/sessions/${encodeURIComponent(sessionId)}/attachments`, AttachmentSettingsSchema);
+  async getAttachmentSettings(sessionId: string) {
+    return this.request(`/sessions/${encodeURIComponent(sessionId)}/attachments`, AttachmentSettingsSchema, {
+      headers: { accept: `application/json, ${photoLocationAccept}` },
+    });
   }
 
   /** Resolve a fresh, short-lived URL after checking live session and file access. */
@@ -479,11 +483,14 @@ export class CaltraClient {
       z.object({ url: z.string().url() }).strict());
   }
 
-  async stageAttachment(sessionId: string, input: { name: string; media_type: string; size_bytes: number }) {
+  async stageAttachment(sessionId: string, { photo_location, ...input }: {
+    name: string; media_type: string; size_bytes: number; photo_location?: CaltraPhotoLocation;
+  }) {
     return this.request(`/sessions/${encodeURIComponent(sessionId)}/attachments`, z.object({
       attachment: z.object({ id: z.string().uuid(), name: z.string(), media_type: z.string(), size_bytes: z.number().int() }).strict(),
       url: z.string().url(), headers: z.array(z.object({ name: z.string(), value: z.string() }).strict()),
-    }).strict(), { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(input) });
+    }).strict(), { method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ ...input, ...(input.media_type.startsWith("image/") && photo_location ? { photo_location } : {}) }) });
   }
 
   async finalizeAttachment(sessionId: string, id: string) {
@@ -492,9 +499,10 @@ export class CaltraClient {
   }
 
   /** Uploads a JPEG with the ordinary attachment flow and releases an abandoned staging record. */
-  async uploadLivePhoto(sessionId: string, name: string, blob: Blob, signal: AbortSignal): Promise<string> {
+  async uploadLivePhoto(sessionId: string, name: string, blob: Blob, signal: AbortSignal, photoLocation?: CaltraPhotoLocation): Promise<string> {
     signal.throwIfAborted();
-    const staged = await this.stageAttachment(sessionId, { name, media_type: "image/jpeg", size_bytes: blob.size });
+    const staged = await this.stageAttachment(sessionId, { name, media_type: "image/jpeg", size_bytes: blob.size,
+      ...(photoLocation ? { photo_location: photoLocation } : {}) });
     const id = staged.attachment.id;
     try {
       signal.throwIfAborted();

@@ -120,6 +120,8 @@ const italianThreadLabels = {
   "Photo saved": "Foto salvata",
   "Could not save photo": "Impossibile salvare la foto",
   "Photo save unconfirmed": "Salvataggio foto non confermato",
+  "Include location with Live photos for this call": "Includi la posizione nelle foto Live di questa chiamata",
+  "Include saved location with the next JPEG or HEIC photo": "Includi la posizione salvata nella prossima foto JPEG o HEIC",
   "Camera zoom": "Zoom della fotocamera",
   "Reset camera zoom": "Ripristina zoom della fotocamera",
   "Turn the microphone on": "Attiva microfono",

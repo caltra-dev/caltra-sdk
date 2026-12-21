@@ -141,6 +141,9 @@
   max-height: calc(100cqh - 3.875rem);
   border-radius: .9375rem;
 }
+.caltra-chat .caltra-live-position:has([data-live-photo-location]) [data-slot="voice-conversation-preview"] {
+  max-height: max(0px, calc(100cqh - 7rem));
+}
 .caltra-chat .caltra-live-bar { display: flex; align-items: center; }
 .caltra-chat .caltra-live-expand { width: 2.75rem; height: 2.75rem; border-radius: 50%; }
 .caltra-chat [data-slot="voice-conversation-preview"] .caltra-live-expand {
