@@ -842,14 +842,14 @@ it.each(['unchecked','denied','unavailable','timeout','withdrawn'] as const)('sa
   await live.stop();
 });
 
-it.each([0,2])('takes one still from the shared camera after %s seconds and holds its JPEG preview briefly',async countdown=>{
+it.each([0,2,3])('takes one still from the shared camera after %s seconds and holds its JPEG preview briefly',async countdown=>{
   vi.useFakeTimers();
   const {live,client,owner,video,jpeg,drawImage,toBlob,getUserMedia}=await photoCall({countdown});
   await live.refresh();
   await live.refresh();
-  if(countdown){
-    expect(live.getSnapshot().photoCapture?.remaining).toBe(countdown);
-    await vi.advanceTimersByTimeAsync(countdown*1000-1);
+  for(let remaining=countdown;remaining>0;remaining--){
+    expect(live.getSnapshot().photoCapture?.remaining).toBe(remaining);
+    await vi.advanceTimersByTimeAsync(999);
     expect(drawImage).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(1);
   }
