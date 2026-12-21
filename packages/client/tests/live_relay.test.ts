@@ -51,7 +51,7 @@ const transport=(response:Partial<CaltraLiveResponse>={transport:'relay',video:t
   startLiveConnection:vi.fn(async(_session:string,owner:CaltraLiveOwner)=>({connection:connection(owner),sdp_answer:'answer'})),
   startLiveRelay:vi.fn(async(_session:string,owner:CaltraLiveOwner)=>({connection:connection(owner),transport:'relay' as const,video:true,relay_path:`/client/v1/sessions/${sessionId}/live/${owner.connectionId}/relay`})),
   getLiveRelayAccess:vi.fn(async(path:string)=>({url:`wss://api.test${path}`,token:`access-${client.getLiveRelayAccess.mock.calls.length}`})),
-  stopLiveConnection:vi.fn(async()=>({connection:null})),
+  stopLiveConnection:vi.fn(async(_session:string,owner:CaltraLiveOwner)=>({connection:connection(owner,'ended')})),
  };
  return client;
 };

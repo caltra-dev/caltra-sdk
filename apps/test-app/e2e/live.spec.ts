@@ -201,18 +201,26 @@ for (const phone of [false, true]) test(`captures a Live photo in the ${phone ? 
   expect(browserErrors).toEqual([]);
 });
 
-for (const { source, native } of [
-  { source: "bootstrap", native: true },
-  { source: "standalone", native: true },
-  { source: "standalone", native: false },
-] as const) test(`uses ${source} Live settings and reports a provider disconnect via ${native ? "the Live API" : "the preview fallback"}`, async ({ page }) => {
+for (const { source, native, userStop } of [
+  { source: "bootstrap", native: true, userStop: false },
+  { source: "standalone", native: true, userStop: false },
+  { source: "standalone", native: false, userStop: false },
+  { source: "bootstrap", native: true, userStop: true },
+] as const) test(userStop ? "keeps the WebRTC channel open for the provider to acknowledge stop"
+  : `uses ${source} Live settings and reports a provider disconnect via ${native ? "the Live API" : "the preview fallback"}`, async ({ page }) => {
   test.skip(process.env.CALTRA_DEMO_MODE === "real", "Uses a loopback WebRTC peer.");
   await page.setViewportSize({ width: 375, height: 812 });
   let connectionId = "";
+  let stopRequested = false;
   const grantId = crypto.randomUUID();
   let reports = 0;
   let standaloneReads = 0;
   const settings = { enabled: true, model: "gpt-live-1.2", transport: "webrtc", video: true };
+  const stopResponse = () => ({ ...settings, connection: {
+    id: connectionId, session_id: session.split("=")[1], status: userStop ? "ending" : "ended", state_revision: 2,
+    created_at: new Date().toISOString(), connected_at: new Date().toISOString(),
+    ended_at: userStop ? null : new Date().toISOString(), end_code: "user_stopped",
+  } });
   page.on("request", request => { if (/\/(?:api\/live-diagnostics|live\/[^/]+\/diagnostics)$/u.test(request.url())) reports++; });
   // The stub only implements the relay. Answer the SDK's offer in this browser so
   // the actual WebRTC data channel and camera track exercise the GPT Live path.
@@ -228,6 +236,7 @@ for (const { source, native } of [
     if (route.request().method() === "GET") {
       standaloneReads++;
       expect(route.request().headers()["x-caltra-live-transports"]).toBe("webrtc, relay");
+      if (userStop && stopRequested) return route.fulfill({ json: stopResponse() });
       return route.fulfill({ json: { ...settings, connection: null,
         ...(native ? { webrtc_data_channel_id: 4 } : {}) } });
     }
@@ -251,7 +260,10 @@ for (const { source, native } of [
       created_at: new Date().toISOString(), connected_at: new Date().toISOString(), ended_at: null, end_code: null,
     } } });
   });
-  await page.route("**/live/*/stop", route => route.fulfill({ json: { ...settings, connection: null } }));
+  await page.route("**/live/*/stop", route => {
+    stopRequested = true;
+    return route.fulfill({ json: stopResponse() });
+  });
   await page.route("**/live/*/diagnostics", route => route.fulfill({ status: 204 }));
   await page.route("**/live/*/video-usage", route => route.fulfill({ status: 204 }));
   await page.goto(session);
@@ -308,6 +320,21 @@ for (const { source, native } of [
   await page.getByRole("button", { name: "Start video" }).click({ timeout: 15_000 });
   const camera = page.getByRole("dialog", { name: "Live camera" });
   await expect(camera).toBeVisible();
+  if (userStop) {
+    const stopping = page.waitForResponse("**/live/*/stop");
+    await camera.getByRole("button", { name: "End the call" }).click();
+    expect((await stopping).ok()).toBe(true);
+    await expect(camera).toBeHidden();
+    await peer.evaluate(remote => {
+      remote.channel!.send(JSON.stringify({ type: "session.closed", event_id: "close-1", session: { id: "provider-session" } }));
+    });
+    await expect(page.getByText("The previous Live call is still closing.", { exact: false })).toBeVisible({ timeout: 5000 });
+    await expect(page.getByRole("button", { name: "Ending Live call" })).toBeDisabled();
+    await expect(page.getByText("Live is active in another tab.")).toHaveCount(0);
+    expect(reports).toBe(1);
+    await peer.evaluate(remote => { remote.audio.pause(); remote.audio.srcObject = null; remote.pc.close(); });
+    return;
+  }
   const logged = page.waitForResponse(native ? "**/live/*/diagnostics" : "**/api/live-diagnostics", { timeout: 10_000 });
   await peer.evaluate(remote => remote.channel!.send(JSON.stringify({ type: "session.closed", detail: "private" })));
   const response = await logged;
