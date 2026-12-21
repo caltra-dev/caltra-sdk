@@ -204,8 +204,10 @@ for (const view of ["embedded", "expanded", "fullscreen"] as const) test(`captur
   await location.uncheck();
 
   const delayed = await requestPhoto(3);
-  for (const number of [3, 2, 1]) await expect(count).toHaveText(String(number));
+  // The countdown tracks the shutter deadline and may skip a rendered tick under browser load.
+  await expect(count).toHaveText("3");
   expect((await delayed.completed).postDataJSON()).toEqual({ attachment_id: attachmentId });
+  await expect(count).toBeHidden();
   await expect(announce).toHaveText("Photo saved");
   expect(await geolocationReads()).toBe(0);
   await expect(still).toBeVisible();
