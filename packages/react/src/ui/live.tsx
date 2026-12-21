@@ -1,16 +1,21 @@
 "use client";
-import { createContext, useCallback, useContext, useRef, useSyncExternalStore, type ComponentType } from 'react';
-import type { CaltraLive, CaltraLiveVideoError } from '@caltra/client';
-import { AudioLinesIcon, LoaderCircleIcon } from 'lucide-react';
+import { createContext, useCallback, useContext, useRef, useState, useSyncExternalStore, type ComponentType } from 'react';
+import { createPortal } from 'react-dom';
+import type { CaltraLive, CaltraLiveSnapshot, CaltraLiveVideoError } from '@caltra/client';
+import { AudioLinesIcon, LoaderCircleIcon, Maximize2Icon } from 'lucide-react';
+import type { CaltraChatLiveOptions } from './chat.js';
+import { useThreadText } from './upstream/lib/thread-i18n.js';
 import { TooltipIconButton } from './upstream/components/assistant-ui/elements/tooltip-icon-button.js';
-import { VoiceConversation } from './upstream/components/assistant-ui/elements/voice-conversation.js';
+import { SelfPreview, VoiceConversation } from './upstream/components/assistant-ui/elements/voice-conversation.js';
 import { Button } from './upstream/components/ui/button.js';
 import { defaultCaltraChatLabels, type CaltraChatLabels } from './labels.js';
-import { MobileCamera, useMobileCamera } from './mobile_camera.js';
+import { CallSurface } from './call_surface.js';
 import { CameraPhotoFeedback } from './camera_photo_feedback.js';
+import { LivePosition, type LivePoint } from './live_position.js';
+import { ThreadPortalContainer } from './upstream/lib/portal-container.js';
 
 /** Keeps media state outside assistant-ui's mutually exclusive text/voice execution runtime. */
-export const CaltraLiveContext=createContext<{live?:CaltraLive;Controls?:ComponentType;startWithVideo?:boolean;labels?:CaltraChatLabels}>({});
+export const CaltraLiveContext=createContext<CaltraChatLiveOptions & {live?:CaltraLive;Controls?:ComponentType;labels?:CaltraChatLabels}>({});
 
 const cameraLabel:Record<CaltraLiveVideoError,keyof CaltraChatLabels>={'not-found':'cameraNotFound',denied:'cameraDenied',stopped:'cameraStopped',failed:'cameraFailed','switch-failed':'cameraSwitchFailed',rejected:'cameraRejected'};
 function cameraText(labels:CaltraChatLabels|undefined,error:CaltraLiveVideoError):string {
@@ -41,7 +46,42 @@ export function CaltraCallPanel() {
 
 function LivePanel({live,labels}:{live:CaltraLive;labels?:CaltraChatLabels}) {
   const state=useSyncExternalStore(live.subscribe,live.getSnapshot,live.getSnapshot);
-  const mobile=useMobileCamera();
+  return <>
+    {state.elsewhere&&<div className="caltra-chat__connection" role="status">Live is active in another tab.</div>}
+    {state.awaitingClose&&<div className="caltra-chat__connection" role="status">The previous Live call is still closing. You can start Live in another chat.</div>}
+    {state.error&&<div className="caltra-chat__connection" role="alert">{state.error}</div>}
+    {(state.status==='connecting'||state.status==='active') &&
+      <LiveCall live={live} state={state} notice={state.videoError ? cameraText(labels,state.videoError) : null}/>}
+  </>;
+}
+
+/** Mount once per call. Choosing another initial view only affects the next call.
+ * The runtime owns the media, so changing layouts never stops or reopens a device. */
+function LiveCall({live, state, notice}: {live: CaltraLive; state: CaltraLiveSnapshot; notice: string | null}) {
+  const { initialView = "expanded", expandTo } = useContext(CaltraLiveContext);
+  const portal = useContext(ThreadPortalContainer);
+  const host = portal?.closest<HTMLElement>(".caltra-chat") ?? null;
+  const t = useThreadText();
+  const fullscreenSupported = typeof HTMLDialogElement !== "undefined" && typeof HTMLDialogElement.prototype.showModal === "function";
+  const [view, setView] = useState(() => initialView === "fullscreen" && !fullscreenSupported ? "expanded" : initialView);
+  const lastLargeView = useRef(view === "embedded" ? "expanded" : view);
+  const openLargeView = useCallback((target: NonNullable<CaltraChatLiveOptions["expandTo"]>) => {
+    const next = target === "fullscreen" && !fullscreenSupported ? "expanded" : target;
+    lastLargeView.current = next;
+    setView(next);
+  }, [fullscreenSupported]);
+  // Keep the user's snap point for this call even while the embedded panel is unmounted.
+  const [position, setPosition] = useState<LivePoint>();
+  const restoreFocus = useRef(false);
+  const minimize = useCallback(() => {
+    restoreFocus.current = true;
+    setView("embedded");
+  }, []);
+  const focusExpand = useCallback((button: HTMLButtonElement | null) => {
+    if (!button || !restoreFocus.current) return;
+    restoreFocus.current = false;
+    button.focus({ preventScroll: true });
+  }, []);
   const cancelPhoto=useCallback(()=>live.cancelPhotoCapture(),[live]);
   // Resizing or expanding the camera remounts the viewfinder, but the shot only flashes once.
   const animatedPhoto=useRef<string|null>(null);
@@ -52,29 +92,43 @@ function LivePanel({live,labels}:{live:CaltraLive;labels?:CaltraChatLabels}) {
   },[]);
   // Camera problems are a brief tooltip on the video button, not a notice in the chat. Only a runtime
   // that stops accepting video removes the button, so that one case keeps a notice.
-  const videoNotice=state.videoError&&state.videoError!=='rejected'?cameraText(labels,state.videoError):null;
-  return <>
-    {state.elsewhere&&<div className="caltra-chat__connection" role="status">Live is active in another tab.</div>}
-    {state.awaitingClose&&<div className="caltra-chat__connection" role="status">The previous Live call is still closing. You can start Live in another chat.</div>}
-    {state.error&&<div className="caltra-chat__connection" role="alert">{state.error}</div>}
-    {mobile&&state.videoStream&&state.status==='active'&&
-      <MobileCamera live={live} stream={state.videoStream} notice={videoNotice} muted={state.muted}
-        canSwitchCamera={state.canSwitchCamera} cameraZoom={state.cameraZoom} playbackBlocked={state.playbackBlocked}
-        photoCapture={state.photoCapture} claimPhotoAnimation={claimPhotoAnimation}/>}
-    {(state.status==='connecting'||state.status==='active')&&<VoiceConversation mode={state.status==='active'?(state.speaking?'speaking':'listening'):'connecting'}
+  const stream = state.videoStream;
+  const rejected = state.videoError === "rejected";
+  const active = state.status === "active";
+  const controls = <VoiceConversation mode={active ? (state.speaking ? "speaking" : "listening") : "connecting"}
         showStatusText={false} layout="composer"
         amplitude={state.amplitude} transcript={state.transcript} muted={state.muted}
-        onToggleMute={state.status==='active'?()=>live.setMuted(!state.muted):undefined}
+        onToggleMute={active?()=>live.setMuted(!state.muted):undefined}
         onEnd={()=>{void live.stop();}}
         // Show the camera control only when the current call can carry video.
         video={state.video==='unavailable'?undefined:state.video}
-        onToggleVideo={state.status==='active'?()=>{if(state.video==='off')void live.startVideo();else live.stopVideo();}:undefined}
-        videoStream={mobile&&state.status==='active'?null:state.videoStream}
-        previewOverlay={!mobile&&state.videoStream&&<CameraPhotoFeedback layout="compact" capture={state.photoCapture}
-          onCancel={cancelPhoto} claimAnimation={claimPhotoAnimation}/>}
-        onSwitchCamera={state.canSwitchCamera?()=>{void live.switchCamera();}:undefined}
-        videoNotice={videoNotice} videoBlocked={state.videoError==='not-found'}/>}
-    {state.videoError==='rejected'&&<div className="caltra-chat__connection" role="status">{cameraText(labels,'rejected')}</div>}
-    {state.playbackBlocked&&<Button onClick={()=>{void live.play();}}>Enable voice playback</Button>}
+        onToggleVideo={active?()=>{if(state.video==='off')void live.startVideo();else live.stopVideo();}:undefined}
+        videoNotice={rejected ? null : notice} videoBlocked={state.videoError==='not-found'}/>;
+  if (view !== "embedded") {
+    const surface = <CallSurface live={live} stream={stream} notice={stream || rejected ? notice : null} muted={state.muted}
+      canSwitchCamera={state.canSwitchCamera} cameraZoom={state.cameraZoom} playbackBlocked={state.playbackBlocked}
+      photoCapture={state.photoCapture} claimPhotoAnimation={claimPhotoAnimation}
+      host={host} view={view} fullscreenSupported={fullscreenSupported} onMinimize={minimize} onViewChange={openLargeView}>
+      {!stream && controls}
+    </CallSurface>;
+    return host ? createPortal(surface, host) : surface;
+  }
+  const expand = <Button ref={focusExpand} type="button" variant="ghost" size="icon"
+    className="caltra-live-expand" data-live-drag="" aria-label={stream ? t("Expand video") : t("Expand call")}
+    onClick={() => openLargeView(expandTo ?? lastLargeView.current)}><Maximize2Icon className="size-4" /></Button>;
+  return <>
+    <div className="caltra-live-overlay">
+      <LivePosition video={!!stream} selected={position} onSnap={setPosition}>
+        {stream && <SelfPreview stream={stream} compact
+          onSwitchCamera={state.canSwitchCamera ? () => { void live.switchCamera(); } : undefined}>
+          {expand}
+          <CameraPhotoFeedback layout="minimized" capture={state.photoCapture}
+            onCancel={cancelPhoto} claimAnimation={claimPhotoAnimation}/>
+        </SelfPreview>}
+        <div className="caltra-live-bar">{!stream && expand}{controls}</div>
+      </LivePosition>
+    </div>
+    {rejected && <div className="caltra-chat__connection" role="status">{notice}</div>}
+    {state.playbackBlocked && <Button onClick={() => void live.play()}>{t("Enable voice playback")}</Button>}
   </>;
 }

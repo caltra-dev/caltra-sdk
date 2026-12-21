@@ -50,7 +50,8 @@ from the official assistant-ui element registry on 2026-11-03
 They reuse the existing surfaces helpers and package-relative ESM paths. Caltra supplies media state through
 props; this does not replace the existing text runtime with a voice runtime.
 The optional `showStatusText` adaptation preserves the native default while Caltra
-uses a dot-only visual state with an accessible status announcement. The `composer` layout places a compact orb and call controls directly above the
-message field. Caltra animates smoke inside the orb and scales it to the measured
-voice level. Reduced-motion mode retains a static orb. The ordinary transcript
-and composer remain visible throughout.
+uses a dot-only visual state with an accessible status announcement. The `composer` layout
+provides the orb and controls. Caltra composes them with the self-preview inside
+one movable overlay or presents the call across the chat area or browser viewport. The transcript
+and composer remain mounted. The orb reflects the measured voice level and stays
+static with reduced motion.

@@ -35,11 +35,13 @@
   color: var(--foreground); background: var(--background);
   font-family: var(--caltra-font-family, var(--caltra-theme-font-family, ui-sans-serif, system-ui, sans-serif));
   font-size: 16px; line-height: 1.5; color-scheme: light;
-  display: flex; flex-direction: column; height: 100%; min-height: 0; min-width: 0;
+  position: relative; display: flex; flex-direction: column; height: 100%; min-height: 0; min-width: 0;
   box-sizing: border-box; padding-block-start: 1rem; overflow: hidden;
 }
 .caltra-chat[hidden] { display: none; }
-.caltra-chat > .aui-thread-root { flex: 1; min-height: 0; }
+.caltra-chat__content { display: contents; }
+.caltra-chat__content[inert] { visibility: hidden; }
+.caltra-chat__content > .aui-thread-root { flex: 1; min-height: 0; }
 
 .caltra-chat .caltra-compaction-status {
   display: grid;
@@ -93,13 +95,142 @@
   display: none;
 }
 
+/* The sticky footer tracks the composer, including multi-line drafts and questions.
+   The thread supplies the other edge of the overlay, even in a short embedded chat.
+   The floating call doesn't participate in the footer height measured by assistant-ui. */
+.caltra-chat__content > .aui-thread-root:has(.caltra-live-overlay) { container-type: size; }
+.caltra-chat .aui-thread-viewport-footer:has(.caltra-live-overlay) {
+  position: sticky;
+  bottom: 0;
+  margin-top: auto;
+}
+.caltra-chat .caltra-live-overlay {
+  position: absolute;
+  inset-inline: calc(50% - 50cqw + 1rem);
+  bottom: calc(100% + .5rem);
+  height: calc(100cqh - 100% - 1rem);
+  pointer-events: none;
+  container-type: size;
+  /* The untransformed snap coordinates can otherwise extend the scrollport. */
+  overflow: clip;
+  overflow-clip-margin: .75rem;
+}
+.caltra-chat .caltra-live-position {
+  position: absolute;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  width: max-content;
+  max-width: 100%;
+  max-height: 100%;
+  pointer-events: auto;
+  touch-action: none;
+  user-select: none;
+  cursor: grab;
+  padding: .125rem .375rem;
+  border-radius: 999px;
+  background: var(--background);
+  box-shadow: 0 0 0 1px var(--border), 0 3px 14px rgb(0 0 0 / 16%);
+}
+.caltra-chat .caltra-live-position:has(video) {
+  border-radius: 1.25rem;
+  padding-block: .375rem;
+  gap: .375rem;
+}
+.caltra-chat .caltra-live-position [data-slot="voice-conversation-preview"] {
+  max-height: calc(100cqh - 3.875rem);
+  border-radius: .9375rem;
+}
+.caltra-chat .caltra-live-bar { display: flex; align-items: center; }
+.caltra-chat .caltra-live-expand { width: 2.75rem; height: 2.75rem; border-radius: 50%; }
+.caltra-chat [data-slot="voice-conversation-preview"] .caltra-live-expand {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  padding: .375rem;
+  background: transparent;
+  border-radius: inherit;
+  cursor: inherit;
+  align-items: flex-start;
+  justify-content: flex-start;
+}
+.caltra-chat [data-slot="voice-conversation-preview"] .caltra-live-expand svg {
+  width: 1.75rem;
+  height: 1.75rem;
+  padding: .375rem;
+  border-radius: 50%;
+  color: white;
+  background: rgb(0 0 0 / 60%);
+}
+.caltra-chat .caltra-live-position[data-dragging] { cursor: grabbing; }
+.caltra-chat .caltra-live-position:focus-visible {
+  outline: 2px solid var(--foreground);
+  outline-offset: 3px;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .caltra-chat .caltra-live-position:not([data-dragging]) {
+    transition: left 160ms ease-out, top 160ms ease-out, transform 160ms ease-out;
+  }
+}
+
+/* Keep the jump button on the free side of the transcript. */
+.caltra-chat .aui-thread-viewport-footer:has(.caltra-live-overlay) .aui-thread-scroll-to-bottom {
+  right: min(0px, calc(50% - 50cqw + .5rem));
+}
+.caltra-chat .aui-thread-viewport-footer:has(.caltra-live-position[data-bottom-right]) .aui-thread-scroll-to-bottom {
+  left: min(0px, calc(50% - 50cqw + .5rem));
+  right: auto;
+}
+@container (width < 22rem) {
+  .caltra-chat .aui-thread-viewport-footer:has(.caltra-live-position):not(:has(video)) .aui-thread-scroll-to-bottom {
+    top: -6rem;
+  }
+}
+
+.caltra-live-call[data-live-view="expanded"] {
+  position: relative;
+  min-height: 18rem;
+}
+.caltra-chat > .caltra-live-call[data-live-view="expanded"] {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  min-height: 0;
+}
+.caltra-live-call[data-live-view="fullscreen"] {
+  position: fixed;
+  inset: 0;
+  height: 100dvh;
+  max-height: 100%;
+}
+.caltra-chat .caltra-live-call [data-slot="voice-conversation"] {
+  color: var(--foreground);
+  background: var(--background);
+  border-radius: 999px;
+  padding: .375rem;
+}
+.caltra-chat .caltra-live-call .caltra-voice-signal {
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  width: min(35%, 35dvh, 16rem);
+  height: auto;
+  aspect-ratio: 1;
+  max-height: 50%;
+}
+
 /* Reserve peak diameter so changes in volume never move the adjacent buttons. */
 .caltra-chat .caltra-voice-signal {
   display: grid;
   place-items: center;
   flex: none;
-  width: 3.5rem;
-  height: 3.5rem;
+  width: 2.75rem;
+  height: 2.75rem;
 }
 .caltra-chat .caltra-voice-signal__body {
   display: block;
@@ -122,11 +253,6 @@
 @keyframes caltra-smoke-drift {
   from { transform: rotate(-22deg) translate(-2px, 1px); }
   to { transform: rotate(25deg) translate(3px, -2px); }
-}
-.caltra-chat .aui-thread-viewport-footer:has(.caltra-voice-signal) {
-  position: sticky;
-  bottom: 0;
-  margin-top: auto;
 }
 @media (prefers-reduced-motion: reduce) {
   .caltra-chat .caltra-voice-signal__body { transform: scale(.78) !important; transition: none; }
@@ -204,9 +330,10 @@
 .caltra-chat .caltra-camera-photo[data-layout="fullscreen"] {
   --caltra-photo-edge: calc(max(env(safe-area-inset-left, 0px), env(safe-area-inset-right, 0px)) + 1rem);
   --caltra-photo-bottom: calc(env(safe-area-inset-bottom, 0px) + 6rem);
-  /* MobileViewfinder crops to the viewport. Shrink both axes by the same fraction. */
-  --caltra-photo-width: 14vw;
-  --caltra-photo-height: 14dvh;
+  /* The large viewfinder fills its call surface. Shrink both axes by the same fraction. */
+  --caltra-photo-width: 14%;
+  --caltra-photo-height: 14%;
+  container-type: size;
 }
 
 .caltra-chat .caltra-camera-photo[data-layout="minimized"] {
@@ -240,9 +367,10 @@
 
 .caltra-chat [data-layout="fullscreen"] .caltra-camera-photo__countdown { gap: .75rem; }
 .caltra-chat [data-layout="fullscreen"] .caltra-camera-photo__count {
-  width: 6rem;
-  height: 6rem;
-  font-size: 3.75rem;
+  width: clamp(2.5rem, 18cqmin, 6rem);
+  aspect-ratio: 1;
+  height: auto;
+  font-size: clamp(1.625rem, 11cqmin, 3.75rem);
 }
 
 .caltra-chat .caltra-camera-photo__cancel {

@@ -3,6 +3,7 @@
 import { useEffect, useId, useRef, useState, type ComponentProps, type MouseEvent, type PointerEvent, type ReactNode } from "react";
 import { MicIcon, MicOffIcon, PhoneOffIcon, SwitchCameraIcon, VideoIcon, VideoOffIcon } from "lucide-react";
 import { cn } from "../../../lib/utils.js";
+import { useThreadText } from "../../../lib/thread-i18n.js";
 import { ghostButton, mono, paper } from "./surfaces.js";
 import { clamp } from "../utils/range.js";
 import { Tooltip, TooltipContent, TooltipTrigger } from "../../ui/tooltip.js";
@@ -87,6 +88,7 @@ export function VoiceConversation({
   layout?: "card" | "composer";
 }) {
   const compact = layout === "composer";
+  const t = useThreadText();
   const smokeFilter = useId();
   const level = clamp(amplitude, 0, 1);
   const active = mode === "listening" || mode === "speaking";
@@ -98,19 +100,14 @@ export function VoiceConversation({
       data-slot="voice-conversation"
       className={cn(
         compact
-          ? cn("flex w-full shrink-0 items-center justify-center gap-3", videoStream && "flex-wrap")
+          ? "flex shrink-0 items-center justify-center gap-2"
           : cn(paper, "flex w-full max-w-xs flex-col items-center gap-4 rounded-[28px] px-5 py-5"),
         className,
       )}
 
       {...props}
     >
-      {videoStream && (compact
-        // A full-width row of its own keeps the preview above the call bar at every width.
-        ? <div data-slot="voice-conversation-preview-row" className="flex basis-full justify-center">
-            <SelfPreview stream={videoStream} compact onSwitchCamera={onSwitchCamera}>{previewOverlay}</SelfPreview>
-          </div>
-        : <SelfPreview stream={videoStream} compact={false} onSwitchCamera={onSwitchCamera}>{previewOverlay}</SelfPreview>)}
+      {videoStream && <SelfPreview stream={videoStream} compact={compact} onSwitchCamera={onSwitchCamera}>{previewOverlay}</SelfPreview>}
       {compact ? (
         <span className="caltra-voice-signal" data-mode={mode} data-muted={muted || undefined} aria-hidden="true">
           <span className="caltra-voice-signal__body" style={{ transform: `scale(${0.63 + (active ? Math.sqrt(level) * 0.37 : 0)})` }}>
@@ -231,7 +228,7 @@ export function VoiceConversation({
         <button
           type="button"
           aria-label={
-            muted ? "Turn the microphone on" : "Turn the microphone off"
+            muted ? t("Turn the microphone on") : t("Turn the microphone off")
           }
           aria-pressed={muted}
           onClick={onToggleMute}
@@ -258,7 +255,7 @@ export function VoiceConversation({
         />}
         <button
           type="button"
-          aria-label="End the call"
+          aria-label={t("End the call")}
           onClick={onEnd}
           disabled={!onEnd}
           className={cn("flex items-center justify-center rounded-full bg-red-500/90 text-white transition-[opacity,scale] duration-150 hover:opacity-90 active:scale-[0.96] disabled:pointer-events-none disabled:opacity-30 motion-reduce:transition-none", compact ? "size-11" : "size-10")}
@@ -283,6 +280,7 @@ const NOTICE_MS = 3500;
 function VideoButton({ video, compact, onToggle, notice, blocked }: {
   video: "off" | "starting" | "on"; compact: boolean; onToggle?: () => void; notice: string | null; blocked: boolean;
 }) {
+  const t = useThreadText();
   const active = video === "on" || video === "starting";
   const unusable = blocked || !onToggle;
   const [open, setOpen] = useState(false);
@@ -313,9 +311,16 @@ function VideoButton({ video, compact, onToggle, notice, blocked }: {
     event.preventDefault();
     if (notice) show(true);
   };
-  const enter = (event: PointerEvent<HTMLButtonElement>) => { pointer.current = event.pointerType; if (event.pointerType === "mouse") mouseOver.current = true; };
+  const enter = (event: PointerEvent<HTMLButtonElement>) => {
+    pointer.current = event.pointerType;
+    if (event.pointerType !== "mouse") return;
+    mouseOver.current = true;
+    // The trigger can remain focused after a failed camera request. Reopen
+    // its explanation on mouse reentry even without another focus event.
+    if (notice) show(false);
+  };
   const leave = (event: PointerEvent<HTMLButtonElement>) => { if (event.pointerType === "mouse") { mouseOver.current = false; hide(); } };
-  const label = active ? "Stop video" : "Start video";
+  const label = active ? t("Stop video") : t("Start video");
   const icon = active
     ? <VideoIcon className={compact ? "size-5" : "size-4"} />
     : <VideoOffIcon className={compact ? "size-5" : "size-4"} />;
@@ -371,9 +376,10 @@ function VideoButton({ video, compact, onToggle, notice, blocked }: {
 }
 
 /** Small muted self-view of the shared camera; the stream itself is owned by the Live call. */
-function SelfPreview({ stream, compact, onSwitchCamera, children }: {
+export function SelfPreview({ stream, compact, onSwitchCamera, children }: {
   stream: MediaStream; compact: boolean; onSwitchCamera?: () => void; children?: ReactNode;
 }) {
+  const t = useThreadText();
   const video = useRef<HTMLVideoElement>(null);
   useEffect(() => {
     const element = video.current;
@@ -383,12 +389,12 @@ function SelfPreview({ stream, compact, onSwitchCamera, children }: {
     return () => { element.srcObject = null; };
   }, [stream]);
   return (
-    <div data-slot="voice-conversation-preview" className={cn("relative shrink-0 overflow-hidden rounded-2xl bg-black", compact ? "h-24 sm:h-28" : "h-28 w-full")} style={compact ? { width: "10rem" } : undefined}>
-      <video ref={video} muted playsInline autoPlay aria-label="Your camera" className="size-full object-cover" />
+    <div data-slot="voice-conversation-preview" className={cn("relative h-28 shrink-0 overflow-hidden rounded-2xl bg-black", compact ? "w-50" : "w-full")}>
+      <video ref={video} muted playsInline autoPlay aria-label={t("Your camera")} className="size-full object-contain md:object-cover" />
       {children}
       {onSwitchCamera && <button
         type="button"
-        aria-label="Switch camera"
+        aria-label={t("Switch camera")}
         onClick={onSwitchCamera}
         className="absolute right-1.5 bottom-1.5 flex size-8 items-center justify-center rounded-full bg-black/55 text-white transition-opacity hover:opacity-90"
       >

@@ -100,6 +100,10 @@ export interface CaltraChatPresentationProps {
 }
 
 export interface CaltraChatLiveOptions {
+  /** Initial layout for each Live call. Defaults to expanded within the chat. */
+  initialView?: "embedded" | "expanded" | "fullscreen";
+  /** Where the floating panel opens. Defaults to the last large view in the call, or expanded. */
+  expandTo?: "expanded" | "fullscreen";
   /**
    * Ask for the camera when a video-enabled call starts. Defaults to false.
    * A refused camera never blocks the voice call. Host pages that set a
@@ -140,7 +144,7 @@ function ChatSession(props: CaltraChatProps) {
     questionParts: true, compactionParts: true, turnActivity, photoUpload: props.photoUpload });
   const labels = useMemo(() => ({ ...defaultCaltraChatLabels, ...(props.locale === "it" ? italian : {}), ...props.labels }), [props.labels, props.locale]);
   const resolvedTheme = typeof theme === "string" ? caltraThemes[theme] : theme;
-  const [container, setContainer] = useState<HTMLDivElement | null>(null);
+  const [content, setContent] = useState<HTMLDivElement | null>(null);
   const [systemDark, setSystemDark] = useState(() => typeof window !== "undefined" && typeof window.matchMedia === "function" && window.matchMedia("(prefers-color-scheme: dark)").matches);
   useEffect(() => {
     if (typeof window.matchMedia !== "function") return;
@@ -174,7 +178,12 @@ function ChatSession(props: CaltraChatProps) {
   [nativeComponents, props.autoFocus, viewportProps, slotProps.composerInput, submitMode]);
   const Connection = components.Connection ?? CaltraConnection;
   const startWithVideo=props.live?.startWithVideo===true;
-  const liveContext=useMemo(()=>({live:session.live,Controls:components.ComposerControls,startWithVideo,labels}),[session.live,components.ComposerControls,startWithVideo,labels]);
+  const initialView = props.live?.initialView;
+  const expandTo = props.live?.expandTo;
+  const liveContext = useMemo(() => ({
+    live: session.live, Controls: components.ComposerControls, startWithVideo, initialView, expandTo,
+    labels,
+  }), [session.live, components.ComposerControls, startWithVideo, initialView, expandTo, labels]);
   return <CaltraLiveContext.Provider value={liveContext}><AssistantRuntimeProvider runtime={runtime}>
     <ThreadLocaleProvider value={props.locale ?? "en"}><ThreadTextOverrides.Provider value={textOverrides}>
     <ChatSlots.Provider value={slots}>
@@ -183,11 +192,13 @@ function ChatSession(props: CaltraChatProps) {
       <CountedToolsRenderer />
       <TurnActivityRenderer />
       <CompactionRenderer />
-    <ThreadPortalContainer.Provider value={container}><PopoverPortalContainer.Provider value={container}>
-      <div ref={setContainer} className={`caltra-chat${dark ? " dark" : ""}${className ? ` ${className}` : ""}`} style={{ ...themeStyle(resolvedTheme), ...style }} data-theme={resolvedTheme.name} data-color-mode={colorMode} hidden={hidden} aria-label={labels.chat} lang={props.locale}>
-        <Connection labels={labels} connection={snapshot.connection} error={snapshot.error} historyLoaded={snapshot.historyLoaded} retry={() => session.reconnect()} />
-        {snapshot.olderError && <div className="caltra-chat__connection" role="alert">{labels.olderFailed}</div>}
-        <AttachmentSession.Provider value={session}>{thread}</AttachmentSession.Provider>
+    <ThreadPortalContainer.Provider value={content}><PopoverPortalContainer.Provider value={content}>
+      <div className={`caltra-chat${dark ? " dark" : ""}${className ? ` ${className}` : ""}`} style={{ ...themeStyle(resolvedTheme), ...style }} data-theme={resolvedTheme.name} data-color-mode={colorMode} hidden={hidden} aria-label={labels.chat} lang={props.locale}>
+        <div ref={setContent} className="caltra-chat__content">
+          <Connection labels={labels} connection={snapshot.connection} error={snapshot.error} historyLoaded={snapshot.historyLoaded} retry={() => session.reconnect()} />
+          {snapshot.olderError && <div className="caltra-chat__connection" role="alert">{labels.olderFailed}</div>}
+          <AttachmentSession.Provider value={session}>{thread}</AttachmentSession.Provider>
+        </div>
       </div>
     </PopoverPortalContainer.Provider></ThreadPortalContainer.Provider>
     </ToolContext.Provider></ChatSlots.Provider></ThreadTextOverrides.Provider></ThreadLocaleProvider>

@@ -1,4 +1,5 @@
 import type { CaltraLive } from "@caltra/client";
+import type { CaltraChatLiveOptions } from "@caltra/react/ui";
 import type { CaltraLiveModel, CaltraLiveSpeechEagerness } from "@caltra/server";
 import { useEffect, useState, useSyncExternalStore } from "react";
 
@@ -22,10 +23,11 @@ const readSettings = async (response: Response): Promise<LiveSettings> => {
 /**
  * Demo settings for Live: shows the model the runtime reports, switches the hosted assistant
  * between GPT Live and Gemini Live (or the stub's simulated equivalents) through the demo
- * server, and offers CaltraChat's startWithVideo option. The model switch applies to new calls.
+ * server. The layout and camera startup preferences are local CaltraChat props.
  */
-export function LiveControls({ live, settingsUrl, startWithVideo, onStartWithVideoChange }: {
-  live?: CaltraLive; settingsUrl: string; startWithVideo: boolean; onStartWithVideoChange(value: boolean): void;
+export function LiveControls({ live, settingsUrl, options, onOptionsChange }: {
+  live?: CaltraLive; settingsUrl: string; options: CaltraChatLiveOptions;
+  onOptionsChange(value: CaltraChatLiveOptions): void;
 }) {
   const snapshot = useSyncExternalStore(live?.subscribe ?? noSubscription, live?.getSnapshot ?? noSnapshot, live?.getSnapshot ?? noSnapshot);
   const [settings, setSettings] = useState<LiveSettings>();
@@ -66,8 +68,27 @@ export function LiveControls({ live, settingsUrl, startWithVideo, onStartWithVid
         <option value="high">High</option>
       </select>
     </label>}
-    <label className="demo-toggle"><input type="checkbox" checked={startWithVideo}
-      onChange={event => onStartWithVideoChange(event.target.checked)} /> Start with video</label>
+    <div className="demo-controls">
+      <label className="demo-appearance">Initial Live view
+        <select value={options.initialView ?? "expanded"} onChange={event =>
+          onOptionsChange({ ...options, initialView: event.target.value as CaltraChatLiveOptions["initialView"] })}>
+          <option value="embedded">Embedded</option>
+          <option value="expanded">Expanded</option>
+          <option value="fullscreen">Full screen</option>
+        </select>
+      </label>
+      <label className="demo-appearance">Expand to
+        <select value={options.expandTo ?? ""} onChange={event =>
+          onOptionsChange({ ...options, expandTo: (event.target.value || undefined) as CaltraChatLiveOptions["expandTo"] })}>
+          <option value="">Last used</option>
+          <option value="expanded">Expanded</option>
+          <option value="fullscreen">Full screen</option>
+        </select>
+      </label>
+    </div>
+    <p className="demo-settings-hint">Expanded fills the chat. Full screen covers the whole page.</p>
+    <label className="demo-toggle"><input type="checkbox" checked={options.startWithVideo ?? false}
+      onChange={event => onOptionsChange({ ...options, startWithVideo: event.target.checked })} /> Start with video</label>
     <p id="demo-live-help" className="demo-settings-hint" role="status">
       Runtime reports: <strong>{snapshot?.model ?? "no Live model"}</strong>{snapshot?.transport ? ` over ${snapshot.transport === "relay" ? "the Caltra relay" : "WebRTC"}` : ""}
       {snapshot && snapshot.video !== "unavailable" ? ", camera available" : ", voice only"}.
