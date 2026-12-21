@@ -463,7 +463,7 @@ it('keeps the draft and viewport visible while connecting and cancels from the L
  Object.defineProperty(globalThis,'RTCPeerConnection',{configurable:true,value:class { close=closePeer; }});
  Object.defineProperty(navigator,'mediaDevices',{configurable:true,value:{getUserMedia:vi.fn(()=>new Promise(()=>{}))}});
  const runtime=new CaltraSessionRuntime({...f.client,getLiveConnection:async()=>({enabled:true,connection:null}),startLiveConnection,stopLiveConnection:vi.fn()} as never,'live-presentation');
- const view=render(<CaltraChat runtime={runtime}/>);
+ const view=render(<CaltraChat runtime={runtime} live={{initialView:'embedded'}}/>);
  try {
   const starting=runtime.start();await f.resolve('Saved conversation');await starting;
   const input=screen.getByRole('textbox') as HTMLTextAreaElement;
@@ -475,7 +475,7 @@ it('keeps the draft and viewport visible while connecting and cancels from the L
   const footer = input.closest('.aui-thread-viewport-footer')!;
   const panel = footer.querySelector('[data-slot="voice-conversation"]')!;
   expect(panel.contains(screen.getByRole('button',{name:'End the call'}))).toBe(true);
-  expect(panel.nextElementSibling?.contains(input)).toBe(true);
+  expect(panel.closest('.caltra-live-overlay')?.nextElementSibling?.contains(input)).toBe(true);
   expect(cancel.getAttribute('aria-busy')).toBe('true');
   expect(screen.getByRole('textbox')).toBe(input);
   expect(input.isConnected).toBe(true);
@@ -504,7 +504,7 @@ it('keeps the regular transcript visible through Live without duplicating speech
  const listeners=new Set<()=>void>();
  const live={getSnapshot:()=>snapshot,subscribe:(listener:()=>void)=>{listeners.add(listener);return()=>listeners.delete(listener);},stop:vi.fn(),setMuted:vi.fn()} as unknown as CaltraLive;
  const update=(status:CaltraLiveSnapshot['status'])=>act(()=>{snapshot={...snapshot,status};listeners.forEach(listener=>listener());});
- render(<CaltraLiveContext.Provider value={{live}}><p>Recorded speech</p><CaltraCallPanel/><input defaultValue="Preserved draft"/></CaltraLiveContext.Provider>);
+ render(<CaltraLiveContext.Provider value={{live,initialView:'embedded'}}><p>Recorded speech</p><CaltraCallPanel/><input defaultValue="Preserved draft"/></CaltraLiveContext.Provider>);
  const input=screen.getByRole('textbox');
  expect(screen.getByRole('button',{name:'End the call'})).toBeTruthy();
  update('active');
@@ -529,6 +529,14 @@ function fakeLive(initial:Partial<CaltraLiveSnapshot>) {
  return {live,update};
 }
 
+function mockModalDialogs() {
+  // jsdom does not put dialogs in a top layer. The browser suite covers focus trapping and sizing.
+  const { showModal, close } = HTMLDialogElement.prototype;
+  HTMLDialogElement.prototype.showModal = function () { this.open = true; };
+  HTMLDialogElement.prototype.close = function () { this.open = false; };
+  return () => { Object.assign(HTMLDialogElement.prototype, { showModal, close }); };
+}
+
 it('keeps the Live trigger unavailable until the previous call finishes closing',()=>{
  const {live,update}=fakeLive({status:'idle',awaitingClose:true});
  render(<CaltraLiveContext.Provider value={{live:live as unknown as CaltraLive}}><CaltraCallPanel/><CaltraComposerControls/></CaltraLiveContext.Provider>);
@@ -545,8 +553,8 @@ describe('Live video',()=>{
  it.each([{model:'gpt-live-1.2',transport:'webrtc'},{model:'gemini-4-live',transport:'relay'}] as const)(
   'places the video control between mute and end once a $model call is active',({model,transport})=>{
   const {live,update}=fakeLive({status:'connecting',model,transport});
-  render(<CaltraLiveContext.Provider value={{live:live as unknown as CaltraLive}}><CaltraCallPanel/></CaltraLiveContext.Provider>);
-  const buttons=screen.getAllByRole('button').map(button=>button.getAttribute('aria-label'));
+  render(<CaltraLiveContext.Provider value={{live:live as unknown as CaltraLive,initialView:'embedded'}}><CaltraCallPanel/></CaltraLiveContext.Provider>);
+  const buttons=screen.getAllByRole('button').map(button=>button.getAttribute('aria-label')).filter(label=>label!=='Expand call');
   expect(buttons).toEqual(['Turn the microphone off','Start video','End the call']);
   expect((screen.getByRole('button',{name:'Start video'}) as HTMLButtonElement).disabled).toBe(true);
   update({status:'active'});
@@ -565,7 +573,7 @@ describe('Live video',()=>{
  });
  it('hides the camera control when the call has video disabled',()=>{
   const {live}=fakeLive({video:'unavailable',transport:'webrtc',model:'gpt-live-1.2'});
-  render(<CaltraLiveContext.Provider value={{live:live as unknown as CaltraLive}}><CaltraCallPanel/></CaltraLiveContext.Provider>);
+  render(<CaltraLiveContext.Provider value={{live:live as unknown as CaltraLive,initialView:'embedded'}}><CaltraCallPanel/></CaltraLiveContext.Provider>);
   expect(screen.queryByRole('button',{name:'Start video'})).toBeNull();
   expect(screen.getByRole('button',{name:'End the call'})).toBeTruthy();
  });
@@ -590,17 +598,123 @@ describe('Live video',()=>{
  });
 });
 
+describe('Live presentation', () => {
+  beforeAll(mockModalDialogs);
+
+  it.each(['embedded', 'fullscreen'] as const)('uses the %s initial view from CaltraChat', async initialView => {
+    const f = fixture();
+    const runtime = new CaltraSessionRuntime({
+      ...f.client, getLiveConnection: async () => ({ enabled: true, connection: null }),
+      startLiveConnection: vi.fn(), stopLiveConnection: vi.fn(),
+    } as never, 'live-initial-view');
+    const { live, update } = fakeLive({ status: 'idle' });
+    vi.spyOn(runtime.live!, 'getSnapshot').mockImplementation(live.getSnapshot);
+    vi.spyOn(runtime.live!, 'subscribe').mockImplementation(live.subscribe);
+    vi.spyOn(runtime.live!, 'start').mockImplementation(live.start);
+    const view = render(<CaltraChat runtime={runtime} live={{ initialView }} />);
+    try {
+      const starting = runtime.start();
+      await f.resolve('Saved conversation');
+      await starting;
+      fireEvent.click(await screen.findByRole('button', { name: 'Start Live' }));
+      update({ status: 'connecting' });
+      update({ status: 'active' });
+      if (initialView === 'embedded') {
+        expect(screen.queryByRole('dialog')).toBeNull();
+        fireEvent.click(screen.getByRole('button', { name: 'Expand call' }));
+      }
+      const dialog = screen.getByRole<HTMLDialogElement>('dialog', { name: 'Live call' });
+      expect(dialog.open).toBe(true);
+      expect(within(dialog).getByRole('button', { name: 'End the call' })).toBeTruthy();
+      if (initialView === 'embedded') {
+        update({ status: 'idle' });
+        update({ status: 'connecting' });
+        update({ status: 'active' });
+        expect(screen.queryByRole('dialog')).toBeNull();
+        expect(screen.getByRole('button', { name: 'Expand call' })).toBeTruthy();
+      }
+    } finally {
+      view.unmount();
+      await runtime.stop();
+    }
+  });
+
+  it('starts each audio call fullscreen and allows minimizing and restoring the same call', () => {
+    const { live, update } = fakeLive({ status: 'idle' });
+    render(<CaltraLiveContext.Provider value={{ live: live as unknown as CaltraLive }}>
+      <CaltraCallPanel/>
+      <input defaultValue="Preserved draft"/>
+    </CaltraLiveContext.Provider>);
+    const draft = screen.getByRole('textbox');
+    expect(screen.queryByRole('dialog')).toBeNull();
+
+    update({ status: 'connecting' });
+    expect(screen.getByRole<HTMLDialogElement>('dialog', { name: 'Live call' }).open).toBe(true);
+    update({ status: 'active' });
+    fireEvent.click(screen.getByRole('button', { name: 'Minimize call' }));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    const expand = screen.getByRole('button', { name: 'Expand call' });
+    expect(document.activeElement).toBe(expand);
+    expect(screen.getByRole('textbox')).toBe(draft);
+    fireEvent.keyDown(screen.getByRole('group'), { key: 'ArrowLeft' });
+    fireEvent.click(expand);
+    expect(screen.getByRole<HTMLDialogElement>('dialog', { name: 'Live call' }).open).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: 'Minimize call' }));
+    expect(screen.getByRole('group').style.left).toBe('0%');
+
+    fireEvent.click(screen.getByRole('button', { name: 'End the call' }));
+    expect(live.stop).toHaveBeenCalledOnce();
+    update({ status: 'ending' });
+    update({ status: 'idle' });
+    expect(screen.queryByRole('button', { name: 'Expand call' })).toBeNull();
+    update({ status: 'connecting' });
+    expect(screen.getByRole<HTMLDialogElement>('dialog', { name: 'Live call' }).open).toBe(true);
+  });
+
+  it('stays fullscreen when switching between audio and video in the same call', () => {
+    const { live, update } = fakeLive({});
+    render(<CaltraLiveContext.Provider value={{ live: live as unknown as CaltraLive }}><CaltraCallPanel/></CaltraLiveContext.Provider>);
+    const audio = () => within(screen.getByRole('dialog', { name: 'Live call' }));
+    fireEvent.click(audio().getByRole('button', { name: 'Start video' }));
+    expect(live.startVideo).toHaveBeenCalledOnce();
+
+    update({ video: 'on', videoStream: {} as MediaStream });
+    const camera = within(screen.getByRole('dialog', { name: 'Live camera' }));
+    expect(camera.getByLabelText('Your camera')).toBeTruthy();
+    fireEvent.click(camera.getByRole('button', { name: 'Stop video' }));
+    expect(live.stopVideo).toHaveBeenCalledOnce();
+    update({ video: 'off', videoStream: null });
+    expect(screen.queryByLabelText('Your camera')).toBeNull();
+    expect(audio().getByRole('button', { name: 'Start video' })).toBeTruthy();
+    expect(audio().getByRole('button', { name: 'End the call' })).toBeTruthy();
+  });
+
+  it('keeps call controls in the transcript when native modal dialogs are unavailable', () => {
+    const prototype = HTMLDialogElement.prototype;
+    const showModal = Object.getOwnPropertyDescriptor(prototype, 'showModal')!;
+    Object.defineProperty(prototype, 'showModal', { ...showModal, value: undefined });
+    try {
+      const { live } = fakeLive({});
+      render(<CaltraLiveContext.Provider value={{ live: live as unknown as CaltraLive }}>
+        <CaltraCallPanel/>
+      </CaltraLiveContext.Provider>);
+      expect(screen.queryByRole('dialog')).toBeNull();
+      fireEvent.click(screen.getByRole('button', { name: 'End the call' }));
+      expect(live.stop).toHaveBeenCalledOnce();
+    } finally {
+      Object.defineProperty(prototype, 'showModal', showModal);
+    }
+  });
+});
+
 describe('Live mobile camera', () => {
   const media = Object.assign(new EventTarget(), { matches: true });
   beforeAll(() => {
-    // jsdom does not put dialogs in a top layer. The browser suite covers focus trapping and sizing.
-    const { showModal, close } = HTMLDialogElement.prototype;
+    const restoreDialogs = mockModalDialogs();
     const original = window.matchMedia;
-    HTMLDialogElement.prototype.showModal = function () { this.open = true; };
-    HTMLDialogElement.prototype.close = function () { this.open = false; };
     window.matchMedia = () => media as MediaQueryList;
     return () => {
-      Object.assign(HTMLDialogElement.prototype, { showModal, close });
+      restoreDialogs();
       window.matchMedia = original;
     };
   });
@@ -646,7 +760,7 @@ describe('Live mobile camera', () => {
     expect(view.getByLabelText('Camera zoom').textContent).toBe('1×');
     fireEvent.touchEnd(feed);
     expect(view.queryByLabelText('Camera zoom')).toBeNull();
-    expect(view.getAllByRole('button')).toHaveLength(5);
+    expect(view.queryByRole('button', { name: 'Reset camera zoom' })).toBeNull();
     fireEvent.touchStart(feed, touches(100));
     expect(view.getByLabelText('Camera zoom').textContent).toBe('1×');
     fireEvent.touchMove(feed, touches(200));
@@ -676,7 +790,7 @@ describe('Live mobile camera', () => {
     expect(view.queryByLabelText('Camera zoom')).toBeNull();
     expect(view.queryByRole('button', { name: 'Switch camera' })).toBeNull();
   });
-  it('keeps the stream and zoom through minimize and restore, and uses the inline preview on desktop', () => {
+  it('keeps the stream and zoom through minimize, restore and desktop resizing', () => {
     const { live, update } = camera();
     const stream = live.getSnapshot().videoStream;
     const view = within(screen.getByRole('dialog'));
@@ -690,8 +804,8 @@ describe('Live mobile camera', () => {
     fireEvent.click(expand);
     expect(within(screen.getByRole('dialog')).getByLabelText('Camera zoom').textContent).toBe('1.5×');
     act(() => { media.matches = false; media.dispatchEvent(new Event('change')); });
-    expect(screen.queryByRole('dialog')).toBeNull();
-    expect((screen.getByLabelText('Your camera') as HTMLVideoElement).srcObject).toBe(stream);
+    const desktop = within(screen.getByRole('dialog', { name: 'Live camera' }));
+    expect((desktop.getByLabelText('Your camera') as HTMLVideoElement).srcObject).toBe(stream);
     expect(live.stopVideo).not.toHaveBeenCalled();
     expect(live.setCameraZoom).not.toHaveBeenCalled();
   });
@@ -703,7 +817,7 @@ describe('Live camera problems',()=>{
  const panel=(initial:Partial<CaltraLiveSnapshot>,labels?:typeof defaultCaltraChatLabels)=>{
   const fake=fakeLive(initial);
   // CaltraChat portals tooltips into its own root; the panel alone needs a container.
-  render(<ThreadPortalContainer.Provider value={document.body}><CaltraLiveContext.Provider value={{live:fake.live as unknown as CaltraLive,labels}}><CaltraCallPanel/><p>Outside</p></CaltraLiveContext.Provider></ThreadPortalContainer.Provider>);
+  render(<ThreadPortalContainer.Provider value={document.body}><CaltraLiveContext.Provider value={{live:fake.live as unknown as CaltraLive,labels,initialView:'embedded'}}><CaltraCallPanel/><p>Outside</p></CaltraLiveContext.Provider></ThreadPortalContainer.Provider>);
   return fake;
  };
  afterEach(()=>{vi.useRealTimers();});
@@ -713,7 +827,7 @@ describe('Live camera problems',()=>{
   const start=screen.getByRole('button',{name:'Start video'});
   update({videoError:'not-found'});
   // Stays in place between mute and end, focusable and named, with the reason linked and announced once.
-  expect(screen.getAllByRole('button').map(button=>button.getAttribute('aria-label'))).toEqual(['Turn the microphone off','Start video','End the call']);
+  expect(screen.getAllByRole('button').map(button=>button.getAttribute('aria-label')).filter(label=>label!=='Expand call')).toEqual(['Turn the microphone off','Start video','End the call']);
   expect(screen.getByRole('button',{name:'Start video'})).toBe(start);
   expect(start.getAttribute('aria-disabled')).toBe('true');expect((start as HTMLButtonElement).disabled).toBe(false);
   const description=document.getElementById(start.getAttribute('aria-describedby')!)!;

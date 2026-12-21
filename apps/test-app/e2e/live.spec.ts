@@ -9,11 +9,19 @@ test.use({
 
 const session = "/?session=70000000-0000-4000-8000-000000000001";
 
+async function selectEmbedded(page: Page) {
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  const view = page.getByRole("combobox", { name: "Initial Live view" });
+  await expect(view).toHaveValue("fullscreen");
+  await view.selectOption("embedded");
+  await page.getByRole("button", { name: "Close settings" }).click();
+}
+
 // A failed interaction must not leave the stub's single call running for the next test.
 test.afterEach(async ({ page }, testInfo) => {
   if (testInfo.status !== "failed" && testInfo.status !== "timedOut") return;
   const end = page.getByRole("button", { name: "End the call" });
-  if (await end.isVisible().catch(() => false)) await end.click({ timeout: 2_000 }).catch(() => undefined);
+  if (await end.isVisible().catch(() => false)) await end.press("Enter", { timeout: 2_000 }).catch(() => undefined);
 });
 
 test("runs a stub Gemini Live call with camera and keeps voice controls independent", async ({ page }) => {
@@ -33,6 +41,7 @@ test("runs a stub Gemini Live call with camera and keeps voice controls independ
     socket.on("framesent", frame => { if (typeof frame.payload !== "string") relayFrames.push(frame.payload[0]!); });
   });
   await page.goto(session);
+  await selectEmbedded(page);
   const composer = page.locator(".aui-composer-root");
   const startup = page.waitForRequest("**/live/*/diagnostics");
   await composer.getByRole("button", { name: "Start Live", exact: true }).click();
@@ -130,6 +139,7 @@ for (const phone of [false, true]) test(`captures a Live photo in the ${phone ? 
   await page.route("**/live/*/photo-captures/*", route => route.fulfill({ status: 204 }));
 
   await page.goto(session);
+  if (!phone) await selectEmbedded(page);
   const started = page.waitForRequest(request => request.method() === "POST" && request.url().endsWith("/live"));
   await page.getByRole("button", { name: "Start Live", exact: true }).click();
   const connectionId = (await started).postDataJSON().connection_id;
@@ -177,7 +187,8 @@ for (const phone of [false, true]) test(`captures a Live photo in the ${phone ? 
   }
   await shot(page, `photo-thumbnail-${viewport}`);
   if (phone) {
-    await camera.getByRole("button", { name: "Minimize video" }).click();
+    // Minimize immediately while the three-second thumbnail is still visible.
+    await page.keyboard.press("Escape");
     const docked = page.locator('[data-layout="minimized"] .caltra-camera-photo__still');
     await expect(docked).toBeVisible();
     await expect(docked).toHaveCSS("animation-name", "none");
@@ -399,38 +410,139 @@ test("updates camera and speech settings for GPT Live in the demo", async ({ pag
   }
 });
 
-for (const viewport of [{ width: 1280, height: 800 }, { width: 768, height: 1024 }, { width: 360, height: 800 }, { width: 430, height: 932 }]) {
-  test(`keeps the compact preview above the call bar at ${viewport.width} px after minimizing on phones`, async ({ page }) => {
+for (const viewport of [{ width: 1280, height: 800 }, { width: 768, height: 1024 }, { width: 360, height: 800 }, { width: 430, height: 932 }, { width: 320, height: 568 }]) {
+  test(`floats the camera and call controls over the transcript at ${viewport.width} px`, async ({ page }) => {
     test.skip(process.env.CALTRA_DEMO_MODE === "real", "Uses the local stub relay.");
     await page.setViewportSize(viewport);
     await page.goto(session);
-    await page.locator(".aui-composer-root").getByRole("button", { name: "Start Live", exact: true }).click();
+    const composer = page.locator(".aui-composer-root");
+    const start = composer.getByRole("button", { name: "Start Live", exact: true });
+    await expect(start).toBeVisible();
+    const footer = page.locator(".aui-thread-viewport-footer");
+    const before = await footer.boundingBox();
+    await start.click();
+    const voice = page.getByRole("dialog", { name: "Live call" });
+    await expect(voice).toBeVisible();
+    expect(await voice.boundingBox()).toEqual({ x: 0, y: 0, ...viewport });
     const video = page.getByRole("button", { name: "Start video" });
     await expect(video).toBeEnabled({ timeout: 15_000 });
+    if (viewport.width === 1280) await shot(page, "fullscreen-audio");
     await video.click();
     const dialog = page.getByRole("dialog", { name: "Live camera" });
-    if (viewport.width < 768) {
-      await expect(dialog).toBeVisible();
-      await expect(dialog.getByLabel("Your camera")).toBeVisible();
-      expect(await dialog.boundingBox()).toEqual({ x: 0, y: 0, ...viewport });
-      await shot(page, `fullscreen-${viewport.width}`);
-      await page.keyboard.press("Escape");
-      await expect(page.getByRole("button", { name: "Expand video" })).toBeVisible();
-    }
+    await expect(dialog.getByLabel("Your camera")).toBeVisible();
+    expect(await dialog.boundingBox()).toEqual({ x: 0, y: 0, ...viewport });
+    expect((await dialog.getByRole("button", { name: "End the call" }).boundingBox())!.y).toBeGreaterThan(viewport.height * 0.7);
+    await shot(page, `fullscreen-${viewport.width}`);
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("button", { name: "Expand video" })).toBeFocused();
     await expect(dialog).toBeHidden();
     const preview = page.getByLabel("Your camera");
     await expect(preview).toBeVisible();
-    const box = (await preview.boundingBox())!;
-    const bar = await Promise.all(["Turn the microphone off", "Stop video", "End the call"].map(async name => (await page.getByRole("button", { name }).boundingBox())!));
-    // Every control sits below the preview, and the preview stays small and centred over them.
-    for (const control of bar) expect(control.y).toBeGreaterThanOrEqual(box.y + box.height);
-    expect(box.width).toBeLessThanOrEqual(161);
-    const barCentre = (Math.min(...bar.map(control => control.x)) + Math.max(...bar.map(control => control.x + control.width))) / 2;
-    expect(Math.abs(box.x + box.width / 2 - barCentre)).toBeLessThan(box.width / 2);
-    await page.screenshot({ path: test.info().outputPath(`preview-${viewport.width}.png`) });
+    const camera = page.locator(".caltra-live-position");
+    const box = (await camera.boundingBox())!;
+    const controls = page.locator('[data-slot="voice-conversation"]');
+    const bar = (await controls.boundingBox())!;
+    const transcript = page.locator('[data-slot="aui_thread-viewport"]');
+    const bounds = (await transcript.boundingBox())!;
+    expect(await footer.boundingBox()).toEqual(before);
+    expect(box.y).toBeCloseTo(bounds.y + 8, 0);
+    expect(box.x + box.width).toBeCloseTo(bounds.x + bounds.width - 16, 0);
+    const feed = (await preview.boundingBox())!;
+    expect(feed.y + feed.height).toBeLessThan(bar.y);
+    expect(bar.x + bar.width / 2).toBeCloseTo(feed.x + feed.width / 2, 0);
+    expect(bar.y + bar.height).toBeLessThan(before!.y);
+    expect(await transcript.evaluate(el => el.scrollWidth - el.clientWidth)).toBe(0);
+    await shot(page, `preview-${viewport.width}`);
+
+    // An uncovered point should still scroll the transcript. Both overlays stay put.
+    await page.mouse.move(bounds.x + 30, bounds.y + bounds.height / 2);
+    await page.mouse.wheel(0, -320);
+    const jump = page.getByRole("button", { name: "Scroll to bottom" });
+    await expect(jump).toBeVisible();
+    expect((await jump.boundingBox())!.y).toBeGreaterThan(bar.y + bar.height);
+    expect(await controls.boundingBox()).toEqual(bar);
+    expect(await camera.boundingBox()).toEqual(box);
+    await jump.click();
+    await expect(jump).toBeHidden();
     await page.getByRole("button", { name: "End the call" }).click();
+    await expect(camera).toHaveCount(0);
+    await expect(controls).toHaveCount(0);
   });
 }
+
+test("snaps video and controls together at all nine positions inside a scaled assistant panel", async ({ page }) => {
+  test.skip(process.env.CALTRA_DEMO_MODE === "real", "Uses the local stub relay.");
+  await page.setViewportSize({ width: 1120, height: 800 });
+  await page.goto(session);
+  // Reproduce an embedded assistant panel with host-provided UI scaling.
+  await page.addStyleTag({ content: ".chat-shell { width: 480px; justify-self: end; zoom: 1.25; }" });
+  await selectEmbedded(page);
+  await page.getByRole("button", { name: "Start Live", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Expand call" })).toBeVisible();
+  await page.getByRole("button", { name: "Start video" }).click({ timeout: 15_000 });
+  const camera = page.locator(".caltra-live-position");
+  await expect(page.getByLabel("Your camera")).toBeVisible();
+  const area = page.locator(".caltra-live-overlay");
+  const controls = page.locator('[data-slot="voice-conversation"]');
+  await expect(page.getByRole("button", { name: "Expand video" })).toBeInViewport({ ratio: 1 });
+  await camera.evaluate(el => Promise.all(el.getAnimations().map(animation => animation.finished)));
+  const region = (await area.boundingBox())!;
+  const transcript = page.locator('[data-slot="aui_thread-viewport"]');
+  await shot(page, "scaled-panel");
+  // Measure from an intentional reading position after the initial scroll has settled.
+  await page.mouse.move(region.x + 30, region.y + 250);
+  await page.mouse.wheel(0, -320);
+  await expect(page.getByRole("button", { name: "Scroll to bottom" })).toBeVisible();
+  const scroll = await transcript.evaluate(el => el.scrollTop);
+  for (const y of [0, 0.5, 1]) for (const x of [0, 0.5, 1]) {
+    const box = (await camera.boundingBox())!;
+    const left = region.x + x * (region.width - box.width);
+    const top = region.y + y * (region.height - box.height);
+    const grabY = 48;
+    await page.mouse.move(box.x + box.width / 2, box.y + grabY);
+    await page.mouse.down();
+    // Release off the exact target to distinguish snapping from free positioning.
+    const dx = x === 1 ? -17 : 17;
+    const dy = y === 1 ? -11 : 11;
+    await page.mouse.move(left + box.width / 2 + dx, top + grabY + dy, { steps: 4 });
+    const moving = (await camera.boundingBox())!;
+    expect(Math.hypot(moving.x - left - dx, moving.y - top - dy)).toBeLessThan(2);
+    await page.mouse.up();
+    await expect.poll(async () => {
+      const current = (await camera.boundingBox())!;
+      return Math.hypot(current.x - left, current.y - top);
+    }).toBeLessThan(1);
+    const bar = (await controls.boundingBox())!;
+    const feed = (await page.getByLabel("Your camera").boundingBox())!;
+    expect(Math.abs(feed.x + feed.width / 2 - bar.x - bar.width / 2)).toBeLessThan(1);
+    expect(bar.y - (feed.y + feed.height)).toBeCloseTo(7.5, 0);
+  }
+  expect(await transcript.evaluate(el => el.scrollTop)).toBe(scroll);
+  await camera.press("ArrowLeft");
+  await camera.press("ArrowUp");
+  await page.setViewportSize({ width: 840, height: 520 });
+  await expect.poll(async () => {
+    const resized = (await area.boundingBox())!;
+    const box = (await camera.boundingBox())!;
+    return Math.hypot(box.x + box.width / 2 - resized.x - resized.width / 2,
+      box.y + box.height / 2 - resized.y - resized.height / 2);
+  }).toBeLessThan(1);
+  await page.getByRole("button", { name: "Stop video" }).click();
+  await expect(page.getByRole("button", { name: "Expand call" })).toBeVisible();
+  const orb = (await page.locator(".caltra-voice-signal").boundingBox())!;
+  const resized = (await area.boundingBox())!;
+  await page.mouse.move(orb.x + orb.width / 2, orb.y + orb.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(resized.x + 16, resized.y + 16, { steps: 5 });
+  await page.mouse.up();
+  await expect.poll(async () => (await camera.boundingBox())!.x).toBeCloseTo((await area.boundingBox())!.x, 0);
+  await page.getByRole("button", { name: "Expand call" }).click();
+  const fullscreen = page.getByRole("dialog", { name: "Live call" });
+  await expect(fullscreen).toBeVisible();
+  expect(await fullscreen.boundingBox()).toEqual({ x: 0, y: 0, width: 840, height: 520 });
+  await expect(fullscreen.getByRole("button", { name: "End the call" })).toBeInViewport({ ratio: 1 });
+  await page.getByRole("button", { name: "End the call" }).click();
+});
 
 test.describe("phone camera", () => {
   test.use({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
@@ -574,7 +686,16 @@ test.describe("phone camera", () => {
     await shot(page, "mobile-zoom");
     await button("Minimize video").tap();
     await expect(dialog).toBeHidden();
-    await page.getByRole("button", { name: "Expand video" }).tap();
+    const expand = page.getByRole("button", { name: "Expand video" });
+    const thumbnail = (await expand.boundingBox())!;
+    const touch = (x: number, y: number) => [{ x, y, id: 0 }];
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: touch(thumbnail.x + 30, thumbnail.y + 30) });
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: touch(42, 350) });
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    await expect.poll(async () => (await expand.boundingBox())?.x).toBeLessThan(30);
+    await expect.poll(async () => (await page.getByRole("button", { name: "Turn the microphone on" }).boundingBox())!.x).toBeLessThan(100);
+    await expect(dialog).toBeHidden();
+    await expand.tap();
     await expect(zoom).toHaveText("4×");
     await pinch(100, 25);
     await expect(zoom).toBeHidden();

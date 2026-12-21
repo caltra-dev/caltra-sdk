@@ -100,6 +100,8 @@ export interface CaltraChatPresentationProps {
 }
 
 export interface CaltraChatLiveOptions {
+  /** Initial layout for each Live call. Defaults to fullscreen, independently of camera sharing. */
+  initialView?: "fullscreen" | "embedded";
   /**
    * Ask for the camera when a video-enabled call starts. Defaults to false.
    * A refused camera never blocks the voice call. Host pages that set a
@@ -174,7 +176,8 @@ function ChatSession(props: CaltraChatProps) {
   [nativeComponents, props.autoFocus, viewportProps, slotProps.composerInput, submitMode]);
   const Connection = components.Connection ?? CaltraConnection;
   const startWithVideo=props.live?.startWithVideo===true;
-  const liveContext=useMemo(()=>({live:session.live,Controls:components.ComposerControls,startWithVideo,labels}),[session.live,components.ComposerControls,startWithVideo,labels]);
+  const initialView = props.live?.initialView;
+  const liveContext=useMemo(()=>({live:session.live,Controls:components.ComposerControls,startWithVideo,initialView,labels}),[session.live,components.ComposerControls,startWithVideo,initialView,labels]);
   return <CaltraLiveContext.Provider value={liveContext}><AssistantRuntimeProvider runtime={runtime}>
     <ThreadLocaleProvider value={props.locale ?? "en"}><ThreadTextOverrides.Provider value={textOverrides}>
     <ChatSlots.Provider value={slots}>

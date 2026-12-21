@@ -1,7 +1,7 @@
 import { ModelControls, ModelControlsProvider } from "../demo/model-controls.js";
 import { italian, type ThreadLocale } from "@caltra/react/ui/thread";
 import type { CaltraClient, CaltraSession } from "@caltra/client";
-import { CaltraChat, CaltraDictation, type CaltraReasoningDisplay } from "@caltra/react/ui";
+import { CaltraChat, CaltraDictation, type CaltraChatLiveOptions, type CaltraReasoningDisplay } from "@caltra/react/ui";
 import { createCaltraTheme, type CaltraColorMode, type CaltraThemeName } from "@caltra/react/themes";
 import { type ReactNode, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { DemoSettingsDialog } from "./ui/demo_settings.js";
@@ -41,7 +41,8 @@ export function Chat({ client, session, localStub, codex, connectionSettings }: 
   const [colorMode, setColorMode] = useState<CaltraColorMode>("system");
   const [language, setLanguage] = useState<ThreadLocale>("en");
   const [startWithVideo, setStartWithVideo] = useState(false);
-  const live = useMemo(() => ({ startWithVideo }), [startWithVideo]);
+  const [initialView, setInitialView] = useState<CaltraChatLiveOptions["initialView"]>();
+  const live = useMemo(() => ({ startWithVideo, initialView }), [startWithVideo, initialView]);
   const streamThinking = () => {
     if (localStub) void runtime.send("/think Thinking demo complete").catch(() => undefined);
   };
@@ -69,6 +70,7 @@ export function Chat({ client, session, localStub, codex, connectionSettings }: 
         </select>
       </label>
       {!codex && <LiveControls live={runtime.live} startWithVideo={startWithVideo} onStartWithVideoChange={setStartWithVideo}
+        initialView={initialView} onInitialViewChange={setInitialView}
         settingsUrl={localStub ? `${window.location.origin}/demo/stub/api/live-settings` : `${import.meta.env.BASE_URL}api/live-settings`} />}
       {localStub && <div className="demo-thinking-settings">
         <button className="demo-thinking-button" type="button"

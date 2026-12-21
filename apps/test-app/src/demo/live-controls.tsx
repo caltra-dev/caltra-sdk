@@ -1,4 +1,5 @@
 import type { CaltraLive } from "@caltra/client";
+import type { CaltraChatLiveOptions } from "@caltra/react/ui";
 import type { CaltraLiveModel, CaltraLiveSpeechEagerness } from "@caltra/server";
 import { useEffect, useState, useSyncExternalStore } from "react";
 
@@ -22,10 +23,12 @@ const readSettings = async (response: Response): Promise<LiveSettings> => {
 /**
  * Demo settings for Live: shows the model the runtime reports, switches the hosted assistant
  * between GPT Live and Gemini Live (or the stub's simulated equivalents) through the demo
- * server, and offers CaltraChat's startWithVideo option. The model switch applies to new calls.
+ * server, and exposes CaltraChat's initialView and startWithVideo options for new calls.
  */
-export function LiveControls({ live, settingsUrl, startWithVideo, onStartWithVideoChange }: {
+export function LiveControls({ live, settingsUrl, startWithVideo, onStartWithVideoChange, initialView, onInitialViewChange }: {
   live?: CaltraLive; settingsUrl: string; startWithVideo: boolean; onStartWithVideoChange(value: boolean): void;
+  initialView?: CaltraChatLiveOptions["initialView"];
+  onInitialViewChange(value: NonNullable<CaltraChatLiveOptions["initialView"]>): void;
 }) {
   const snapshot = useSyncExternalStore(live?.subscribe ?? noSubscription, live?.getSnapshot ?? noSnapshot, live?.getSnapshot ?? noSnapshot);
   const [settings, setSettings] = useState<LiveSettings>();
@@ -66,6 +69,13 @@ export function LiveControls({ live, settingsUrl, startWithVideo, onStartWithVid
         <option value="high">High</option>
       </select>
     </label>}
+    <label className="demo-appearance">Initial Live view
+      <select value={initialView ?? "fullscreen"}
+        onChange={event => onInitialViewChange(event.target.value === "embedded" ? "embedded" : "fullscreen")}>
+        <option value="fullscreen">Full screen</option>
+        <option value="embedded">Embedded</option>
+      </select>
+    </label>
     <label className="demo-toggle"><input type="checkbox" checked={startWithVideo}
       onChange={event => onStartWithVideoChange(event.target.checked)} /> Start with video</label>
     <p id="demo-live-help" className="demo-settings-hint" role="status">

@@ -3,6 +3,8 @@ import { DemoQuestions } from "../src/demo/questions.js";
 
 const sample = "/?session=70000000-0000-4000-8000-000000000001";
 
+test.use({ launchOptions: { args: ["--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream"] } });
+
 test("keeps the latest message anchored with a compact question above the composer", async ({ page }) => {
   test.skip(process.env.CALTRA_DEMO_MODE !== "stub", "Uses the local activity simulation.");
   await page.setViewportSize({ width: 390, height: 844 });
@@ -133,6 +135,17 @@ for (const width of [390, 1280]) {
     await expect(stop).toBeVisible();
     await expect(stop).toBeHidden({ timeout: 15_000 });
 
+    // Keep the baseline narrow case and exercise the same turn lifecycle below
+    // the floating camera on desktop. Use the private chat's own Live session.
+    if (width === 1280) {
+      await page.getByRole("button", { name: "Settings", exact: true }).click();
+      await page.getByRole("combobox", { name: "Initial Live view" }).selectOption("embedded");
+      await page.getByRole("button", { name: "Close settings" }).click();
+      await page.getByRole("button", { name: "Start Live", exact: true }).click();
+      await page.getByRole("button", { name: "Start video" }).click({ timeout: 15_000 });
+      await expect(page.getByLabel("Your camera")).toBeVisible();
+    }
+
     for (const manual of [false, true]) {
       const prompt = manual ? "/queued" : "/activity";
       // Hold submission until the optimistic scroll settles. A fast local response
@@ -145,7 +158,7 @@ for (const width of [390, 1280]) {
       }, { times: 1 });
       try {
         await input.fill(prompt);
-        await input.press("Enter");
+        await page.getByRole("button", { name: "Send message", exact: true }).click();
         await expect(stop).toBeVisible();
         await expect(latest).toHaveText(prompt);
         await expect.poll(async () => Math.abs(await offset())).toBeLessThan(2);
@@ -212,5 +225,6 @@ for (const width of [390, 1280]) {
       }
       await expect(arrow).toBeHidden();
     }
+    if (width === 1280) await page.getByRole("button", { name: "End the call" }).click();
   });
 }

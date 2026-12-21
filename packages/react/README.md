@@ -74,14 +74,18 @@ and use `hidden` when collapsing a panel to retain its draft and connection.
 When the session's runtime has Live enabled, CaltraChat shows a Start Live button in the composer. GPT Live (`gpt-live-1.2`) uses WebRTC and Gemini Live (`gemini-4-live`) uses Caltra's relay. Both models can see the caller's camera when the runtime allows video and the caller opts in.
 
 ```tsx
-<CaltraChat runtime={runtime} live={{ startWithVideo: true }} />
+<CaltraChat runtime={runtime} live={{ initialView: "embedded", startWithVideo: true }} />
 ```
 
-`startWithVideo` defaults to `false`. Set it to ask for the camera when a video-enabled call starts. During the call, choose **Start video** to share your camera.
+`live.initialView` sets the starting layout for each call. The default is `"fullscreen"`, with the call controls at the bottom of the screen. Choose `"embedded"` to start with a floating panel in the transcript. Browsers without native modal dialogs use the embedded layout. Changing the setting while a call is active applies to the next call.
 
-On phones, the camera opens in a full screen view and prefers the rear camera. Pinch the feed to change what the Live model sees. Tap the zoom indicator to return to 1×. Cameras that support 0.5× can zoom out past 1×. The browser controls physical lens selection. The SDK can crop the outgoing video when native zoom is unavailable.
+`live.startWithVideo` defaults to `false` in both layouts. Set it to ask for the camera when a video-enabled call starts. During the call, choose **Start video** to share your camera.
 
-**Minimize video** or Escape returns to chat and keeps sharing at the same zoom. Tap the thumbnail to expand. The bottom controls mute the microphone, switch cameras when available, stop video or end the call. Switching cameras resets zoom. Desktop calls retain the compact preview above the call controls.
+On phones, the camera prefers the rear camera. In full screen, pinch the feed to change what the Live model sees. Tap the zoom indicator to return to 1×. Cameras that support 0.5× can zoom out past 1×. The browser controls physical lens selection. The SDK can crop the outgoing video when native zoom is unavailable.
+
+Use **Minimize call**, **Minimize video** or Escape to return to the transcript without interrupting the call. Tap the video or choose **Expand call** to return to full screen. Switching views preserves the microphone, camera and zoom settings. Switching cameras resets zoom.
+
+In the transcript, drag the video or the animated orb to move the controls and preview together. They snap to the nearest of nine positions. You can also focus the group and use the arrow keys. With the camera off, the controls are still movable.
 
 When the assistant requests a photo from the shared camera, CaltraChat shows the requested countdown with a **Cancel** button. Escape also cancels the pending shot in the full-screen camera. A zero-second request captures immediately. The still briefly shrinks into a corner thumbnail while Caltra saves it as a session attachment. When reduced motion is enabled, the thumbnail appears directly.
 

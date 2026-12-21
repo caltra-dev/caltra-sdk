@@ -79,6 +79,8 @@ The seed is idempotent, grants demo tools to the development workspace audience,
 
 ## Live (GPT Live and Gemini Live)
 
+In **Settings**, use **Initial Live view** to choose **Full screen** (the default) or **Embedded** for the next call. This sets `CaltraChat`'s `live.initialView` independently of **Start with video**. Minimize to move the video and controls together in the transcript. Drag the orb to move the controls during a voice call.
+
 Settings → **Live model** switches the hosted assistant between **GPT Live 1.2** and **Gemini Live** for new calls. The demo server uses `marin` for GPT Live and `Kore` for Gemini Live. **Speech eagerness** controls GPT Live's reply timing. **Allow camera** sets the runtime policy for both models. **Start with video** passes `live={{ startWithVideo: true }}` to CaltraChat. A video-enabled call shows **Start video** and **Stop video**, with a self-preview while sharing. On a device without a camera, the button greys out until one is connected.
 
 Real calls require a Caltra API with the chosen provider configured. Gemini Live also requires the gateway to forward WebSocket upgrades for `/client/v1/sessions/*/live/*/relay`. The demo's same-origin proxy forwards upgrades with the browser's origin and strips cookies and edge credentials.
