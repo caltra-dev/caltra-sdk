@@ -77,6 +77,7 @@ for (const width of [390, 1280]) {
     await expect(stop).toBeHidden({ timeout: 15_000 });
 
     for (const manual of [false, true]) {
+      const prompt = manual ? "/queued" : "/activity";
       // Hold submission until the optimistic scroll settles. A fast local response
       // can otherwise hide a collapse between acceptance and the first token.
       let release!: () => void;
@@ -86,10 +87,10 @@ for (const width of [390, 1280]) {
         await route.continue();
       }, { times: 1 });
       try {
-        await input.fill("/queued");
+        await input.fill(prompt);
         await input.press("Enter");
         await expect(stop).toBeVisible();
-        await expect(latest).toHaveText("/queued");
+        await expect(latest).toHaveText(prompt);
         await expect.poll(async () => Math.abs(await offset())).toBeLessThan(2);
       } finally {
         release();
@@ -108,11 +109,41 @@ for (const width of [390, 1280]) {
       const expected = manual ? await offset() : 0;
       await expect(stop).toBeVisible();
       const answer = viewport.locator("[data-role=assistant]").last();
-      await expect(answer).toContainText("Incoming step 1");
+      const worked = answer.getByRole("button", { name: /^Worked for / });
+      const tool = answer.getByRole("button", { name: /demo\.calculate/ });
+      const summary = answer.getByText(/There are four groups of six items each/);
+      const commentary = answer.getByText("I’ll verify the total with the calculator.");
+      if (manual) {
+        await expect(answer).toContainText("Incoming step 1");
+      } else {
+        await expect(summary).toBeVisible();
+        expect(Math.abs(await offset())).toBeLessThan(2);
+        await expect(commentary).toBeVisible();
+        await expect(tool).toBeVisible();
+        await expect(answer.getByText("The total is 24 items.")).toHaveCount(0);
+        await expect(worked).toHaveCount(0);
+        await expect(stop).toBeVisible();
+        expect(Math.abs(await offset())).toBeLessThan(2);
+        await expect(answer).toContainText("The total is 24 items.");
+        await expect(tool).toBeVisible();
+      }
       expect(Math.abs(await offset() - expected)).toBeLessThan(2);
       await expect(stop).toBeHidden();
       expect(Math.abs(await offset() - expected)).toBeLessThan(2);
-      if (manual) {
+      if (!manual) {
+        await expect(worked).toHaveAttribute("aria-expanded", "false");
+        await expect(summary).toBeHidden();
+        await expect(commentary).toBeHidden();
+        await expect(tool).toBeHidden();
+        await expect(answer.getByText("The total is 24 items.")).toBeVisible();
+        expect(Math.abs(await offset())).toBeLessThan(2);
+        await worked.press("Enter");
+        await expect(summary).toBeVisible();
+        await expect(commentary).toBeVisible();
+        await expect(tool).toBeVisible();
+        await expect(answer.getByText("The total is 24 items.")).toBeVisible();
+        await worked.click();
+      } else {
         await arrow.click();
         // Returning to the latest content uses assistant-ui's sticky footer
         // tolerance. Top alignment applies until the reader scrolls manually.

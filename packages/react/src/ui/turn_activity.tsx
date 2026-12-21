@@ -2,9 +2,9 @@
 
 import { Collapsible } from "@base-ui/react/collapsible";
 import { useCaltraReasoning, type TurnActivity } from "@caltra/assistant-ui";
-import type { CaltraSessionRuntime, CaltraTurnActivityDetails } from "@caltra/client";
+import type { CaltraReasoningRuntime, CaltraReasoningState, CaltraSessionRuntime, CaltraTurnActivityDetails } from "@caltra/client";
 import { ChevronRightIcon } from "lucide-react";
-import { useState } from "react";
+import { createContext, useContext, useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { CountedToolRows, useCountedToolSummaries } from "./counted_tools.js";
@@ -20,6 +20,50 @@ type ActivityProps = {
   locale?: ThreadLocale;
   reasoningDisplay: CaltraReasoningDisplay;
 };
+
+const LiveReasoningResources = createContext<Map<string, CaltraReasoningRuntime> | null>(null);
+const emptyReasoning: CaltraReasoningState = { parts: [], loading: false, streaming: false, error: null };
+const noReasoningSnapshot = () => emptyReasoning;
+const noReasoningSubscription = () => () => {};
+
+/** Shares the reasoning stream between the live summary and the indicator label. */
+export function LiveReasoningProvider({ session, active, children }: {
+  session?: CaltraSessionRuntime;
+  active: boolean;
+  children: ReactNode;
+}) {
+  const resources = useMemo(() => active && session ? new Map<string, CaltraReasoningRuntime>() : null, [session, active]);
+  return <LiveReasoningResources.Provider value={resources}>{children}</LiveReasoningResources.Provider>;
+}
+
+function useLiveReasoning(session: CaltraSessionRuntime, messageId: string, connect: boolean) {
+  const resources = useContext(LiveReasoningResources);
+  const resource = useMemo(() => {
+    if (!resources) return undefined;
+    const existing = resources.get(messageId);
+    if (existing) return existing;
+    const next = session.reasoning(messageId);
+    resources.set(messageId, next);
+    return next;
+  }, [resources, messageId, session]);
+  const state = useSyncExternalStore(resource?.subscribe ?? noReasoningSubscription,
+    resource?.getSnapshot ?? noReasoningSnapshot, resource?.getSnapshot ?? noReasoningSnapshot);
+  useEffect(() => {
+    if (!connect || !resource) return;
+    void resource.start().catch(() => undefined);
+    return () => { void resource.stop(); };
+  }, [resource, connect]);
+  return state;
+}
+
+/** Displays in-progress work before the native indicator and the answer. */
+export function LiveTurnActivityView({ activity, session, labels, reasoningDisplay }: ActivityProps) {
+  const showReasoning = reasoningDisplay === "auto" || reasoningDisplay === "expanded";
+  const hasVisibleSteps = activity.steps.some(step => step.commentary.trim() || step.tools || (showReasoning && step.reasoning));
+  return hasVisibleSteps ? <div className="caltra-turn-activity-live mb-2 space-y-3 text-sm text-muted-foreground">
+    <TurnActivityContent activity={activity} session={session} labels={labels} open showReasoning={showReasoning} />
+  </div> : null;
+}
 
 /** A completed turn has one quiet disclosure for the work preceding its answer. */
 export function TurnActivityView({ activity, session, labels, locale, reasoningDisplay }: ActivityProps) {
@@ -61,12 +105,14 @@ function TurnActivityContent({ activity, session, labels, open, showReasoning }:
     {steps.map(step => <div key={step.messageId} className="space-y-2">
       {showReasoning && step.reasoning && (step.reasoningParts
         ? <TurnReasoningParts parts={step.reasoningParts} label={labels.thought} />
-        : <TurnReasoning session={session} messageId={step.messageId} labels={labels} />)}
+        : activity.live
+          ? <LiveTurnReasoning session={session} messageId={step.messageId} label={labels.thought} />
+          : <TurnReasoning session={session} messageId={step.messageId} labels={labels} />)}
       {step.commentary && <ActivityMarkdown text={step.commentary} />}
       {step.tools && <CountedToolRows messages={[step.tools]} summaries={summaries.summaries} session={session} labels={labels} />}
     </div>)}
-    {summaries.loading && <DetailsLoading label={labels.toolDetailsLoading} />}
-    {open && summaries.failed && <div role="alert">{labels.toolDetailsFailed} <button type="button" onClick={summaries.retry}>{labels.retry}</button></div>}
+    {!activity.live && summaries.loading && <DetailsLoading label={labels.toolDetailsLoading} />}
+    {!activity.live && open && summaries.failed && <div role="alert">{labels.toolDetailsFailed} <button type="button" onClick={summaries.retry}>{labels.retry}</button></div>}
   </>;
 }
 
@@ -92,7 +138,12 @@ function TurnReasoning({ session, messageId, labels }: {
   </>;
 }
 
-function TurnReasoningParts({ parts, label }: { parts: CaltraTurnActivityDetails["reasoning"]; label?: string }) {
+function LiveTurnReasoning({ session, messageId, label }: { session: CaltraSessionRuntime; messageId: string; label?: string }) {
+  const { parts } = useLiveReasoning(session, messageId, true);
+  return <TurnReasoningParts parts={parts} label={label} />;
+}
+
+function TurnReasoningParts({ parts, label }: { parts: readonly ReasoningPart[]; label?: string }) {
   const summaries = parts.filter(isSummary);
   if (!summaries.length) return null;
   return <section aria-label={label} className="space-y-1">
@@ -101,11 +152,13 @@ function TurnReasoningParts({ parts, label }: { parts: CaltraTurnActivityDetails
 }
 
 const standaloneStatusHeading = /^(?:#{1,6}[ \t]+[^\r\n]{1,90}|\*\*[^*\r\n]{1,90}\*\*|__[^_\r\n]{1,90}__)$/;
+type ReasoningPart = CaltraTurnActivityDetails["reasoning"][number] & { status?: "streaming" | "completed" };
 
 // A short formatted title is only a live status when it has no summary body.
-function isSummary(part: CaltraTurnActivityDetails["reasoning"][number]) {
+function isSummary(part: ReasoningPart) {
   const text = part.text.trim();
-  return text.length > 0 && !standaloneStatusHeading.test(text);
+  const partialHeading = part.status === "streaming" && /^(?:\*\*[^*\r\n]{0,90}\*?|__[^_\r\n]{0,90}_?)$/.test(text);
+  return text.length > 0 && !partialHeading && !standaloneStatusHeading.test(text);
 }
 
 function ActivityMarkdown({ text }: { text: string }) {
@@ -114,14 +167,16 @@ function ActivityMarkdown({ text }: { text: string }) {
   </div>;
 }
 
-/** Reads the latest summary just while the native working indicator is showing. */
+/** Observes the active reasoning resource without opening another stream. */
 export function LiveThinkingDescription({ session, messageId, fallback }: {
   session: CaltraSessionRuntime;
   messageId: string;
   fallback: string;
 }) {
-  const { parts } = useCaltraReasoning(session, messageId, true);
-  const text = parts.findLast(part => part.text.trim())?.text.trim().split("\n", 1)[0] ?? "";
-  const heading = text.replace(/^#{1,6}\s+/, "").replace(/[*_`]/g, "").trim();
-  return <>{heading.length > 90 ? `${heading.slice(0, 89).trimEnd()}…` : heading || fallback}</>;
+  const { parts } = useLiveReasoning(session, messageId, false);
+  const latest = parts.findLast(part => part.text.trim());
+  const heading = latest && !isSummary(latest)
+    ? latest.text.trim().replace(/^#{1,6}\s+/, "").replace(/[*_`]/g, "").trim()
+    : "";
+  return <>{heading || fallback}</>;
 }

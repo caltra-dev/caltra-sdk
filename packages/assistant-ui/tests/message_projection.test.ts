@@ -153,6 +153,42 @@ describe("tool step projection", () => {
       { type: "text", text: answer.text },
     ]);
   });
+
+  it("streams steps in place through steering and collapses them ahead of the final answer", () => {
+    const projection = new MessageProjection(undefined, { turnActivity: true });
+    const activity = { id: "turn", started_at: "2026-10-24T00:00:00Z", completed_at: null, commentary: "" };
+    const progress = step("progress", {
+      turn_activity: { ...activity, commentary: "Checking records" },
+      reasoning: { status: "completed" },
+    });
+    const steer = step("steer", { role: "user", text: "Use the archived records", tool_calls: undefined });
+    const tool = step("second-tool", {
+      turn_activity: activity, tool_call_count: 2, status: "streaming",
+      tool_calls: [{ id: "known", status: "running", name: "demo.read" }],
+    });
+    const answer = step("answer", { text: "Here is the result", tool_calls: undefined, turn_activity: activity });
+    const [first, , last] = projection.project([progress, steer, tool, answer], true);
+    expect(first?.content).toMatchObject([{ type: "data", name: "caltra-turn-activity",
+      data: { live: true, steps: [{ messageId: "progress", commentary: "Checking records", reasoning: true }] },
+    }]);
+    expect(last?.content).toMatchObject([
+      { type: "data", name: "caltra-turn-activity",
+        data: { live: true, steps: [{ messageId: tool.id, tools: { count: 2, toolCalls: tool.tool_calls } }] } },
+      { type: "text", text: answer.text },
+    ]);
+
+    const completedAt = "2026-10-24T00:00:07Z";
+    const settled = projection.project([progress, steer, { ...tool, status: "completed" },
+      { ...answer, turn_activity: { ...activity, completed_at: completedAt } }]);
+    expect(settled[0]?.content).toEqual([]);
+    expect(settled[2]?.id).toBe(last?.id);
+    expect(settled[2]?.content).toMatchObject([
+      { type: "data", name: "caltra-turn-activity",
+        data: { completedAt, steps: [{ messageId: progress.id }, { messageId: tool.id }] } },
+      { type: "text", text: answer.text },
+    ]);
+    expect(settled[2]?.content?.[0]).not.toHaveProperty("data.live");
+  });
 });
 
 it("keeps a compaction notice inline without marking the assistant response failed", () => {

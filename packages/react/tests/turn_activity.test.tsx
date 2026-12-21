@@ -10,6 +10,26 @@ beforeAll(() => {
 });
 afterEach(cleanup);
 
+function eventChannel() {
+  const queue: CaltraSessionEvent[] = [];
+  let signal = Promise.withResolvers<void>();
+  let closed = false;
+  return {
+    push(event: CaltraSessionEvent) { queue.push(event); signal.resolve(); },
+    async *[Symbol.asyncIterator]() {
+      while (!closed) {
+        const event = queue.shift();
+        if (event) yield event;
+        else {
+          await signal.promise;
+          signal = Promise.withResolvers<void>();
+        }
+      }
+    },
+    async close() { closed = true; signal.resolve(); },
+  };
+}
+
 function fixture(initiallyRunning = false, includeDetails = true) {
   const startedAt = "2026-12-20T01:00:00.000Z";
   const completedAt = "2026-12-20T01:00:07.800Z";
@@ -34,37 +54,26 @@ function fixture(initiallyRunning = false, includeDetails = true) {
     id: "answer-step", role: "assistant", status: "completed", created_at: completedAt,
     text: "The result is 132.", turn_activity: activity(),
   });
-  const updated = Promise.withResolvers<CaltraSessionEvent | null>();
-  const closed = Promise.withResolvers<void>();
-  const reasoningClosed = Promise.withResolvers<void>();
+  const events = eventChannel();
+  const reasoningEvents = eventChannel();
   const client = {
-    openSessionEvents: vi.fn(async () => ({
-      async *[Symbol.asyncIterator]() {
-        const event = await updated.promise;
-        if (event) yield event;
-        await closed.promise;
-      },
-      async close() { updated.resolve(null); closed.resolve(); },
-    })),
-    openSessionReasoningEvents: vi.fn(async () => ({
-      async *[Symbol.asyncIterator]() { await reasoningClosed.promise; },
-      async close() { reasoningClosed.resolve(); },
-    })),
+    openSessionEvents: vi.fn(async () => events),
+    openSessionReasoningEvents: vi.fn(async () => reasoningEvents),
     getSessionReasoning: vi.fn(async () => ({
       message_id: "analysis-step", stream_id: "stream", sequence: 1, status: running ? "streaming" : "completed",
-      parts: reasoning.map(part => ({ ...part, status: running && part.position === 1 ? "streaming" : "completed" })),
+      parts: running ? [] : reasoning.map(part => ({ ...part, status: "completed" })),
     })),
     listSessionMessages: vi.fn(async () => ({
-      data: [user, step(), ...(!running ? [finalAnswer()] : [])], next_cursor: null,
+      data: running ? [user] : [user, step(), finalAnswer()], next_cursor: null,
     })),
     getSessionById: vi.fn(async () => ({ id: "activity-session", is_running: running })),
     listSessionToolSummaries: vi.fn(async () => ({ data: [{ message_id: "analysis-step", tool_calls: [tool] }] })),
     getSessionToolDetails: vi.fn(async () => ({ ...tool, arguments: { operation: "divide" }, result: "132" })),
   };
   const runtime = new CaltraSessionRuntime(client as never, "activity-session", { toolHistory: "count" });
-  return { client, runtime, user, finalAnswer, complete: () => {
+  return { client, runtime, user, finalAnswer, events, reasoningEvents, complete: () => {
     running = false;
-    updated.resolve({ event: "session.updated", id: "settled", data: { session_id: "activity-session" } });
+    events.push({ event: "session.updated", id: "settled", data: { session_id: "activity-session" } });
   } };
 }
 
@@ -145,24 +154,69 @@ describe("turn activity", () => {
     } finally { await runtime.stop(); }
   });
 
-  it("shows a temporary live summary next to the native marker and takes it out of the transcript on completion", async () => {
-    const { client, runtime, complete } = fixture(true);
+  it("keeps live tools visible when reasoning is hidden without requesting a reasoning resource", async () => {
+    const { client, runtime, events } = fixture(true);
+    await runtime.start();
+    try {
+      render(<CaltraChat runtime={runtime} reasoningDisplay="hidden" />);
+      const data = { message_id: "analysis-step", session_id: "activity-session", turn_id: "turn" };
+      await act(async () => {
+        events.push({ event: "message.started", id: "step", data: { ...data, turn_activity: true } });
+        events.push({ event: "reasoning.updated", id: "reasoning", data: { ...data, status: "streaming" } });
+        events.push({ event: "tool.started", id: "tool", data: { ...data, tool_call_id: "call", tool_name: "demo.calculate" } });
+      });
+      expect(await screen.findByRole("button", { name: /Running tool.*demo.calculate/ })).toBeTruthy();
+      expect(screen.getByText("Thinking")).toBeTruthy();
+      expect(client.openSessionReasoningEvents).not.toHaveBeenCalled();
+      expect(client.getSessionReasoning).not.toHaveBeenCalled();
+    } finally { await runtime.stop(); }
+  });
+
+  it("streams activity beside the native marker and collapses it once the answer is complete", async () => {
+    const { client, runtime, events, reasoningEvents, complete } = fixture(true);
     await runtime.start();
     try {
       render(<CaltraChat runtime={runtime} />);
+      await screen.findByText("Thinking");
+      const data = { message_id: "analysis-step", session_id: "activity-session", turn_id: "turn" };
+      await act(async () => {
+        events.push({ event: "message.started", id: "step", data: { ...data, turn_activity: true } });
+        events.push({ event: "reasoning.updated", id: "reasoning", data: { ...data, status: "streaming" } });
+      });
+      await vi.waitFor(() => expect(client.getSessionReasoning).toHaveBeenCalledTimes(1));
+      await act(async () => {
+        reasoningEvents.push({ event: "reasoning.delta", id: "reasoning-body", data: { ...data,
+          stream_id: "stream", sequence: 2, position: 0, kind: "content_delta",
+          delta: "**Counting the patterns**\n\nCompare the independent totals.",
+        } });
+        reasoningEvents.push({ event: "reasoning.delta", id: "reasoning-title", data: { ...data,
+          stream_id: "stream", sequence: 3, position: 1, kind: "content_delta", delta: "**Verifying the gap count**",
+        } });
+      });
       const liveTitle = await screen.findByText("Verifying the gap count");
       const marker = screen.getByLabelText("Assistant is working");
       expect(marker.textContent).toBe("●");
       expect(marker.nextElementSibling).toBe(liveTitle);
-      expect(screen.queryByText("Compare the independent totals.")).toBeNull();
-      expect(screen.queryByText("I’ll verify the count with a tool.")).toBeNull();
+      expect(screen.getAllByText("Compare the independent totals.")).toHaveLength(1);
+      await act(async () => {
+        events.push({ event: "message.delta", id: "commentary", data: { ...data, phase: "commentary", delta: "I’ll verify the count with a tool." } });
+        events.push({ event: "tool.started", id: "tool", data: { ...data, tool_call_id: "call", tool_name: "demo.calculate" } });
+      });
+      expect(await screen.findByText("I’ll verify the count with a tool.")).toBeTruthy();
+      expect(await screen.findByRole("button", { name: /Running tool.*demo.calculate/ })).toBeTruthy();
+      expect(screen.queryByText("The result is 132.")).toBeNull();
       expect(screen.queryByRole("button", { name: "Worked for 7s" })).toBeNull();
       expect(client.openSessionReasoningEvents).toHaveBeenCalledTimes(1);
+      expect(client.listSessionToolSummaries).not.toHaveBeenCalled();
 
       await act(async () => complete());
       const disclosure = await screen.findByRole("button", { name: "Worked for 7s" });
+      expect(disclosure.getAttribute("aria-expanded")).toBe("false");
       expect(screen.queryByLabelText("Assistant is working")).toBeNull();
       expect(screen.queryByText("Verifying the gap count")).toBeNull();
+      expect(screen.queryByText("Compare the independent totals.")).toBeNull();
+      expect(screen.queryByText("I’ll verify the count with a tool.")).toBeNull();
+      expect(screen.queryByRole("button", { name: /tool.*demo.calculate/ })).toBeNull();
       expect(screen.getByText("The result is 132.")).toBeTruthy();
 
       const reasoningReads = client.getSessionReasoning.mock.calls.length;
@@ -171,6 +225,7 @@ describe("turn activity", () => {
       expect(within(activity).getByText("Counting the patterns").tagName).toBe("STRONG");
       expect(within(activity).getByText("Compare the independent totals.")).toBeTruthy();
       expect(within(activity).queryByText("Verifying the gap count")).toBeNull();
+      expect(within(activity).getAllByRole("button", { name: "Used tool: demo.calculate" })).toHaveLength(1);
       expect(client.openSessionReasoningEvents).toHaveBeenCalledTimes(1);
       expect(client.getSessionReasoning).toHaveBeenCalledTimes(reasoningReads);
       expect(client.listSessionToolSummaries).not.toHaveBeenCalled();

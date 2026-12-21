@@ -25,12 +25,14 @@ export interface TurnActivity {
   startedAt: string | null;
   completedAt: string | null;
   steps: TurnActivityStep[];
+  live?: true;
 }
 
 type ProjectedGroup = {
   source: readonly CaltraSessionMessage[];
   activitySource?: readonly CaltraSessionMessage[];
   running: boolean;
+  activityLive: boolean;
   message: ThreadMessageLike;
 };
 
@@ -96,6 +98,10 @@ export class MessageProjection {
         }
       });
     }
+    const latestActivity = isRunning && this.options.turnActivity
+      ? messages.findLast(message => message.role === "assistant" && message.turn_activity)?.turn_activity
+      : undefined;
+    const activeTurnId = latestActivity && !latestActivity.completed_at ? latestActivity.id : undefined;
     const retained = new Map<string, ProjectedGroup>();
     const userKeys = new Set<string>();
     const result = groups.map((group, index) => {
@@ -111,14 +117,18 @@ export class MessageProjection {
       const running = isRunning && index === groups.length - 1;
       const turnId = group.find(message => message.turn_activity)?.turn_activity?.id;
       const turn = turnId ? turns.get(turnId) : undefined;
-      const activitySource = turn?.owner === index ? turn.source : undefined;
+      const activityLive = !!turn && turnId === activeTurnId;
+      // Live steps stay in place around steering messages. Once the turn ends,
+      // its single disclosure belongs to the final assistant group.
+      const activitySource = activityLive ? group.filter(message => message.turn_activity?.id === turnId)
+        : turn?.owner === index ? turn.source : undefined;
       const cached = this.groups.get(id);
-      const message = cached?.running === running && cached.source.length === group.length
+      const message = cached?.running === running && cached.activityLive === activityLive && cached.source.length === group.length
         && group.every((source, position) => source === cached.source[position])
         && cached.activitySource?.length === activitySource?.length
         && (!activitySource || activitySource.every((source, position) => source === cached.activitySource?.[position]))
-        ? cached.message : { ...MessageProjection.message(group, running, this.options, activitySource), id };
-      retained.set(id, { source: group, activitySource, running, message });
+        ? cached.message : { ...MessageProjection.message(group, running, this.options, activitySource, activityLive), id };
+      retained.set(id, { source: group, activitySource, running, activityLive, message });
       return message;
     });
     const last = messages.at(-1);
@@ -133,7 +143,7 @@ export class MessageProjection {
         status: { type: "running" as const },
         ...(this.options.turnActivity ? { metadata: { custom: { caltraWorking: true } } } : {}),
       };
-      retained.set(id, { source: [], running: true, message });
+      retained.set(id, { source: [], running: true, activityLive: false, message });
       result.push(message);
     }
     for (const parent of this.responseIds.keys()) if (!userKeys.has(parent)) this.responseIds.delete(parent);
@@ -143,7 +153,7 @@ export class MessageProjection {
 
   private static message(
     group: readonly CaltraSessionMessage[], isRunning: boolean, options: TranscriptOptions,
-    activitySource?: readonly CaltraSessionMessage[],
+    activitySource: readonly CaltraSessionMessage[] | undefined, activityLive: boolean,
   ): ThreadMessageLike {
     const first = group[0]!;
     const last = group.at(-1)!;
@@ -166,13 +176,13 @@ export class MessageProjection {
         type: attachment.media_type.startsWith("image/") ? "image" as const : "file" as const,
         status: { type: "complete" as const }, content: [],
       })) } : {}),
-      content: MessageProjection.content(group, isRunning, options, activitySource),
+      content: MessageProjection.content(group, isRunning, options, activitySource, activityLive),
       // Local pending IDs are replaced after publication; don't resolve originals before that acknowledgement.
       metadata: { custom: { ...(first.role === "user" ? { caltraAttachmentsPending: first.id.startsWith("pending-") } : {}),
         ...(isQuestionOnly && !isRunning && last.status === "completed" ? { caltraQuestionOnly: true } : {}),
         caltraReasoning: reasoning, caltraReasoningMessages: reasoningMessages,
-        ...(isRunning && activitySource && !group.some(message => message.text) ? {
-          caltraWorking: true,
+        ...(activityLive && activitySource ? {
+          caltraWorking: isRunning,
           caltraWorkingReasoningId: activitySource.findLast(message => message.reasoning)?.id,
         } : {}) } },
       ...(first.role === "assistant" ? {
@@ -189,13 +199,13 @@ export class MessageProjection {
 
   private static content(
     group: readonly CaltraSessionMessage[], isRunning: boolean, { questionParts, compactionParts, turnActivity }: TranscriptOptions,
-    activitySource?: readonly CaltraSessionMessage[],
+    activitySource: readonly CaltraSessionMessage[] | undefined, activityLive: boolean,
   ): TranscriptPart[] {
     const last = group.at(-1)!;
     const revision = isRunning ? `${last.id}:${last.status}` : "settled";
     const parts: TranscriptPart[] = [];
-    if (!isRunning && activitySource) {
-      const activity = MessageProjection.activity(activitySource, questionParts);
+    if (activitySource) {
+      const activity = MessageProjection.activity(activitySource, activityLive, questionParts);
       if (activity) parts.push({ type: "data", id: activity.id, name: "caltra-turn-activity", data: activity });
     }
     let toolGroup: CountedToolMessage[] = [];
@@ -241,27 +251,29 @@ export class MessageProjection {
     return parts;
   }
 
-  private static activity(source: readonly CaltraSessionMessage[], questionParts?: boolean): TurnActivity | undefined {
+  private static activity(source: readonly CaltraSessionMessage[], live: boolean, questionParts?: boolean): TurnActivity | undefined {
     const id = source[0]?.turn_activity?.id;
     if (!id) return undefined;
     const steps = source.flatMap(message => {
       const details = message.turn_activity?.details;
       const reasoning = details ? details.reasoning.length > 0 : message.reasoning !== undefined;
       const commentary = message.turn_activity?.commentary ?? "";
-      const tools = MessageProjection.tools(message, questionParts, details?.tools);
+      const tools = MessageProjection.tools(message, questionParts, details?.tools, live);
       return reasoning || commentary || tools ? [{ messageId: message.id, reasoning, commentary, tools,
         ...(details ? { reasoningParts: details.reasoning } : {}) }] : [];
     });
     const startedAt = source.find(message => message.turn_activity?.started_at)?.turn_activity?.started_at ?? null;
     const completedAt = source.findLast(message => message.turn_activity?.completed_at)?.turn_activity?.completed_at ?? null;
-    return steps.length || (startedAt && completedAt) ? { id, startedAt, completedAt, steps } : undefined;
+    return steps.length || (startedAt && completedAt)
+      ? { id, startedAt, completedAt, steps, ...(live ? { live: true } : {}) }
+      : undefined;
   }
 
-  private static tools(message: CaltraSessionMessage, questionParts?: boolean, resolved?: readonly CaltraToolCall[]): CountedToolMessage | undefined {
+  private static tools(message: CaltraSessionMessage, questionParts?: boolean, resolved?: readonly CaltraToolCall[], live = false): CountedToolMessage | undefined {
     const tools = (resolved ?? message.tool_calls ?? []).filter(tool => !(questionParts && tool.name === "ask_user_questions"));
     const pendingCount = resolved ? 0 : message.tool_call_count ?? 0;
     const count = Math.max(pendingCount, tools.length);
     return count ? { messageId: message.id, count, status: message.status,
-      ...(pendingCount ? {} : { toolCalls: tools }) } : undefined;
+      ...(!pendingCount || (live && tools.length) ? { toolCalls: tools } : {}) } : undefined;
   }
 }

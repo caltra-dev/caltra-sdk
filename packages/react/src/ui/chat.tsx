@@ -23,7 +23,7 @@ import { italian } from "./italian-labels.js";
 
 import { LazyTool } from "./lazy_tool.js";
 import { CountedTools } from "./counted_tools.js";
-import { LiveThinkingDescription, TurnActivityView } from "./turn_activity.js";
+import { LiveReasoningProvider, LiveThinkingDescription, LiveTurnActivityView, TurnActivityView } from "./turn_activity.js";
 import { EarlierHistory } from "./earlier_history.js";
 import { useCachedViewportProps } from "./viewport_scroll.js";
 import { ToolFallback } from "./upstream/components/assistant-ui/elements/tool-fallback.aui.js";
@@ -245,9 +245,13 @@ export function CaltraHistoryLoading({ labels }: CaltraChatSlotProps) {
 }
 export function CaltraMessage(_props: CaltraChatSlotProps) {
   const role = useAuiState(state => state.message.role);
+  const hasLiveReasoning = useAuiState(state => typeof state.message.metadata.custom.caltraWorkingReasoningId === "string");
   const { session } = useContext(ToolContext);
   if (role === "user") return <UserMessage />;
-  return <>{session && <ReasoningRenderer session={session} />}<AssistantMessage /></>;
+  return <LiveReasoningProvider session={session} active={hasLiveReasoning}>
+    {session && <ReasoningRenderer session={session} />}
+    <AssistantMessage />
+  </LiveReasoningProvider>;
 }
 export function CaltraComposer({ labels, submitMode, inputProps }: CaltraComposerProps) {
   return <ThreadTextOverrides.Provider value={nativeLabels(labels)}><Composer inputProps={inputProps} submitMode={submitMode} /></ThreadTextOverrides.Provider>;
@@ -273,7 +277,8 @@ const TurnActivityRenderer = makeAssistantDataUI<TurnActivity>({
   name: "caltra-turn-activity",
   render: function Activity({ data }) {
     const { session, labels, locale, reasoningDisplay = "auto" } = useContext(ToolContext);
-    return session ? <TurnActivityView activity={data} session={session}
+    const View = data.live ? LiveTurnActivityView : TurnActivityView;
+    return session ? <View activity={data} session={session}
       labels={labels} locale={locale} reasoningDisplay={reasoningDisplay} /> : null;
   },
 });
