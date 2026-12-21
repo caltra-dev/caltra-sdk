@@ -53,7 +53,7 @@ export function SessionQuestionCard({ questions, canAnswer, canSubmit = true, lo
   const draft = drafts[questionId] ?? empty;
   const answers = questions.map(item => outcome(item, drafts[item.id]));
   const complete = answers.every(item => item !== undefined);
-  const current = outcome(question, drafts[question.id]);
+  const current = answers[index];
   const editable = Boolean(canAnswer && onSubmit) && !busy;
   const last = index === questions.length - 1;
 
@@ -67,18 +67,33 @@ export function SessionQuestionCard({ questions, canAnswer, canSubmit = true, lo
     setError(false);
   }
 
-  async function submit(event: FormEvent) {
+  function skip() {
+    setDraft({ ...empty, skipped: true });
+    // Include this click before React renders the draft, even when navigating out of order.
+    const next = [...answers];
+    next[index] = { question_id: questionId, disposition: "skipped" };
+    if (next.every(answer => answer?.disposition === "skipped")) {
+      void send(next);
+    } else if (!last) {
+      move(index + 1);
+    }
+  }
+
+  function submit(event: FormEvent) {
     event.preventDefault();
-    if (!onSubmit || !editable || submitting.current) return;
     if (!last) {
-      if (current) move(index + 1);
+      if (editable && current) move(index + 1);
       return;
     }
-    if (!complete || !canSubmit) return;
+    if (complete) void send(answers);
+  }
+
+  async function send(outcomes: CaltraSessionQuestionAnswer[]) {
+    if (!onSubmit || !editable || !canSubmit || submitting.current) return;
     submitting.current = true;
     setBusy(true);
     setError(false);
-    try { await onSubmit(answers.filter(item => item !== undefined)); }
+    try { await onSubmit(outcomes); }
     catch { setError(true); }
     finally { submitting.current = false; setBusy(false); }
   }
@@ -86,7 +101,7 @@ export function SessionQuestionCard({ questions, canAnswer, canSubmit = true, lo
   const single = question.answer_type === "single_choice";
   const count = draft.selected.length + Number(draft.other);
   return <section aria-label={labels.waiting} className="w-full min-w-0 text-sm">
-    <form onSubmit={event => void submit(event)} className="w-full min-w-0 overflow-hidden rounded-xl border border-border bg-background" aria-busy={busy}>
+    <form onSubmit={submit} className="w-full min-w-0 overflow-hidden rounded-xl border border-border bg-background" aria-busy={busy}>
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-muted/50 px-4 py-2">
         <h3 id={titleId} ref={title} tabIndex={-1} className="max-h-24 min-w-0 flex-1 overflow-y-auto font-medium wrap-anywhere">{question.prompt}</h3>
         {questions.length > 1 && <div className="flex shrink-0 items-center gap-1 text-muted-foreground">
@@ -124,10 +139,7 @@ export function SessionQuestionCard({ questions, canAnswer, canSubmit = true, lo
       </div>
       {canAnswer && onSubmit && <div className="flex flex-wrap items-center justify-end gap-2 border-t border-border p-3">
         {error && <p role="alert" className="mr-auto text-destructive">{labels.failed}</p>}
-        {editable && <Button className="min-h-11" type="button" variant="secondary" onClick={() => {
-          setDraft({ ...empty, skipped: true });
-          if (!last) move(index + 1);
-        }}>{labels.skip}</Button>}
+        {editable && <Button className="min-h-11" type="button" variant="secondary" onClick={skip}>{labels.skip}</Button>}
         <Button className="min-h-11" type="submit" disabled={!editable || (last ? !complete || !canSubmit : !current)}>
           {last ? labels.submit : labels.next}
         </Button>

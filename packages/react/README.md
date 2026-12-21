@@ -376,9 +376,10 @@ reasoning snapshot/stream endpoints are required. Existing clients keep their te
 
 When a hosted Caltra runtime has **Ask clarifying questions** enabled, `CaltraChat`
 automatically shows open questions in a panel above the composer. Questions
-from later turns join the same ordered list and keep existing drafts. Submit
-saves the open answers together and resumes the session once every question has
-an answer or is skipped or dismissed. The transcript shows a single user message
+from later turns join the same ordered list and keep existing drafts. Skipping
+every open question submits the skips automatically, even for one question.
+If any question has an answer, use Submit to send all answers and skips together.
+Submission resumes the session. The transcript shows a single user message
 with the submitted answer values and any skipped or dismissed outcomes. That
 message renders again after reload.
 
