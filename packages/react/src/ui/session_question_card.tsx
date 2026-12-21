@@ -1,18 +1,18 @@
 "use client";
 
 import type { CaltraSessionQuestion, CaltraSessionQuestionAnswer } from "@caltra/client";
-import { ChevronLeft, ChevronRight } from "lucide-react";
-import { useId, useRef, useState, type FormEvent } from "react";
+import { ArrowRight, Check, ChevronLeft, ChevronRight } from "lucide-react";
+import { useId, useRef, useState, type KeyboardEvent } from "react";
 import { Button } from "./upstream/components/ui/button.js";
 
 export const questionLabels = {
   en: { waiting: "Needs your input", answered: "Answers recorded", previous: "Previous question", nextQuestion: "Next question",
     other: "Other", skipped: "Skipped", dismissed: "Dismissed", skip: "Skip",
-    next: "Next", submit: "Submit", failed: "Could not submit answers. Try again.", loadFailed: "Could not load questions.",
+    next: "Next", done: "Done", clear: "Clear", confirmed: "Answered", failed: "Could not submit answers. Try again.", loadFailed: "Could not load questions.",
     retry: "Try again", answer: "Your answer", progress: (step: number, total: number) => `${step} of ${total}` },
   it: { waiting: "Informazioni necessarie", answered: "Risposte registrate", previous: "Domanda precedente", nextQuestion: "Domanda successiva",
     other: "Altro", skipped: "Saltata", dismissed: "Chiusa", skip: "Salta",
-    next: "Avanti", submit: "Invia", failed: "Impossibile inviare le risposte. Riprova.", loadFailed: "Impossibile caricare le domande.",
+    next: "Avanti", done: "Fine", clear: "Cancella", confirmed: "Risposta data", failed: "Impossibile inviare le risposte. Riprova.", loadFailed: "Impossibile caricare le domande.",
     retry: "Riprova", answer: "La tua risposta", progress: (step: number, total: number) => `${step} di ${total}` },
 } as const;
 
@@ -24,19 +24,10 @@ export interface SessionQuestionCardProps {
   onSubmit?: (answers: CaltraSessionQuestionAnswer[]) => Promise<void>;
 }
 
-type Draft = { selected: string[]; other: boolean; text: string; skipped: boolean };
-const empty: Draft = { selected: [], other: false, text: "", skipped: false };
+type Draft = { selected: string[]; other: boolean; text: string; confirmed?: CaltraSessionQuestionAnswer };
+const empty: Draft = { selected: [], other: false, text: "" };
 
-function outcome(question: CaltraSessionQuestion, draft?: Draft): CaltraSessionQuestionAnswer | undefined {
-  if (!draft) return undefined;
-  if (draft.skipped) return { question_id: question.id, disposition: "skipped" };
-  const text = (question.answer_type === "text" || draft.other) ? draft.text.trim() : "";
-  const count = draft.selected.length + Number(Boolean(text));
-  if ((draft.other && !text) || count < question.min_selections || count > question.max_selections) return undefined;
-  return { question_id: question.id, disposition: "answered", answer: { option_ids: draft.selected, ...(text ? { text } : {}) } };
-}
-
-/** Steps through the open question list while retaining drafts by question ID. */
+/** Keep edits local until the user confirms them. Navigation alone never commits an answer. */
 export function SessionQuestionCard({ questions, canAnswer, canSubmit = true, locale = "en", onSubmit }: SessionQuestionCardProps) {
   const labels = questionLabels[locale];
   const titleId = useId();
@@ -46,104 +37,116 @@ export function SessionQuestionCard({ questions, canAnswer, canSubmit = true, lo
   const [busy, setBusy] = useState(false);
   const submitting = useRef(false);
   const [error, setError] = useState(false);
-  const index = Math.max(0, questions.findIndex(question => question.id === activeId));
+  const index = Math.max(0, questions.findIndex(item => item.id === activeId));
   const question = questions[index];
   if (!question) return null;
   const questionId = question.id;
   const draft = drafts[questionId] ?? empty;
-  const answers = questions.map(item => outcome(item, drafts[item.id]));
-  const complete = answers.every(item => item !== undefined);
-  const current = answers[index];
+  const single = question.answer_type === "single_choice";
+  const count = draft.selected.length + Number(draft.other);
+  const text = draft.text.trim();
+  const hasInput = count > 0 || Boolean(text);
+  const selections = draft.selected.length + Number(Boolean(text));
+  const valid = hasInput && (!draft.other || Boolean(text))
+    && selections >= question.min_selections && selections <= question.max_selections;
   const editable = Boolean(canAnswer && onSubmit) && !busy;
-  const last = index === questions.length - 1;
 
-  function move(index: number) {
-    setActiveId(questions[index]?.id);
+  // Arrows can bypass a draft. Wrap back to it before treating this step as the last one.
+  const answers = questions.map(item => drafts[item.id]?.confirmed);
+  const following = answers.findIndex((answer, i) => i > index && !answer);
+  const pending = following >= 0 ? following : answers.findIndex((answer, i) => i < index && !answer);
+  const final = pending < 0;
+  const disabled = !editable || (final && !canSubmit);
+
+  function move(position: number) {
+    setActiveId(questions[position]?.id);
     title.current?.focus();
   }
 
-  function setDraft(changes: Partial<Draft>) {
-    setDrafts(state => ({ ...state, [questionId]: { ...draft, skipped: false, ...changes } }));
+  function edit(changes: Partial<Draft>) {
+    setDrafts(state => ({ ...state, [questionId]: { ...draft, ...changes, confirmed: undefined } }));
     setError(false);
   }
 
-  function skip() {
-    setDraft({ ...empty, skipped: true });
-    // Include this click before React renders the draft, even when navigating out of order.
-    const next = [...answers];
-    next[index] = { question_id: questionId, disposition: "skipped" };
-    if (next.every(answer => answer?.disposition === "skipped")) {
-      void send(next);
-    } else if (!last) {
-      move(index + 1);
-    }
-  }
-
-  function submit(event: FormEvent) {
-    event.preventDefault();
-    if (!last) {
-      if (editable && current) move(index + 1);
+  async function confirm() {
+    if (disabled || submitting.current || !onSubmit || (hasInput && !valid)) return;
+    const confirmed: CaltraSessionQuestionAnswer = hasInput
+      ? { question_id: questionId, disposition: "answered", answer: { option_ids: draft.selected, ...(text ? { text } : {}) } }
+      : { question_id: questionId, disposition: "skipped" };
+    setDrafts(state => ({ ...state, [questionId]: { ...draft, confirmed } }));
+    setError(false);
+    if (!final) {
+      move(pending);
       return;
     }
-    if (complete) void send(answers);
-  }
-
-  async function send(outcomes: CaltraSessionQuestionAnswer[]) {
-    if (!onSubmit || !editable || !canSubmit || submitting.current) return;
+    // Include this action synchronously, without an effect that could resend on refresh.
+    const outcomes = [...answers];
+    outcomes[index] = confirmed;
+    if (!outcomes.every(answer => answer !== undefined)) return;
     submitting.current = true;
     setBusy(true);
-    setError(false);
     try { await onSubmit(outcomes); }
     catch { setError(true); }
     finally { submitting.current = false; setBusy(false); }
   }
 
-  const single = question.answer_type === "single_choice";
-  const count = draft.selected.length + Number(draft.other);
-  return <section aria-label={labels.waiting} className="w-full min-w-0 text-sm">
-    <form onSubmit={submit} className="w-full min-w-0 overflow-hidden rounded-xl border border-border bg-background" aria-busy={busy}>
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-muted/50 px-4 py-2">
-        <h3 id={titleId} ref={title} tabIndex={-1} className="max-h-24 min-w-0 flex-1 overflow-y-auto font-medium wrap-anywhere">{question.prompt}</h3>
-        {questions.length > 1 && <div className="flex shrink-0 items-center gap-1 text-muted-foreground">
-          <Button type="button" variant="ghost" size="icon" className="size-11" aria-label={labels.previous}
-            disabled={index === 0 || busy} onClick={() => move(index - 1)}><ChevronLeft /></Button>
-          <span aria-live="polite">{labels.progress(index + 1, questions.length)}</span>
-          <Button type="button" variant="ghost" size="icon" className="size-11" aria-label={labels.nextQuestion}
-            disabled={last || busy} onClick={() => move(index + 1)}><ChevronRight /></Button>
-        </div>}
-      </div>
-      <div className="max-h-[min(30dvh,16rem)] overflow-y-auto" key={question.id}>
-        {question.description && <p className="px-4 pt-3 text-muted-foreground wrap-anywhere">{question.description}</p>}
-        <fieldset aria-labelledby={titleId} disabled={!editable} className="min-w-0 divide-y divide-border">
-          {question.options.map(option => <label key={option.id} className="flex min-h-11 items-start gap-3 px-4 py-3">
-            <input className="mt-1 size-4 shrink-0 accent-primary" type={single ? "radio" : "checkbox"} name={titleId}
-              value={option.id} checked={!draft.skipped && draft.selected.includes(option.id)}
-              disabled={!single && count >= question.max_selections && !draft.selected.includes(option.id)}
-              onChange={event => setDraft({ selected: single ? [option.id]
-                : event.target.checked ? [...draft.selected, option.id] : draft.selected.filter(id => id !== option.id),
-              ...(single ? { other: false } : {}) })} />
-            <span className="min-w-0 wrap-anywhere"><span className="block font-medium">{option.label}</span>
-              {option.description && <span className="mt-1 block text-muted-foreground">{option.description}</span>}</span>
-          </label>)}
-          {question.allow_other && <label className="flex min-h-11 items-center gap-3 px-4 py-3">
-            <input className="size-4 shrink-0 accent-primary" type={single ? "radio" : "checkbox"} name={titleId}
-              checked={draft.other && !draft.skipped} disabled={!single && count >= question.max_selections && !draft.other}
-              onChange={event => setDraft({ other: event.target.checked, ...(single ? { selected: [] } : {}) })} />
-            {labels.other}</label>}
-          {(question.answer_type === "text" || draft.other) && <div className="p-4">
-            <textarea aria-label={labels.answer} className="min-h-24 w-full rounded-md border border-border bg-background p-2"
-              value={draft.text} onChange={event => setDraft({ text: event.target.value })} maxLength={4000} />
-          </div>}
-          {draft.skipped && <p className="px-4 py-2 text-muted-foreground">{labels.skipped}</p>}
-        </fieldset>
-      </div>
-      {canAnswer && onSubmit && <div className="flex flex-wrap items-center justify-end gap-2 border-t border-border p-3">
-        {error && <p role="alert" className="mr-auto text-destructive">{labels.failed}</p>}
-        {editable && <Button className="min-h-11" type="button" variant="secondary" onClick={skip}>{labels.skip}</Button>}
-        <Button className="min-h-11" type="submit" disabled={!editable || (last ? !complete || !canSubmit : !current)}>
-          {last ? labels.submit : labels.next}
+  function handleKey(event: KeyboardEvent<HTMLFieldSetElement>) {
+    if (event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing) return;
+    event.preventDefault();
+    if (!event.repeat && valid) void confirm();
+  }
+
+  return <section aria-label={labels.waiting} aria-busy={busy}
+    className="w-full min-w-0 rounded-2xl border border-foreground/10 bg-background px-3 pt-3 pb-1.5 text-sm">
+    <h3 id={titleId} ref={title} tabIndex={-1} className="max-h-24 overflow-y-auto px-1 font-medium leading-snug wrap-anywhere outline-none">
+      {question.prompt}
+    </h3>
+    <div className="mt-1 max-h-[min(30dvh,16rem)] overflow-y-auto" key={question.id}>
+      {question.description && <p className="px-1 pb-1 text-muted-foreground wrap-anywhere">{question.description}</p>}
+      <fieldset aria-labelledby={titleId} disabled={!editable} className="min-w-0" onKeyDown={handleKey}>
+        {question.options.map(option => <label key={option.id}
+          className="flex min-h-9 cursor-pointer items-center gap-2.5 rounded-lg px-1 py-1 hover:bg-muted/60 has-checked:bg-muted pointer-coarse:min-h-11">
+          <input className="size-4 shrink-0 accent-primary" type={single ? "radio" : "checkbox"} name={titleId}
+            value={option.id} checked={draft.selected.includes(option.id)}
+            disabled={!single && count >= question.max_selections && !draft.selected.includes(option.id)}
+            onChange={event => edit({ selected: single ? [option.id]
+              : event.target.checked ? [...draft.selected, option.id] : draft.selected.filter(id => id !== option.id),
+            ...(single ? { other: false, text: "" } : {}) })} />
+          <span className="min-w-0 wrap-anywhere"><span className="font-medium">{option.label}</span>
+            {option.description && <span className="ml-2 text-muted-foreground">{option.description}</span>}</span>
+        </label>)}
+        {question.allow_other && <label className="flex min-h-9 cursor-pointer items-center gap-2.5 rounded-lg px-1 hover:bg-muted/60 pointer-coarse:min-h-11">
+          <input className="size-4 shrink-0 accent-primary" type={single ? "radio" : "checkbox"} name={titleId}
+            checked={draft.other} disabled={!single && count >= question.max_selections && !draft.other}
+            onChange={event => edit({ other: event.target.checked, text: "", ...(single ? { selected: [] } : {}) })} />
+          {labels.other}</label>}
+        {(question.answer_type === "text" || draft.other) && <textarea aria-label={labels.answer} placeholder={labels.answer}
+          rows={1} enterKeyHint={final ? "done" : "next"}
+          className="mt-1 block field-sizing-content max-h-28 min-h-10 w-full resize-none rounded-lg bg-muted/60 px-3 py-2 text-base leading-6 outline-none placeholder:text-muted-foreground focus-visible:ring-1 focus-visible:ring-ring focus-visible:ring-inset sm:text-sm"
+          value={draft.text} onChange={event => edit({ text: event.target.value })} maxLength={4000} />}
+      </fieldset>
+    </div>
+    {error && <p role="alert" className="px-1 pt-1 text-destructive">{labels.failed}</p>}
+    <div className="mt-1 flex flex-wrap items-center gap-1">
+      {questions.length > 1 && <div className="-ml-1 flex items-center text-xs text-muted-foreground tabular-nums">
+        <Button type="button" variant="ghost" size="icon" className="size-9 pointer-coarse:size-11" aria-label={labels.previous}
+          disabled={index === 0 || busy} onClick={() => move(index - 1)}><ChevronLeft /></Button>
+        <span aria-live="polite">{labels.progress(index + 1, questions.length)}</span>
+        <Button type="button" variant="ghost" size="icon" className="size-9 pointer-coarse:size-11" aria-label={labels.nextQuestion}
+          disabled={index === questions.length - 1 || busy} onClick={() => move(index + 1)}><ChevronRight /></Button>
+      </div>}
+      {draft.confirmed && !busy && !error && <span className="text-xs text-muted-foreground">
+        {draft.confirmed.disposition === "skipped" ? labels.skipped : labels.confirmed}
+      </span>}
+      {canAnswer && onSubmit && <div className="ml-auto flex items-center gap-1">
+        {single && hasInput && <Button type="button" variant="ghost" disabled={!editable} className="text-muted-foreground pointer-coarse:h-11"
+          onClick={() => edit(empty)}>{labels.clear}</Button>}
+        <Button type="button" variant={hasInput || error ? "default" : "secondary"} className="rounded-full pointer-coarse:h-11"
+          disabled={disabled || (hasInput && !valid)} onClick={() => void confirm()}>
+          {error ? labels.retry : !hasInput ? labels.skip : final ? labels.done : labels.next}
+          {hasInput && !error && (final ? <Check /> : <ArrowRight />)}
         </Button>
       </div>}
-    </form>
+    </div>
   </section>;
 }

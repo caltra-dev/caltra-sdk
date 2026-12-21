@@ -13,57 +13,138 @@ const first: CaltraSessionQuestion = {
   answered_at: null, dismissal_reason: null,
 };
 const second = { ...first, id: "second", prompt: "When?" };
+const third = { ...first, id: "third", prompt: "Who?" };
+const choice: CaltraSessionQuestion = {
+  ...first,
+  answer_type: "multiple_choice",
+  options: [
+    { id: "entrance", label: "Entrance", description: null },
+    { id: "balcony", label: "Balcony", description: null },
+  ],
+};
 const firstSkip = { question_id: first.id, disposition: "skipped" };
 const secondSkip = { question_id: second.id, disposition: "skipped" };
 
-it("sends a single skip immediately, discards draft text and prevents duplicate submission", async () => {
+it("lets a single choice be cleared before skipping the only question", async () => {
+  const onSubmit = vi.fn(async () => {});
+  render(<SessionQuestionCard questions={[{ ...choice, answer_type: "single_choice", allow_other: true }]} canAnswer onSubmit={onSubmit} />);
+  fireEvent.click(screen.getByRole("radio", { name: "Other" }));
+  expect(screen.queryByRole("button", { name: "Skip" })).toBeNull();
+  expect(screen.getByRole<HTMLButtonElement>("button", { name: "Done" }).disabled).toBe(true);
+  fireEvent.change(screen.getByRole("textbox"), { target: { value: "Garden" } });
+  fireEvent.click(screen.getByRole("radio", { name: "Entrance" }));
+  expect(screen.queryByRole("textbox")).toBeNull();
+  expect(onSubmit).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "Clear" }));
+  await act(async () => fireEvent.click(screen.getByRole("button", { name: "Skip" })));
+  expect(onSubmit).toHaveBeenCalledExactlyOnceWith([firstSkip]);
+});
+
+it("offers Salta for blank text and confirms answers with Avanti and Fine", async () => {
+  const onSubmit = vi.fn(async () => {});
+  render(<SessionQuestionCard questions={[first, second]} locale="it" canAnswer onSubmit={onSubmit} />);
+  const textbox = screen.getByRole("textbox");
+  fireEvent.change(textbox, { target: { value: "   " } });
+  expect(screen.getByRole("button", { name: "Salta" })).toBeTruthy();
+  fireEvent.change(textbox, { target: { value: "Ingresso" } });
+  expect(screen.queryByRole("button", { name: "Salta" })).toBeNull();
+  fireEvent.change(textbox, { target: { value: "" } });
+  expect(screen.getByRole("button", { name: "Salta" })).toBeTruthy();
+  fireEvent.change(textbox, { target: { value: "Ingresso" } });
+  fireEvent.click(screen.getByRole("button", { name: "Avanti" }));
+  expect(onSubmit).not.toHaveBeenCalled();
+  fireEvent.change(screen.getByRole("textbox"), { target: { value: "Domani" } });
+  await act(async () => fireEvent.click(screen.getByRole("button", { name: "Fine" })));
+  expect(onSubmit).toHaveBeenCalledExactlyOnceWith([
+    { question_id: first.id, disposition: "answered", answer: { option_ids: [], text: "Ingresso" } },
+    { question_id: second.id, disposition: "answered", answer: { option_ids: [], text: "Domani" } },
+  ]);
+});
+
+it("wraps to the next open question and submits all skips once in question order", async () => {
   const pending = Promise.withResolvers<void>();
   const onSubmit = vi.fn(() => pending.promise);
-  render(<SessionQuestionCard questions={[first]} locale="it" canAnswer onSubmit={onSubmit} />);
-  fireEvent.change(screen.getByRole("textbox"), { target: { value: "discard me" } });
-  fireEvent.click(screen.getByRole("button", { name: "Salta" }));
-  expect(onSubmit).toHaveBeenCalledExactlyOnceWith([firstSkip]);
-  expect(screen.queryByRole("button", { name: "Salta" })).toBeNull();
-  expect(screen.getByRole<HTMLButtonElement>("button", { name: "Invia" }).disabled).toBe(true);
+  render(<SessionQuestionCard questions={[first, second, third]} canAnswer onSubmit={onSubmit} />);
+  fireEvent.click(screen.getByRole("button", { name: "Next question" }));
+  fireEvent.click(screen.getByRole("button", { name: "Skip" }));
+  expect(screen.getByRole("heading", { name: third.prompt })).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Skip" }));
+  expect(screen.getByRole("heading", { name: first.prompt })).toBeTruthy();
+  expect(onSubmit).not.toHaveBeenCalled();
+  const skip = screen.getByRole("button", { name: "Skip" });
+  act(() => {
+    fireEvent.click(skip);
+    fireEvent.click(skip);
+  });
+  expect(onSubmit).toHaveBeenCalledExactlyOnceWith([
+    firstSkip, secondSkip, { question_id: third.id, disposition: "skipped" },
+  ]);
   await act(async () => pending.resolve());
 });
 
-it("sends all skips in question order when the last unskipped question is revisited", async () => {
+it("confirms multiline text with Enter and submits the mixed batch on the final Skip", async () => {
   const onSubmit = vi.fn(async () => {});
   render(<SessionQuestionCard questions={[first, second]} canAnswer onSubmit={onSubmit} />);
-  fireEvent.click(screen.getByRole("button", { name: "Next question" }));
-  fireEvent.click(screen.getByRole("button", { name: "Skip" }));
+  const textbox = screen.getByRole("textbox");
+  fireEvent.change(textbox, { target: { value: "Entrance" } });
+  expect(fireEvent.keyDown(textbox, { key: "Enter", shiftKey: true })).toBe(true);
+  expect(screen.getByRole("heading", { name: first.prompt })).toBeTruthy();
+  // jsdom does not apply the browser's default insertion for Shift+Enter.
+  fireEvent.change(textbox, { target: { value: "Entrance\nSide door" } });
+  fireEvent.keyDown(textbox, { key: "Enter" });
+  expect(screen.getByRole("heading", { name: second.prompt })).toBeTruthy();
   expect(onSubmit).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByRole("button", { name: "Previous question" }));
   await act(async () => fireEvent.click(screen.getByRole("button", { name: "Skip" })));
-  expect(onSubmit).toHaveBeenCalledExactlyOnceWith([firstSkip, secondSkip]);
-});
-
-it("waits for explicit submission when any answer is present", async () => {
-  const onSubmit = vi.fn(async () => {});
-  render(<SessionQuestionCard questions={[first, second]} canAnswer onSubmit={onSubmit} />);
-  fireEvent.change(screen.getByRole("textbox"), { target: { value: "Entrance" } });
-  fireEvent.click(screen.getByRole("button", { name: "Next" }));
-  fireEvent.click(screen.getByRole("button", { name: "Skip" }));
-  expect(onSubmit).not.toHaveBeenCalled();
-  await act(async () => fireEvent.click(screen.getByRole("button", { name: "Submit" })));
-  expect(onSubmit).toHaveBeenCalledWith([
-    { question_id: first.id, disposition: "answered", answer: { option_ids: [], text: "Entrance" } },
+  expect(onSubmit).toHaveBeenCalledExactlyOnceWith([
+    { question_id: first.id, disposition: "answered", answer: { option_ids: [], text: "Entrance\nSide door" } },
     secondSkip,
   ]);
 });
 
-it("respects submission availability and keeps the skips available to retry after failure", async () => {
+it("confirms a selection with Enter and requires confirmation again after editing", async () => {
+  const onSubmit = vi.fn(async () => {});
+  render(<SessionQuestionCard questions={[choice, second]} canAnswer onSubmit={onSubmit} />);
+  const entrance = screen.getByRole("checkbox", { name: "Entrance" });
+  fireEvent.click(entrance);
+  expect(screen.queryByRole("button", { name: "Skip" })).toBeNull();
+  fireEvent.click(entrance);
+  expect(screen.getByRole("button", { name: "Skip" })).toBeTruthy();
+  fireEvent.click(entrance);
+  fireEvent.keyDown(entrance, { key: "Enter" });
+  expect(screen.getByRole("heading", { name: second.prompt })).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Previous question" }));
+  fireEvent.click(screen.getByRole("checkbox", { name: "Entrance" }));
+  fireEvent.click(screen.getByRole("checkbox", { name: "Balcony" }));
+  fireEvent.click(screen.getByRole("button", { name: "Next question" }));
+  fireEvent.change(screen.getByRole("textbox"), { target: { value: "Tomorrow" } });
+  fireEvent.click(screen.getByRole("button", { name: "Next" }));
+  expect(screen.getByRole("heading", { name: choice.prompt })).toBeTruthy();
+  expect(onSubmit).not.toHaveBeenCalled();
+  await act(async () => fireEvent.click(screen.getByRole("button", { name: "Done" })));
+  expect(onSubmit).toHaveBeenCalledExactlyOnceWith([
+    { question_id: choice.id, disposition: "answered", answer: { option_ids: ["balcony"] } },
+    { question_id: second.id, disposition: "answered", answer: { option_ids: [], text: "Tomorrow" } },
+  ]);
+});
+
+it("disables the final action when submission is unavailable and retries the same batch after failure", async () => {
   const onSubmit = vi.fn(async () => {}).mockRejectedValueOnce(new Error("offline"));
   const props = { questions: [first, second], canAnswer: true, onSubmit };
   const view = render(<SessionQuestionCard {...props} canSubmit={false} />);
   fireEvent.click(screen.getByRole("button", { name: "Skip" }));
-  fireEvent.click(screen.getByRole("button", { name: "Skip" }));
+  const finalSkip = screen.getByRole<HTMLButtonElement>("button", { name: "Skip" });
+  expect(finalSkip.disabled).toBe(true);
+  fireEvent.click(finalSkip);
+  const textbox = screen.getByRole("textbox");
+  fireEvent.change(textbox, { target: { value: "Tomorrow" } });
+  expect(screen.getByRole<HTMLButtonElement>("button", { name: "Done" }).disabled).toBe(true);
+  fireEvent.keyDown(textbox, { key: "Enter" });
   expect(onSubmit).not.toHaveBeenCalled();
+  fireEvent.change(textbox, { target: { value: "" } });
   view.rerender(<SessionQuestionCard {...props} />);
   fireEvent.click(screen.getByRole("button", { name: "Skip" }));
   await screen.findByRole("alert");
-  await act(async () => fireEvent.click(screen.getByRole("button", { name: "Submit" })));
+  await act(async () => fireEvent.click(screen.getByRole("button", { name: "Try again" })));
   expect(onSubmit).toHaveBeenCalledTimes(2);
   expect(onSubmit).toHaveBeenNthCalledWith(1, [firstSkip, secondSkip]);
   expect(onSubmit).toHaveBeenNthCalledWith(2, [firstSkip, secondSkip]);

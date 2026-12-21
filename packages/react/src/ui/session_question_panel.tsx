@@ -38,7 +38,7 @@ export function SessionQuestionPanel({ session, locale = "en", Question = Sessio
   const labels = questionLabels[locale];
   const questions = open?.batches.flatMap(batch => batch.questions.filter(question => question.disposition === null)) ?? [];
   if (!questions.length && !failed) return null;
-  return <div className="min-w-0" data-slot="caltra-session-questions">
+  return <div className="min-w-0 -mb-2.5" data-slot="caltra-session-questions">
     {failed && <p className="text-sm" role="alert">{labels.loadFailed} <button type="button" className="underline" onClick={() => setReload(value => value + 1)}>{labels.retry}</button></p>}
     {!!questions.length && open && <Question questions={questions} locale={locale} canAnswer={open.can_answer} canSubmit={ready && !failed} onSubmit={async answers => {
       const batchIds = open.batches.map(batch => batch.id);
