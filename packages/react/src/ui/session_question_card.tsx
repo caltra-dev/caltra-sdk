@@ -32,6 +32,7 @@ export function SessionQuestionCard({ questions, canAnswer, canSubmit = true, lo
   const labels = questionLabels[locale];
   const titleId = useId();
   const title = useRef<HTMLHeadingElement>(null);
+  const browsingOptions = useRef(false);
   const [activeId, setActiveId] = useState(questions[0]?.id);
   const [drafts, setDrafts] = useState<Record<string, Draft>>({});
   const [busy, setBusy] = useState(false);
@@ -43,12 +44,13 @@ export function SessionQuestionCard({ questions, canAnswer, canSubmit = true, lo
   const questionId = question.id;
   const draft = drafts[questionId] ?? empty;
   const single = question.answer_type === "single_choice";
+  const limit = question.max_selections;
   const count = draft.selected.length + Number(draft.other);
   const text = draft.text.trim();
   const hasInput = count > 0 || Boolean(text);
   const selections = draft.selected.length + Number(Boolean(text));
   const valid = hasInput && (!draft.other || Boolean(text))
-    && selections >= question.min_selections && selections <= question.max_selections;
+    && selections >= question.min_selections && selections <= limit;
   const editable = Boolean(canAnswer && onSubmit) && !busy;
 
   // Arrows can bypass a draft. Wrap back to it before treating this step as the last one.
@@ -68,12 +70,25 @@ export function SessionQuestionCard({ questions, canAnswer, canSubmit = true, lo
     setError(false);
   }
 
-  async function confirm() {
-    if (disabled || submitting.current || !onSubmit || (hasInput && !valid)) return;
-    const confirmed: CaltraSessionQuestionAnswer = hasInput
-      ? { question_id: questionId, disposition: "answered", answer: { option_ids: draft.selected, ...(text ? { text } : {}) } }
+  function selectOption(id: string, checked: boolean) {
+    const selected = single ? [id] : checked ? [...draft.selected, id] : draft.selected.filter(value => value !== id);
+    const next = { ...(single ? empty : draft), selected };
+    // A completed choice needs no separate confirmation. Other still needs its text,
+    // and arrow keys must let keyboard users browse the radio group before committing.
+    if (checked && !next.other && !disabled && !browsingOptions.current && (single || selected.length === limit)) {
+      void confirm(next);
+    } else {
+      edit(next);
+    }
+  }
+
+  async function confirm(next = draft) {
+    if (disabled || submitting.current || !onSubmit || (next === draft && hasInput && !valid)) return;
+    const value = next.text.trim();
+    const confirmed: CaltraSessionQuestionAnswer = next.selected.length || value
+      ? { question_id: questionId, disposition: "answered", answer: { option_ids: next.selected, ...(value ? { text: value } : {}) } }
       : { question_id: questionId, disposition: "skipped" };
-    setDrafts(state => ({ ...state, [questionId]: { ...draft, confirmed } }));
+    setDrafts(state => ({ ...state, [questionId]: { ...next, confirmed } }));
     setError(false);
     if (!final) {
       move(pending);
@@ -91,6 +106,7 @@ export function SessionQuestionCard({ questions, canAnswer, canSubmit = true, lo
   }
 
   function handleKey(event: KeyboardEvent<HTMLFieldSetElement>) {
+    browsingOptions.current = single && event.key.startsWith("Arrow");
     if (event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing) return;
     event.preventDefault();
     if (!event.repeat && valid) void confirm();
@@ -103,21 +119,20 @@ export function SessionQuestionCard({ questions, canAnswer, canSubmit = true, lo
     </h3>
     <div className="mt-1 max-h-[min(30dvh,16rem)] overflow-y-auto" key={question.id}>
       {question.description && <p className="px-1 pb-1 text-muted-foreground wrap-anywhere">{question.description}</p>}
-      <fieldset aria-labelledby={titleId} disabled={!editable} className="min-w-0" onKeyDown={handleKey}>
+      <fieldset aria-labelledby={titleId} disabled={!editable} className="min-w-0" onKeyDown={handleKey}
+        onKeyUp={() => { browsingOptions.current = false; }} onPointerDown={() => { browsingOptions.current = false; }}>
         {question.options.map(option => <label key={option.id}
           className="flex min-h-9 cursor-pointer items-center gap-2.5 rounded-lg px-1 py-1 hover:bg-muted/60 has-checked:bg-muted pointer-coarse:min-h-11">
           <input className="size-4 shrink-0 accent-primary" type={single ? "radio" : "checkbox"} name={titleId}
             value={option.id} checked={draft.selected.includes(option.id)}
-            disabled={!single && count >= question.max_selections && !draft.selected.includes(option.id)}
-            onChange={event => edit({ selected: single ? [option.id]
-              : event.target.checked ? [...draft.selected, option.id] : draft.selected.filter(id => id !== option.id),
-            ...(single ? { other: false, text: "" } : {}) })} />
+            disabled={!single && count >= limit && !draft.selected.includes(option.id)}
+            onChange={event => selectOption(option.id, event.target.checked)} />
           <span className="min-w-0 wrap-anywhere"><span className="font-medium">{option.label}</span>
-            {option.description && <span className="ml-2 text-muted-foreground">{option.description}</span>}</span>
+            {option.description && <span className="ml-2 text-muted-foreground"> {option.description}</span>}</span>
         </label>)}
         {question.allow_other && <label className="flex min-h-9 cursor-pointer items-center gap-2.5 rounded-lg px-1 hover:bg-muted/60 pointer-coarse:min-h-11">
           <input className="size-4 shrink-0 accent-primary" type={single ? "radio" : "checkbox"} name={titleId}
-            checked={draft.other} disabled={!single && count >= question.max_selections && !draft.other}
+            checked={draft.other} disabled={!single && count >= limit && !draft.other}
             onChange={event => edit({ other: event.target.checked, text: "", ...(single ? { selected: [] } : {}) })} />
           {labels.other}</label>}
         {(question.answer_type === "text" || draft.other) && <textarea aria-label={labels.answer} placeholder={labels.answer}
@@ -141,7 +156,7 @@ export function SessionQuestionCard({ questions, canAnswer, canSubmit = true, lo
       {canAnswer && onSubmit && <div className="ml-auto flex items-center gap-1">
         {single && hasInput && <Button type="button" variant="ghost" disabled={!editable} className="text-muted-foreground pointer-coarse:h-11"
           onClick={() => edit(empty)}>{labels.clear}</Button>}
-        <Button type="button" variant={hasInput || error ? "default" : "secondary"} className="rounded-full pointer-coarse:h-11"
+        <Button type="button" variant={hasInput || error ? "default" : "secondary"} className="min-w-24 rounded-full transition-none pointer-coarse:h-11"
           disabled={disabled || (hasInput && !valid)} onClick={() => void confirm()}>
           {error ? labels.retry : !hasInput ? labels.skip : final ? labels.done : labels.next}
           {hasInput && !error && (final ? <Check /> : <ArrowRight />)}

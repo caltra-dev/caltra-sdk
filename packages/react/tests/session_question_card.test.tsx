@@ -17,6 +17,7 @@ const third = { ...first, id: "third", prompt: "Who?" };
 const choice: CaltraSessionQuestion = {
   ...first,
   answer_type: "multiple_choice",
+  max_selections: 2,
   options: [
     { id: "entrance", label: "Entrance", description: null },
     { id: "balcony", label: "Balcony", description: null },
@@ -25,19 +26,47 @@ const choice: CaltraSessionQuestion = {
 const firstSkip = { question_id: first.id, disposition: "skipped" };
 const secondSkip = { question_id: second.id, disposition: "skipped" };
 
-it("lets a single choice be cleared before skipping the only question", async () => {
+it("waits for Other text and lets it be cleared before skipping the only question", async () => {
   const onSubmit = vi.fn(async () => {});
-  render(<SessionQuestionCard questions={[{ ...choice, answer_type: "single_choice", allow_other: true }]} canAnswer onSubmit={onSubmit} />);
+  render(<SessionQuestionCard questions={[{ ...choice, answer_type: "single_choice", max_selections: 1, allow_other: true }]} canAnswer onSubmit={onSubmit} />);
   fireEvent.click(screen.getByRole("radio", { name: "Other" }));
   expect(screen.queryByRole("button", { name: "Skip" })).toBeNull();
   expect(screen.getByRole<HTMLButtonElement>("button", { name: "Done" }).disabled).toBe(true);
   fireEvent.change(screen.getByRole("textbox"), { target: { value: "Garden" } });
-  fireEvent.click(screen.getByRole("radio", { name: "Entrance" }));
-  expect(screen.queryByRole("textbox")).toBeNull();
   expect(onSubmit).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole("button", { name: "Clear" }));
   await act(async () => fireEvent.click(screen.getByRole("button", { name: "Skip" })));
   expect(onSubmit).toHaveBeenCalledExactlyOnceWith([firstSkip]);
+});
+
+it("advances on a radio choice, accepts a revision and sends when the final checkbox reaches the limit", async () => {
+  const onSubmit = vi.fn(async () => {});
+  const radio = { ...choice, id: "radio", answer_type: "single_choice" as const, max_selections: 1 };
+  render(<SessionQuestionCard questions={[radio, choice]} canAnswer onSubmit={onSubmit} />);
+  fireEvent.click(screen.getByRole("radio", { name: "Entrance" }));
+  expect(screen.getByRole("checkbox", { name: "Entrance" })).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Previous question" }));
+  expect(screen.getByRole<HTMLInputElement>("radio", { name: "Entrance" }).checked).toBe(true);
+  fireEvent.click(screen.getByRole("radio", { name: "Balcony" }));
+  fireEvent.click(screen.getByRole("checkbox", { name: "Entrance" }));
+  expect(onSubmit).not.toHaveBeenCalled();
+  await act(async () => fireEvent.click(screen.getByRole("checkbox", { name: "Balcony" })));
+  expect(onSubmit).toHaveBeenCalledExactlyOnceWith([
+    { question_id: radio.id, disposition: "answered", answer: { option_ids: ["balcony"] } },
+    { question_id: choice.id, disposition: "answered", answer: { option_ids: ["entrance", "balcony"] } },
+  ]);
+});
+
+it("sends a final radio choice without carrying over the Other draft", async () => {
+  const onSubmit = vi.fn(async () => {});
+  const radio = { ...choice, answer_type: "single_choice" as const, max_selections: 1, allow_other: true };
+  render(<SessionQuestionCard questions={[radio]} canAnswer onSubmit={onSubmit} />);
+  fireEvent.click(screen.getByRole("radio", { name: "Other" }));
+  fireEvent.change(screen.getByRole("textbox"), { target: { value: "Garden" } });
+  await act(async () => fireEvent.click(screen.getByRole("radio", { name: "Entrance" })));
+  expect(onSubmit).toHaveBeenCalledExactlyOnceWith([
+    { question_id: radio.id, disposition: "answered", answer: { option_ids: ["entrance"] } },
+  ]);
 });
 
 it("offers Salta for blank text and confirms answers with Avanti and Fine", async () => {

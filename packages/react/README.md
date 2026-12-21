@@ -377,9 +377,10 @@ reasoning snapshot/stream endpoints are required. Existing clients keep their te
 When a hosted Caltra runtime has **Ask clarifying questions** enabled, `CaltraChat`
 automatically shows open questions in a panel above the composer. Questions
 from later turns join the same ordered list and keep existing drafts. Use the
-arrows to review drafts. Skip marks an empty question as skipped. Entering an
-answer replaces Skip with Next or Done. Press that button or Enter to confirm
-the answer. Shift+Enter inserts a line break. Editing an answer reopens it.
+arrows to review drafts. Skip marks an empty question as skipped. Choosing a
+single option or reaching the selection limit confirms the choice immediately.
+For text, Other, or fewer selections, press Next, Done or Enter to confirm.
+Shift+Enter inserts a line break. Editing an answer reopens it.
 Confirming or skipping the last open question automatically submits the set
 and resumes the session. The transcript shows a single user message
 with the submitted answer values and any skipped or dismissed outcomes. That
