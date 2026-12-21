@@ -1,6 +1,6 @@
 import type { CaltraSessionQuestionAnswer } from "./session_questions.js";
 import { CaltraLive } from "./live.js";
-import type { CaltraAttachment, CaltraMessageContext, CaltraModelSelection } from "./types.js";
+import type { CaltraAttachment, CaltraMessageContext, CaltraModelSelection, CaltraPhotoLocation } from "./types.js";
 import { CaltraReasoningRuntime } from "./reasoning_runtime.js";
 import {
   type CaltraMessageDeltaEvent,
@@ -19,6 +19,7 @@ export type CaltraConnectionState = "connecting" | "connected" | "recovering" | 
 
 export interface CaltraSessionSnapshot {
   attachmentsEnabled?: boolean;
+  photoLocationEnabled?: boolean;
   session: CaltraSession | null;
   /** Selection for future sends only; never changes an accepted turn. */
   modelSelection?: CaltraModelSelection;
@@ -457,7 +458,7 @@ export class CaltraSessionRuntime {
     }
     if (clearEntry) entry?.clear();
     const retrying = error instanceof CaltraApiError && (error.status === 401 || error.retryable);
-    this.update({ ...this.emptySnapshot, attachmentsEnabled: undefined, modelSelection: undefined,
+    this.update({ ...this.emptySnapshot, attachmentsEnabled: undefined, photoLocationEnabled: undefined, modelSelection: undefined,
       connection: retrying ? "recovering" : "failed", error });
     for (const resource of this.reasoningResources) void resource.stop();
   }
@@ -568,14 +569,16 @@ export class CaltraSessionRuntime {
           return session;
         }),
         this.client.getAttachmentSettings?.(this.sessionId).catch(error => {
-          if (error instanceof CaltraApiError && error.status === 404) return { enabled: false };
+          if (error instanceof CaltraApiError && error.status === 404) return { enabled: false, photo_location_enabled: undefined };
           throw error;
         }),
       ]);
       if (generation === this.generation && !signal?.aborted && request === this.metadataRequest) {
         this.appliedMetadataRequest = request;
         this.durableSession = session;
-        this.update({ session, ...(attachments ? { attachmentsEnabled: attachments.enabled } : {}) });
+        this.update({ session, ...(attachments ? {
+          attachmentsEnabled: attachments.enabled, photoLocationEnabled: attachments.photo_location_enabled,
+        } : {}) });
       }
     } catch (error) {
       if (generation === this.generation && !signal?.aborted) this.handleHistoryDenial(error);
@@ -594,9 +597,10 @@ export class CaltraSessionRuntime {
     this.update({ modelSelection: selection ? { ...selection } : undefined });
   }
 
-  async stageAttachment(file: File) {
+  async stageAttachment(file: File, photoLocation?: CaltraPhotoLocation) {
     if (!this.client.stageAttachment) throw new Error("Attachments are not supported by this transport.");
-    return this.client.stageAttachment(this.sessionId, { name: file.name, media_type: file.type || "application/octet-stream", size_bytes: file.size });
+    return this.client.stageAttachment(this.sessionId, { name: file.name, media_type: file.type || "application/octet-stream", size_bytes: file.size,
+      ...(photoLocation && this.snapshot.photoLocationEnabled && file.type.startsWith("image/") ? { photo_location: photoLocation } : {}) });
   }
   async downloadAttachment(id: string): Promise<{ url: string }> {
     if (!this.client.downloadAttachment) throw new Error("Attachment downloads are not supported by this transport.");
@@ -713,7 +717,8 @@ export class CaltraSessionRuntime {
         if (metadataRequest === this.metadataRequest) {
           this.appliedMetadataRequest = metadataRequest;
           this.durableSession = bootstrap.session;
-          this.update({ ...history, session: bootstrap.session, attachmentsEnabled: bootstrap.attachments.enabled });
+          this.update({ ...history, session: bootstrap.session, attachmentsEnabled: bootstrap.attachments.enabled,
+            photoLocationEnabled: bootstrap.attachments.photo_location_enabled });
         } else {
           // A stream invalidation can race the bootstrap and carries no authoritative
           // run state. Let the newer reconciliation supply metadata before sending.

@@ -351,6 +351,14 @@ For a fully custom assistant-ui tree, use `useAssistantUiRuntime(sessionRuntime)
 
 Enable client-side photo conversion with `<CaltraChat client={client} sessionId={sessionId} photoUpload={{}} />`. This resizes JPEG and HEIC/HEIF photos to at most 2,048 px on the long edge and uploads a JPEG. Set `photoUpload={{ maxLongEdge: 2048 }}` to specify a cap explicitly. See the [adapter guide](../assistant-ui/README.md) for format behavior.
 
+Set `photoLocation` on `CaltraChat` to offer photo location sharing. The setting defaults to false. The controls appear when the API advertises photo location support.
+
+- In Live, the user can opt in for the current call. A photo capture can then request one fresh browser position. The choice ends with the call. A denied, unavailable or slow position still lets the JPEG save. Embedded hosts must allow geolocation via their browser permissions policy.
+- In the composer, the user can opt in for the next JPEG or HEIC/HEIF attachment. The SDK reads that file's embedded GPS locally. Gallery uploads never use browser geolocation. With the controls enabled, JPEG and HEIC/HEIF attachments use the JPEG conversion described above to remove embedded metadata.
+
+The SDK sends approved coordinates as attachment metadata outside the JPEG.
+Original files uploaded without JPEG conversion can contain embedded metadata, including location.
+
 The default viewport preserves the reading position when a new turn starts. Consumers can override upstream viewport options explicitly.
 
 Browser deployment prerequisite: activate the Caltra API/worker capability release before upgrading consumers. Client 0.10.0 sends `x-caltra-session-run-state`, which must be allowed by the API’s CORS policy. The runtime’s missing-field fallback applies only after transport succeeds.

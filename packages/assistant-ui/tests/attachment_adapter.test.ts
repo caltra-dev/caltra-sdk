@@ -1,6 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { CaltraAttachmentAdapter } from "../src/attachment_adapter.js";
 
+// A synthetic JPEG EXIF block with north/west coordinates, horizontal error and an explicit time zone.
+const gpsJpeg = "ffd8ffe100e145786966000049492a0008000000020069870400010000002600000025880400010000004400000000000000020003900200140000008600000011900200070000009a00000000000000050001000200020000004e0000000200050003000000a10000000300020002000000570000000400050003000000b90000001f00050001000000d100000000000000323032353a31303a31392031353a31303a3030002b30323a3030002e00000001000000030000000100000024000000010000000d000000010000000d0000000100000030000000010000000800000001000000ffd9";
+
 afterEach(() => vi.unstubAllGlobals());
 describe("native attachment staging", () => {
   it("stages and uploads only the converted JPEG when photo conversion is enabled", async () => {
@@ -55,6 +58,33 @@ describe("native attachment staging", () => {
     expect(upload).toHaveBeenCalledWith("https://storage.test/upload", expect.objectContaining({ method: "PUT", body: file }));
     expect(adapter.isSendBlocked()).toBe(false);
     expect(await adapter.send(complete)).toMatchObject({ id: "file-id", content: [], status: { type: "complete" } });
+  });
+
+  it("uses only the explicitly approved source photo's EXIF and uploads the converted JPEG", async () => {
+    const source = new File([Buffer.from(gpsJpeg, "hex")], "gallery.jpg", { type: "image/jpeg" });
+    const jpeg = new Blob(["new jpeg"], { type: "image/jpeg" });
+    vi.stubGlobal("createImageBitmap", async () => ({ width: 10, height: 10, close: vi.fn() }));
+    vi.stubGlobal("document", { createElement: () => ({
+      getContext: () => ({ drawImage: vi.fn() }), toBlob: (callback: BlobCallback) => callback(jpeg),
+    }) });
+    const fetchPhoto = vi.fn().mockResolvedValue({ ok: true });
+    vi.stubGlobal("fetch", fetchPhoto);
+    const stageAttachment = vi.fn().mockResolvedValue({ attachment: { id: "image", media_type: "image/jpeg" },
+      url: "https://storage.test/photo", headers: [] });
+    const session = { stageAttachment, finalizeAttachment: vi.fn().mockResolvedValue({ id: "image" }) };
+    const consent = vi.fn().mockReturnValueOnce(false).mockReturnValueOnce(true);
+    const adapter = new CaltraAttachmentAdapter(session as never, 2048, consent);
+    for (let upload = 0; upload < 2; upload++) {
+      for await (const pending of adapter.add({ file: source })) expect(pending.file?.size).toBe(jpeg.size);
+    }
+
+    expect(stageAttachment.mock.calls[0]).toHaveLength(1);
+    expect(stageAttachment.mock.calls[1]?.[1]).toEqual({
+      latitude: expect.closeTo(46.06), longitude: expect.closeTo(-13.23), accuracy_meters: 8,
+      source: "exif", captured_at: "2025-10-19T13:10:00.000Z",
+    });
+    const uploaded = fetchPhoto.mock.calls[1]?.[1].body as File;
+    expect(await uploaded.text()).toBe(await jpeg.text());
   });
   it("keeps failed uploads unsendable until removed", async () => {
     const session = { stageAttachment: vi.fn().mockResolvedValue({ attachment: { id: "failed", media_type: "text/plain" }, url: "https://storage.test/upload", headers: [] }), finalizeAttachment: vi.fn(), removeAttachment: vi.fn().mockResolvedValue({ id: "failed" }) };

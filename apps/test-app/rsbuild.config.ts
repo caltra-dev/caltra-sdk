@@ -31,6 +31,10 @@ export default defineConfig(({ command }): RsbuildConfig => {
     },
     html: { template: "./index.html" },
     dev: {
+      // Rspack's lazy compiler requests /_rspack/lazy/trigger at the origin root.
+      // Subpath demos serve only their own prefix. Build async chunks up front
+      // and let browsers fetch them on demand, including the EXIF reader.
+      ...(base !== "/" ? { lazyCompilation: false } : {}),
       client: { path: `${base}rsbuild-hmr`, ...(previewHost ? { protocol: "wss" } : {}) },
       ...(previewHost ? {} : { watchFiles: { paths: "./server", type: "restart" } }),
     },

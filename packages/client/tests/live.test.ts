@@ -768,12 +768,14 @@ function videoTransport(video=true) {
 const photoId='40000000-0000-4000-8000-000000000002';
 const photoAttachmentId='40000000-0000-4000-8000-000000000003';
 
-async function photoCall({share=true, countdown=0, expires=15000}: {share?:boolean; countdown?:number; expires?:number}={}) {
+async function photoCall({share=true, countdown=0, expires=15000, geolocation}: {
+  share?:boolean; countdown?:number; expires?:number; geolocation?: Pick<Geolocation,'getCurrentPosition'>;
+}={}) {
   const front=new CameraTrack(),back=new CameraTrack();
   const getUserMedia=vi.fn(async(constraints:MediaStreamConstraints)=>constraints.video
     ? (typeof constraints.video==='object'&&typeof constraints.video.facingMode==='object'?back:front).stream
     : stream);
-  vi.stubGlobal('navigator',{mediaDevices:{getUserMedia,enumerateDevices:async()=>[{kind:'videoinput'},{kind:'videoinput'}]}});
+  vi.stubGlobal('navigator',{geolocation,mediaDevices:{getUserMedia,enumerateDevices:async()=>[{kind:'videoinput'},{kind:'videoinput'}]}});
   const jpeg=new Blob([new Uint8Array([255,216,255,217])],{type:'image/jpeg'});
   const video={srcObject:null,videoWidth:640,videoHeight:480,readyState:2,play:vi.fn(async()=>{}),pause:vi.fn()};
   const drawImage=vi.fn();
@@ -797,14 +799,57 @@ async function photoCall({share=true, countdown=0, expires=15000}: {share?:boole
   return {live,client,owner,response,document,video,jpeg,createElement,drawImage,toBlob,getUserMedia,front};
 }
 
-it.each([0,2])('takes one still from the shared camera after %s seconds and holds its JPEG preview briefly',async countdown=>{
+it('requests a fresh location at the shutter only after call consent and resets consent at call end',async()=>{
+  vi.useFakeTimers();
+  const getCurrentPosition=vi.fn<Geolocation['getCurrentPosition']>(success=>success({
+    coords:{ latitude:46.06, longitude:13.23, accuracy:8 }, timestamp:1,
+  } as GeolocationPosition));
+  const {live,client,jpeg}=await photoCall({countdown:2,geolocation:{getCurrentPosition}});
+  live.setPhotoLocation(true);
+  await live.refresh();
+  await vi.advanceTimersByTimeAsync(1999);
+  expect(getCurrentPosition).not.toHaveBeenCalled();
+  const shutterTime=new Date(Date.now()+1).toISOString();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(getCurrentPosition).toHaveBeenCalledExactlyOnceWith(expect.any(Function),expect.any(Function),expect.objectContaining({maximumAge:0}));
+  expect(client.uploadLivePhoto).toHaveBeenCalledExactlyOnceWith(sessionId,'live-photo.jpg',jpeg,expect.any(AbortSignal),{
+    latitude:46.06,longitude:13.23,accuracy_meters:8,captured_at:shutterTime,source:'device',
+  });
+  await live.stop();
+  expect(live.getSnapshot().photoLocation).toBe(false);
+});
+
+it.each(['unchecked','denied','unavailable','timeout','withdrawn'] as const)('saves the photo without location when %s',async cause=>{
+  vi.useFakeTimers();
+  let success: PositionCallback | undefined;
+  const getCurrentPosition=vi.fn<Geolocation['getCurrentPosition']>((onSuccess,onError)=>{
+    success=onSuccess;
+    if(cause==='denied')onError?.({code:1,message:'Permission denied'} as GeolocationPositionError);
+  });
+  const {live,client,jpeg}=await photoCall({geolocation:cause==='unavailable'?undefined:{getCurrentPosition}});
+  if(cause!=='unchecked')live.setPhotoLocation(true);
+  await live.refresh();
+  if(cause==='withdrawn'){
+    await vi.advanceTimersByTimeAsync(0);
+    expect(getCurrentPosition).toHaveBeenCalledOnce();
+    live.setPhotoLocation(false);
+  }
+  await vi.advanceTimersByTimeAsync(1500);
+  expect(getCurrentPosition).toHaveBeenCalledTimes(cause==='unchecked'||cause==='unavailable'?0:1);
+  expect(client.uploadLivePhoto).toHaveBeenCalledExactlyOnceWith(sessionId,'live-photo.jpg',jpeg,expect.any(AbortSignal));
+  success?.({coords:{latitude:46.06,longitude:13.23,accuracy:8},timestamp:1} as GeolocationPosition);
+  expect(client.uploadLivePhoto).toHaveBeenCalledTimes(1);
+  await live.stop();
+});
+
+it.each([0,2,3])('takes one still from the shared camera after %s seconds and holds its JPEG preview briefly',async countdown=>{
   vi.useFakeTimers();
   const {live,client,owner,video,jpeg,drawImage,toBlob,getUserMedia}=await photoCall({countdown});
   await live.refresh();
   await live.refresh();
-  if(countdown){
-    expect(live.getSnapshot().photoCapture?.remaining).toBe(countdown);
-    await vi.advanceTimersByTimeAsync(countdown*1000-1);
+  for(let remaining=countdown;remaining>0;remaining--){
+    expect(live.getSnapshot().photoCapture?.remaining).toBe(remaining);
+    await vi.advanceTimersByTimeAsync(999);
     expect(drawImage).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(1);
   }
@@ -827,7 +872,9 @@ it.each([0,2])('takes one still from the shared camera after %s seconds and hold
 
 it.each(['user','visibility','camera off','switch','track ended','call stop'] as const)('cancels a countdown on %s without taking or uploading a photo',async cause=>{
   vi.useFakeTimers();
-  const {live,client,owner,document,createElement,front}=await photoCall({countdown:3});
+  const getCurrentPosition=vi.fn<Geolocation['getCurrentPosition']>();
+  const {live,client,owner,document,createElement,front}=await photoCall({countdown:3,geolocation:{getCurrentPosition}});
+  live.setPhotoLocation(true);
   await live.refresh();
   expect(live.getSnapshot().photoCapture).toMatchObject({id:photoId,remaining:3,status:'countdown'});
   await vi.advanceTimersByTimeAsync(1000);
@@ -842,6 +889,7 @@ it.each(['user','visibility','camera off','switch','track ended','call stop'] as
   await vi.advanceTimersByTimeAsync(3000);
   expect(live.getSnapshot().photoCapture).toBeNull();
   expect(createElement).not.toHaveBeenCalled();
+  expect(getCurrentPosition).not.toHaveBeenCalled();
   expect(client.uploadLivePhoto).not.toHaveBeenCalled();
   expect(client.completeLivePhotoCapture).toHaveBeenCalledExactlyOnceWith(sessionId,owner,photoId,{error:'cancelled'});
   if(cause!=='call stop')await live.stop();

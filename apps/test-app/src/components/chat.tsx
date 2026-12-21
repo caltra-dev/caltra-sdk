@@ -82,7 +82,7 @@ export function Chat({ client, session, localStub, codex, connectionSettings }: 
       <CaltraDictation.Access.Provider value={{ client, sessionId: session.id, locale: language }}>
       <CaltraChat runtime={runtime} initializing={initializing} autoFocus={false} reasoningDisplay={reasoningDisplay} locale={language}
         components={codex ? codexComponents : nativeComponents} labels={language === "it" ? italian : undefined}
-        theme={theme === "brand" ? brandTheme : theme} colorMode={colorMode} live={live} />
+        theme={theme === "brand" ? brandTheme : theme} colorMode={colorMode} live={live} photoLocation />
       </CaltraDictation.Access.Provider>
     </main>
   </>;

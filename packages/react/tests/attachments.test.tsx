@@ -15,7 +15,7 @@ afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 function fixture(mediaType: string, name: string) {
   return {
-    getAttachmentSettings: vi.fn(async () => ({ enabled: true })),
+    getAttachmentSettings: vi.fn(async (): Promise<{ enabled: boolean; photo_location_enabled?: boolean }> => ({ enabled: true })),
     getSessionById: vi.fn(async () => ({ id: "session" })),
     openSessionEvents: vi.fn(async () => ({ async *[Symbol.asyncIterator]() { await new Promise(() => undefined); }, close: vi.fn(async () => undefined) })),
     listSessionMessages: vi.fn(async () => ({ data: [{ id: "sent", role: "user", text: "Read this", status: "completed", created_at: "2026-11-07T00:00:00Z",
@@ -25,6 +25,61 @@ function fixture(mediaType: string, name: string) {
 }
 
 describe("sent attachment access", () => {
+  it("only offers gallery location when the host and server enable it", async () => {
+    const client = fixture("text/plain", "saved.txt");
+    const session = new CaltraSessionRuntime(client as never, "session");
+    const label = "Include saved location with the next JPEG or HEIC photo";
+    const view = render(<CaltraChat runtime={session} photoLocation />);
+    await act(async () => { await session.refresh(); await session.refreshMetadata(); });
+    expect(screen.queryByRole("checkbox", { name: label })).toBeNull();
+    client.getAttachmentSettings.mockResolvedValue({ enabled: true, photo_location_enabled: true });
+    await act(() => session.refreshMetadata());
+    const checkbox = await screen.findByRole<HTMLInputElement>("checkbox", { name: label });
+    expect(checkbox.checked).toBe(false);
+    fireEvent.click(checkbox);
+    expect(checkbox.checked).toBe(true);
+    view.rerender(<CaltraChat runtime={session} />);
+    expect(screen.queryByRole("checkbox", { name: label })).toBeNull();
+    view.rerender(<CaltraChat runtime={session} photoLocation />);
+    expect(screen.getByRole<HTMLInputElement>("checkbox", { name: label }).checked).toBe(false);
+  });
+
+  it("keeps an attachment upload and its draft intact when location is disabled and the chat reopened", async () => {
+    const client = {
+      ...fixture("text/plain", "saved.txt"),
+      stageAttachment: vi.fn(async () => ({ attachment: { id: "draft", media_type: "text/plain" },
+        url: "https://storage.test/draft", headers: [] })),
+      finalizeAttachment: vi.fn(async () => ({ id: "draft" })),
+      sendMessage: vi.fn(async () => ({ message_id: "sent", turn_id: "turn" })),
+    };
+    client.getAttachmentSettings.mockResolvedValue({ enabled: true, photo_location_enabled: true });
+    const session = new CaltraSessionRuntime(client as never, "session");
+    let finish!: (response: Response) => void;
+    vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>(resolve => { finish = resolve; })));
+    const view = render(<CaltraChat runtime={session} photoLocation />);
+    try {
+      await act(() => session.start());
+      const file = new File(["draft"], "draft.txt", { type: "text/plain" });
+      const composer = view.container.querySelector('[data-slot="aui_composer-shell"]')!;
+      fireEvent.drop(composer, { dataTransfer: { files: [file], types: ["Files"] } });
+      await waitFor(() => expect(finish).toBeTypeOf("function"));
+      view.rerender(<CaltraChat runtime={session} hidden />);
+      view.rerender(<CaltraChat runtime={session} />);
+      fireEvent.change(screen.getByRole("textbox", { name: "Message input" }), { target: { value: "Read this" } });
+      const send = screen.getByRole<HTMLButtonElement>("button", { name: "Send message" });
+      expect(send.disabled).toBe(true);
+      await act(async () => finish(new Response(null, { status: 204 })));
+      await waitFor(() => expect(send.disabled).toBe(false));
+      fireEvent.click(send);
+      await waitFor(() => expect(client.sendMessage).toHaveBeenCalledWith("session", {
+        text: "Read this", attachmentIds: ["draft"],
+      }));
+      expect(client.finalizeAttachment).toHaveBeenCalledExactlyOnceWith("session", "draft");
+    } finally {
+      await session.stop();
+    }
+  });
+
   it("hides uploading until enabled and after disabling, preserving sent file downloads", async () => {
     const client = fixture("text/plain", "saved.txt");
     client.getAttachmentSettings.mockResolvedValue({ enabled: false });

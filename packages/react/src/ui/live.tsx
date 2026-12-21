@@ -1,5 +1,5 @@
 "use client";
-import { createContext, useCallback, useContext, useRef, useState, useSyncExternalStore, type ComponentType } from 'react';
+import { createContext, useCallback, useContext, useLayoutEffect, useRef, useState, useSyncExternalStore, type ComponentType } from 'react';
 import { createPortal } from 'react-dom';
 import type { CaltraLive, CaltraLiveSnapshot, CaltraLiveVideoError } from '@caltra/client';
 import { AudioLinesIcon, LoaderCircleIcon, Maximize2Icon } from 'lucide-react';
@@ -11,11 +11,14 @@ import { Button } from './upstream/components/ui/button.js';
 import { defaultCaltraChatLabels, type CaltraChatLabels } from './labels.js';
 import { CallSurface } from './call_surface.js';
 import { CameraPhotoFeedback } from './camera_photo_feedback.js';
+import { PhotoLocationControl } from './photo_location_control.js';
 import { LivePosition, type LivePoint } from './live_position.js';
 import { ThreadPortalContainer } from './upstream/lib/portal-container.js';
 
 /** Keeps media state outside assistant-ui's mutually exclusive text/voice execution runtime. */
-export const CaltraLiveContext=createContext<CaltraChatLiveOptions & {live?:CaltraLive;Controls?:ComponentType;labels?:CaltraChatLabels}>({});
+export const CaltraLiveContext=createContext<CaltraChatLiveOptions & {
+  live?:CaltraLive;Controls?:ComponentType;labels?:CaltraChatLabels;photoLocationEnabled?:boolean;
+}>({});
 
 const cameraLabel:Record<CaltraLiveVideoError,keyof CaltraChatLabels>={'not-found':'cameraNotFound',denied:'cameraDenied',stopped:'cameraStopped',failed:'cameraFailed','switch-failed':'cameraSwitchFailed',rejected:'cameraRejected'};
 function cameraText(labels:CaltraChatLabels|undefined,error:CaltraLiveVideoError):string {
@@ -58,7 +61,7 @@ function LivePanel({live,labels}:{live:CaltraLive;labels?:CaltraChatLabels}) {
 /** Mount once per call. Choosing another initial view only affects the next call.
  * The runtime owns the media, so changing layouts never stops or reopens a device. */
 function LiveCall({live, state, notice}: {live: CaltraLive; state: CaltraLiveSnapshot; notice: string | null}) {
-  const { initialView = "expanded", expandTo } = useContext(CaltraLiveContext);
+  const { initialView = "expanded", expandTo, photoLocationEnabled } = useContext(CaltraLiveContext);
   const portal = useContext(ThreadPortalContainer);
   const host = portal?.closest<HTMLElement>(".caltra-chat") ?? null;
   const t = useThreadText();
@@ -83,6 +86,11 @@ function LiveCall({live, state, notice}: {live: CaltraLive; state: CaltraLiveSna
     button.focus({ preventScroll: true });
   }, []);
   const cancelPhoto=useCallback(()=>live.cancelPhotoCapture(),[live]);
+  // Keep the choice across call views and withdraw it when the host hides or disables the controls.
+  useLayoutEffect(() => {
+    if (photoLocationEnabled) return () => live.setPhotoLocation(false);
+  }, [live, photoLocationEnabled]);
+  const setPhotoLocation = useCallback((checked: boolean) => live.setPhotoLocation(checked), [live]);
   // Resizing or expanding the camera remounts the viewfinder, but the shot only flashes once.
   const animatedPhoto=useRef<string|null>(null);
   const claimPhotoAnimation=useCallback((captureId:string)=>{
@@ -95,6 +103,9 @@ function LiveCall({live, state, notice}: {live: CaltraLive; state: CaltraLiveSna
   const stream = state.videoStream;
   const rejected = state.videoError === "rejected";
   const active = state.status === "active";
+  const showPhotoLocation = photoLocationEnabled && active && state.video === "on" && !!stream;
+  const locationControl = showPhotoLocation && <PhotoLocationControl label="Include location with Live photos for this call"
+    checked={state.photoLocation === true} onChange={setPhotoLocation} overVideo={view !== "embedded"} />;
   const controls = <VoiceConversation mode={active ? (state.speaking ? "speaking" : "listening") : "connecting"}
         showStatusText={false} layout="composer"
         amplitude={state.amplitude} transcript={state.transcript} muted={state.muted}
@@ -108,6 +119,7 @@ function LiveCall({live, state, notice}: {live: CaltraLive; state: CaltraLiveSna
     const surface = <CallSurface live={live} stream={stream} notice={stream || rejected ? notice : null} muted={state.muted}
       canSwitchCamera={state.canSwitchCamera} cameraZoom={state.cameraZoom} playbackBlocked={state.playbackBlocked}
       photoCapture={state.photoCapture} claimPhotoAnimation={claimPhotoAnimation}
+      locationControl={locationControl}
       host={host} view={view} fullscreenSupported={fullscreenSupported} onMinimize={minimize} onViewChange={openLargeView}>
       {!stream && controls}
     </CallSurface>;
@@ -126,6 +138,7 @@ function LiveCall({live, state, notice}: {live: CaltraLive; state: CaltraLiveSna
             onCancel={cancelPhoto} claimAnimation={claimPhotoAnimation}/>
         </SelfPreview>}
         <div className="caltra-live-bar">{!stream && expand}{controls}</div>
+        {locationControl && <div data-live-photo-location="" className="max-w-56">{locationControl}</div>}
       </LivePosition>
     </div>
     {rejected && <div className="caltra-chat__connection" role="status">{notice}</div>}

@@ -5,6 +5,15 @@ const sessionId = "40000000-0000-4000-8000-000000000001";
 const agentIdentityId = "50000000-0000-4000-8000-000000000001";
 
 describe("CaltraClient", () => {
+  it.each([undefined, true])("negotiates location support with attachment APIs that return capability %s", async capability => {
+    const client = new CaltraClient({ apiUrl: "https://api.example.test", authorizationCodeProvider: async () => "code", fetch: async (input, init) => {
+      if (String(input).endsWith("/auth/authenticate")) return Response.json({ client_token: "token", expires_at: new Date(Date.now()+600000).toISOString(), refresh_after: new Date(Date.now()+500000).toISOString() });
+      expect(new Headers(init?.headers).get("accept")).toContain("application/vnd.caltra.photo-location.v1+json");
+      return Response.json({ enabled: true, photo_location_enabled: capability });
+    } });
+    expect((await client.getAttachmentSettings(sessionId)).photo_location_enabled).toBe(capability);
+  });
+
   it("resolves attachment downloads with the browser token and escapes resource IDs", async () => {
     const client = new CaltraClient({ apiUrl: "https://api.example.test", authorizationCodeProvider: async () => "code", fetch: async (input, init) => {
       if (String(input).endsWith("/auth/authenticate")) return Response.json({ client_token: "token", expires_at: new Date(Date.now()+600000).toISOString(), refresh_after: new Date(Date.now()+500000).toISOString() });

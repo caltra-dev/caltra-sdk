@@ -8,7 +8,7 @@ import {
   useExternalStoreRuntime,
 } from "@assistant-ui/react";
 import { CaltraApiError, type CaltraMessageContext, type CaltraSessionRuntime } from "@caltra/client";
-import { useCallback, useMemo, useRef, useSyncExternalStore } from "react";
+import { useCallback, useLayoutEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import { modelSelectionFromContext } from "./model_context.js";
 import { MessageProjection } from "./message_projection.js";
 import { CaltraAttachmentAdapter } from "./attachment_adapter.js";
@@ -26,13 +26,18 @@ export interface AssistantUiRuntimeOptions {
   getContext?: () => CaltraMessageContext | undefined;
   /** Normalize JPEG and HEIC photos before staging their upload. */
   photoUpload?: CaltraPhotoUploadOptions;
+  /** Consume the user's one-time choice to read embedded GPS for the next JPEG or HEIC upload. */
+  takePhotoLocationConsent?: () => boolean;
 }
 
-export function useAssistantUiRuntime(store: CaltraSessionRuntime, { getContext, initializing = false, questionParts = false, compactionParts = false, turnActivity = false, photoUpload }: AssistantUiRuntimeOptions = {}): AssistantRuntime {
+export function useAssistantUiRuntime(store: CaltraSessionRuntime, { getContext, initializing = false, questionParts = false, compactionParts = false, turnActivity = false, photoUpload, takePhotoLocationConsent }: AssistantUiRuntimeOptions = {}): AssistantRuntime {
   const runtimeRef = useRef<AssistantRuntime | null>(null);
   const snapshot = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
   const maxPhotoLongEdge = photoUpload && (photoUpload.maxLongEdge ?? defaultPhotoLongEdge);
-  const attachmentAdapter = useMemo(() => new CaltraAttachmentAdapter(store, maxPhotoLongEdge), [store, maxPhotoLongEdge]);
+  const attachmentAdapter = useMemo(() => new CaltraAttachmentAdapter(store), [store]);
+  useLayoutEffect(() => {
+    attachmentAdapter.configurePhotos(maxPhotoLongEdge, takePhotoLocationConsent);
+  }, [attachmentAdapter, maxPhotoLongEdge, takePhotoLocationConsent]);
   const uploading = useSyncExternalStore(attachmentAdapter.subscribe, attachmentAdapter.isSendBlocked, attachmentAdapter.isSendBlocked);
 
   const onNew = useCallback(async (message: AppendMessage) => {

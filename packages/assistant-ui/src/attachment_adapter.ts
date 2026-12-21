@@ -1,6 +1,7 @@
 import type { Attachment, AttachmentAdapter, CompleteAttachment, PendingAttachment } from "@assistant-ui/react";
 import type { CaltraSessionRuntime } from "@caltra/client";
 import { normalizePhoto, photoKind } from "./photo_upload.js";
+import { GalleryPhotoLocation } from "./gallery_photo_location.js";
 
 /** Native composer staging keeps bytes outside message context and blocks send until S3 confirms upload. */
 export class CaltraAttachmentAdapter implements AttachmentAdapter {
@@ -11,7 +12,14 @@ export class CaltraAttachmentAdapter implements AttachmentAdapter {
   private readonly listeners = new Set<() => void>();
   private pending = 0;
   private photoQueue = Promise.resolve();
-  constructor(private readonly session: CaltraSessionRuntime, private readonly maxPhotoLongEdge?: number) {}
+  constructor(private readonly session: CaltraSessionRuntime, private maxPhotoLongEdge?: number,
+    private takePhotoLocationConsent?: () => boolean) {}
+
+  /** Apply presentation changes to future uploads while retaining staged attachment state. */
+  configurePhotos(maxLongEdge?: number, takeLocationConsent?: () => boolean) {
+    this.maxPhotoLongEdge = maxLongEdge;
+    this.takePhotoLocationConsent = takeLocationConsent;
+  }
   subscribe = (listener: () => void) => { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; };
   isSendBlocked = () => this.pending > 0 || this.failed.size > 0;
 
@@ -21,13 +29,15 @@ export class CaltraAttachmentAdapter implements AttachmentAdapter {
     try {
       const maxLongEdge = this.maxPhotoLongEdge;
       const kind = maxLongEdge === undefined ? undefined : photoKind(file);
+      const location = kind && this.takePhotoLocationConsent?.() ? GalleryPhotoLocation.read(file) : undefined;
       if (kind && maxLongEdge !== undefined) {
         const source = file;
         const conversion = this.photoQueue.then(() => normalizePhoto(source, kind, maxLongEdge));
         this.photoQueue = conversion.then(() => undefined, () => undefined);
         file = await conversion;
       }
-      const staged = await this.session.stageAttachment(file);
+      const photoLocation = location ? await location : undefined;
+      const staged = photoLocation ? await this.session.stageAttachment(file, photoLocation) : await this.session.stageAttachment(file);
       id = staged.attachment.id;
       const controller = new AbortController(); this.uploads.set(id, controller);
       const attachment = { id, name: file.name, file, contentType: staged.attachment.media_type,

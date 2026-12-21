@@ -1,6 +1,8 @@
 import { z } from 'zod';
 import { CaltraApiError } from './error.js';
 import type { CaltraLiveOwner } from './live.js';
+import { LivePhotoLocation } from './live_photo_location.js';
+import type { CaltraPhotoLocation } from './types.js';
 
 export const LivePhotoCaptureSchema = z.object({
   id: z.uuid(),
@@ -38,15 +40,25 @@ export class CaltraLivePhotoCapture {
   private capture?: Capture;
   private snapshot: CaltraLivePhotoCaptureSnapshot | null = null;
   private clearPreview?: ReturnType<typeof setTimeout>;
+  private locationConsent?: AbortController;
 
   constructor(private readonly handlers: {
     track: () => MediaStreamTrack | undefined;
-    read: (track: MediaStreamTrack, signal: AbortSignal) => Promise<Blob>;
-    upload: (name: string, blob: Blob, signal: AbortSignal) => Promise<string>;
+    read: (track: MediaStreamTrack, signal: AbortSignal, onShutter: () => void) => Promise<Blob>;
+    upload: (name: string, blob: Blob, signal: AbortSignal, location?: CaltraPhotoLocation) => Promise<string>;
     discard: (attachmentId: string) => Promise<unknown>;
     report: (owner: CaltraLiveOwner, id: string, result: CaltraLivePhotoCaptureResult) => Promise<void>;
     changed: (snapshot: CaltraLivePhotoCaptureSnapshot | null) => void;
   }) {}
+
+  /** Consent lasts for this call and can be withdrawn while a lookup is pending. */
+  setLocationConsent(consent: boolean): void {
+    if (consent) this.locationConsent ??= new AbortController();
+    else {
+      this.locationConsent?.abort();
+      this.locationConsent = undefined;
+    }
+  }
 
   observe(owner: CaltraLiveOwner, request?: LivePhotoCaptureRequest | null): void {
     // Undefined is an older response without authoritative capture state.
@@ -93,6 +105,7 @@ export class CaltraLivePhotoCapture {
   }
 
   close(): void {
+    this.setLocationConsent(false);
     this.cancel();
     this.seen.clear();
     this.publish(null);
@@ -135,16 +148,29 @@ export class CaltraLivePhotoCapture {
     let error: 'capture_failed' | 'upload_failed' = 'capture_failed';
     let previewUrl: string;
     let attachmentId: string;
+    let location: Promise<CaltraPhotoLocation | undefined> | undefined;
+    let locationSignal: AbortSignal | undefined;
     this.publish({ id, remaining: 0, status: 'saving' });
     try {
       signal.throwIfAborted();
-      const blob = await this.handlers.read(capture.track, signal);
+      const blob = await this.handlers.read(capture.track, signal, () => {
+        const consent = this.locationConsent?.signal;
+        if (!consent || signal.aborted) return;
+        const shutterTime = Date.now();
+        // Reserve time for staging and uploading the still regardless of the location result.
+        const budget = Math.min(1500, Date.parse(capture.request.expires_at) - shutterTime - 5000);
+        if (budget <= 0) return;
+        locationSignal = AbortSignal.any([signal, consent]);
+        location = LivePhotoLocation.read(new Date(shutterTime).toISOString(), budget, locationSignal);
+      });
       if (!this.canContinue(capture)) return;
       previewUrl = URL.createObjectURL(blob);
       this.publish({ id, remaining: 0, previewUrl, status: 'saving' });
       error = 'upload_failed';
+      const photoLocation = location ? await location : undefined;
+      if (!this.canContinue(capture)) return;
       signal.throwIfAborted();
-      attachmentId = await this.handlers.upload(filename, blob, signal);
+      attachmentId = await this.handlers.upload(filename, blob, signal, locationSignal?.aborted ? undefined : photoLocation);
     } catch {
       if (this.capture === capture) {
         void this.handlers.report(capture.owner, id, { error }).catch(() => undefined);
