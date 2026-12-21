@@ -17,7 +17,10 @@ export class GalleryPhotoLocation {
 
   private static async parse(file: File): Promise<CaltraPhotoLocation | undefined> {
     try {
-      const { load } = await import("exifreader");
+      // Native Node resolution exposes the CommonJS build through default,
+      // while browser bundlers can select the package's ES module.
+      const reader = await import("exifreader");
+      const { load } = reader.default ?? reader;
       const { gps, exif } = await load(file, { expanded: true, async: true });
       const latitude = gps?.Latitude;
       const longitude = gps?.Longitude;
