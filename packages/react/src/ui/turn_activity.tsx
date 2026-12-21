@@ -25,14 +25,16 @@ type ActivityProps = {
 export function TurnActivityView({ activity, session, labels, locale, reasoningDisplay }: ActivityProps) {
   const [selected, setSelected] = useState<boolean | null>(null);
   const showReasoning = reasoningDisplay !== "hidden";
-  const open = selected ?? (reasoningDisplay === "expanded" && activity.steps.some(step => step.reasoning));
+  // Older transcripts only signal availability until the user opens the summary.
+  const steps = activity.steps.filter(step => step.commentary.trim() || step.tools
+    || (showReasoning && (step.reasoningParts?.some(isSummary) ?? step.reasoning)));
+  if (!steps.length) return null;
+
+  const open = selected ?? (reasoningDisplay === "expanded" && steps.some(step => step.reasoning));
   const duration = elapsed(activity.startedAt, activity.completedAt);
   const label = locale === "it"
     ? duration === null ? "Attività" : `Ha lavorato per ${duration}`
     : duration === null ? "Turn activity" : `Worked for ${duration}`;
-  if (!activity.steps.some(step => step.commentary || step.tools || (showReasoning && step.reasoning))) {
-    return duration && <p className="mb-2 text-sm text-muted-foreground">{label}</p>;
-  }
 
   return <Collapsible.Root open={open} onOpenChange={setSelected} className="caltra-turn-activity mb-3">
     <Collapsible.Trigger className="inline-flex min-h-8 max-w-full items-center gap-1.5 rounded px-1 text-start text-sm text-muted-foreground hover:text-foreground focus-visible:text-foreground focus-visible:underline focus-visible:underline-offset-4 focus-visible:outline-none">
@@ -40,7 +42,7 @@ export function TurnActivityView({ activity, session, labels, locale, reasoningD
       <ChevronRightIcon size={14} aria-hidden="true" className={`shrink-0 transition-transform motion-reduce:transition-none ${open ? "rotate-90" : ""}`} />
     </Collapsible.Trigger>
     <Collapsible.Panel keepMounted={selected !== null} className="mt-1 mb-2 space-y-3 border-s border-border ps-3 text-sm text-muted-foreground">
-      {(open || selected !== null) && <TurnActivityContent activity={activity} session={session} labels={labels}
+      {(open || selected !== null) && <TurnActivityContent activity={{ ...activity, steps }} session={session} labels={labels}
         open={open} showReasoning={showReasoning} />}
     </Collapsible.Panel>
   </Collapsible.Root>;
@@ -51,7 +53,7 @@ function TurnActivityContent({ activity, session, labels, open, showReasoning }:
   open: boolean;
   showReasoning: boolean;
 }) {
-  const steps = open ? activity.steps.filter(step => step.commentary || step.tools || (showReasoning && step.reasoning)) : [];
+  const steps = open ? activity.steps : [];
   const tools = steps.flatMap(step => step.tools ? [step.tools] : []);
   const summaries = useCountedToolSummaries(tools, activity.id, session, open);
 
@@ -91,8 +93,7 @@ function TurnReasoning({ session, messageId, labels }: {
 }
 
 function TurnReasoningParts({ parts, label }: { parts: CaltraTurnActivityDetails["reasoning"]; label?: string }) {
-  // A short formatted title is only a live status when it has no summary body.
-  const summaries = parts.filter(part => !standaloneStatusHeading.test(part.text.trim()));
+  const summaries = parts.filter(isSummary);
   if (!summaries.length) return null;
   return <section aria-label={label} className="space-y-1">
     {summaries.map(part => <ActivityMarkdown key={part.position} text={part.text} />)}
@@ -100,6 +101,12 @@ function TurnReasoningParts({ parts, label }: { parts: CaltraTurnActivityDetails
 }
 
 const standaloneStatusHeading = /^(?:#{1,6}[ \t]+[^\r\n]{1,90}|\*\*[^*\r\n]{1,90}\*\*|__[^_\r\n]{1,90}__)$/;
+
+// A short formatted title is only a live status when it has no summary body.
+function isSummary(part: CaltraTurnActivityDetails["reasoning"][number]) {
+  const text = part.text.trim();
+  return text.length > 0 && !standaloneStatusHeading.test(text);
+}
 
 function ActivityMarkdown({ text }: { text: string }) {
   return <div className="caltra-activity-markdown wrap-break-word">
