@@ -184,19 +184,24 @@ export class DemoClient extends CaltraClient {
       }, count === 1 ? 1600 : 550);
     }, 300 + index * 1000);
   }
-  private streamThinking(effort: string | null = null) {
+  private streamThinking(effort: string | null = null, withActivity = false) {
     const generation = ++this.generation;
     const messageId = crypto.randomUUID();
-    const data = { session_id: this.sessionId, turn_id: turnId, message_id: messageId };
+    const data = { session_id: this.sessionId, turn_id: withActivity ? crypto.randomUUID() : turnId, message_id: messageId };
     const message: CaltraSessionMessage = { id: messageId, created_at: createdAt, role: "assistant", status: "streaming", text: "", reasoning: { status: "streaming" } };
+    if (withActivity) {
+      message.turn_activity = { id: data.turn_id, started_at: new Date().toISOString(), completed_at: null, commentary: "" };
+    }
     const snapshot: CaltraReasoningSnapshot = { message_id: messageId, stream_id: crypto.randomUUID(), sequence: -1, status: "streaming", parts: [{ position: 0, text: "", status: "streaming" }] };
     this.messages.push(message);
     this.reasoningSnapshots.set(messageId, snapshot);
     this.running = true;
     this.emit({ event: "session.updated", id: crypto.randomUUID(), data: { session_id: this.sessionId } });
-    this.emit({ event: "message.started", id: crypto.randomUUID(), data });
+    this.emit({ event: "message.started", id: crypto.randomUUID(), data: withActivity ? { ...data, turn_activity: true } : data });
     this.emit({ event: "reasoning.updated", id: crypto.randomUUID(), data: { ...data, status: "streaming" } });
-    const chunks = [`Simulated reasoning summary${effort ? ` (${effort} effort)` : ""}: `, "inspect the sample input, ", "check the available details, ", "and prepare a concise answer."];
+    const chunks = withActivity
+      ? ["**Checking the total**", "\n\nThere are four groups ", "of six items each.", " Multiplication gives the total."]
+      : [`Simulated reasoning summary${effort ? ` (${effort} effort)` : ""}: `, "inspect the sample input, ", "check the available details, ", "and prepare a concise answer."];
     chunks.forEach((delta, sequence) => this.later(() => {
       if (generation !== this.generation) return;
       snapshot.sequence = sequence;
@@ -209,6 +214,12 @@ export class DemoClient extends CaltraClient {
       snapshot.parts[0]!.status = "completed";
       message.reasoning = { status: "completed" };
       this.emit({ event: "reasoning.updated", id: crypto.randomUUID(), data: { ...data, status: "completed" } });
+      if (message.turn_activity) {
+        message.turn_activity.commentary = "I’ll verify the total with the calculator.";
+        this.emit({ event: "message.delta", id: crypto.randomUUID(), data: { ...data, phase: "commentary", delta: message.turn_activity.commentary } });
+        this.streamCalculator(message, snapshot);
+        return;
+      }
       message.text = "Thinking demo complete.";
       message.status = "completed";
       this.running = false;
@@ -219,6 +230,48 @@ export class DemoClient extends CaltraClient {
       this.emit({ event: "session.updated", id: crypto.randomUUID(), data: { session_id: this.sessionId } });
     }, 4500);
   }
+  private streamCalculator(message: CaltraSessionMessage, snapshot: CaltraReasoningSnapshot) {
+    const generation = this.generation;
+    const tool = { id: crypto.randomUUID(), name: "demo.calculate", arguments: { operation: "multiply", left: 4, right: 6 } };
+    const data = { session_id: this.sessionId, turn_id: message.turn_activity!.id, message_id: message.id };
+    this.later(() => {
+      if (generation !== this.generation) return;
+      message.tool_calls = [{ ...tool, status: "running" }];
+      this.emit({ event: "tool.started", id: crypto.randomUUID(), data: { ...data, tool_call_id: tool.id, tool_name: tool.name } });
+    }, 1000);
+    this.later(() => {
+      if (generation !== this.generation) return;
+      message.tool_calls = [{ ...tool, status: "completed", result: { result: 24 } }];
+      message.status = "completed";
+      const completed: CaltraSessionEvent = { event: "message.completed", id: crypto.randomUUID(), data };
+      this.emit(completed);
+      this.emit(completed, true);
+      this.finishActivity(message, snapshot);
+    }, 3500);
+  }
+  // Use a separate assistant step so the live activity spans the tool-to-answer transition.
+  private finishActivity(work: CaltraSessionMessage, snapshot: CaltraReasoningSnapshot) {
+    const generation = this.generation;
+    const activity = work.turn_activity!;
+    const data = { session_id: this.sessionId, turn_id: activity.id, message_id: crypto.randomUUID() };
+    const answer: CaltraSessionMessage = { id: data.message_id, role: "assistant", created_at: new Date().toISOString(),
+      status: "streaming", text: "The total is 24 items.", turn_activity: { ...activity, commentary: "" } };
+    this.messages.push(answer);
+    this.emit({ event: "message.started", id: crypto.randomUUID(), data: { ...data, turn_activity: true } });
+    this.emit({ event: "message.delta", id: crypto.randomUUID(), data: { ...data, delta: answer.text } });
+    this.later(() => {
+      if (generation !== this.generation) return;
+      const completedAt = new Date().toISOString();
+      activity.completed_at = completedAt;
+      activity.details = { reasoning: snapshot.parts.map(({ position, text }) => ({ position, text })),
+        tools: work.tool_calls!.map(({ id, name, status }) => ({ id, name, status })) };
+      answer.turn_activity!.completed_at = completedAt;
+      answer.status = "completed";
+      this.running = false;
+      this.emit({ event: "message.completed", id: crypto.randomUUID(), data });
+      this.emit({ event: "session.updated", id: crypto.randomUUID(), data: { session_id: this.sessionId } });
+    }, 1500);
+  }
   override async sendMessage(_id: string, input: { text: string; modelSelection?: CaltraModelSelection }) {
     const selection = input.modelSelection;
     if (selection && this.running) throw new Error("Wait for the current reply before submitting a model selection.");
@@ -228,13 +281,14 @@ export class DemoClient extends CaltraClient {
     this.messages.push({ id, created_at: createdAt, role: "user", status: "completed", text: input.text });
     // The queue accepts the message before the worker creates a cancellable turn.
     // Keep this gap observable without slowing down ordinary demo conversations.
-    this.pendingInput = input.text === "/queued";
+    this.pendingInput = input.text === "/queued" || input.text === "/activity";
     if (this.pendingInput) {
       const generation = ++this.generation;
       this.later(() => {
         if (generation !== this.generation) return;
         this.pendingInput = false;
-        this.streamSteps(false, 1);
+        if (input.text === "/activity") this.streamThinking(null, true);
+        else this.streamSteps(false, 1);
       }, 2000);
       return { message_id: id };
     }
@@ -261,12 +315,13 @@ export class DemoClient extends CaltraClient {
     }
     for (const message of this.messages) if (message.status === "streaming") {
       message.status = "cancelled";
+      for (const tool of message.tool_calls ?? []) if (tool.status === "running") tool.status = "cancelled";
       if (message.reasoning) {
         message.reasoning.status = "completed";
         const snapshot = this.reasoningSnapshots.get(message.id)!;
         snapshot.status = "cancelled";
         for (const part of snapshot.parts) part.status = "completed";
-        const data = { session_id: this.sessionId, turn_id: turnId, message_id: message.id };
+        const data = { session_id: this.sessionId, turn_id: message.turn_activity?.id ?? turnId, message_id: message.id };
         this.emit({ event: "reasoning.updated", id: crypto.randomUUID(), data: { ...data, status: "completed" } });
         this.emit({ event: "message.completed", id: crypto.randomUUID(), data }, true);
       }

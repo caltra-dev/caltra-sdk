@@ -342,23 +342,24 @@ Version 0.13.0 adds a `reasoningDisplay` presentation prop:
 <CaltraChat client={client} sessionId={sessionId} reasoningDisplay="auto" />
 ```
 
-- `hidden`: no disclosure and no reasoning-text requests.
-- `auto` (default since 0.22.0): opens while thinking streams, then collapses at the end of thinking. Users can reopen it.
-- `collapsed`: stays closed until expanded manually.
-- `expanded`: remains open.
+- `hidden` hides reasoning and skips reasoning-text requests. Commentary and tools stay visible.
+- `auto` shows summaries as they arrive and collapses activity into **Worked for** when the turn ends.
+- `collapsed` keeps summaries closed until the user expands the completed activity.
+- `expanded` shows summaries live and opens completed activity containing reasoning automatically.
+
+Live commentary, summaries, and tool calls are shown separately from the final answer.
+A short reasoning title can appear next to the working indicator and disappears when
+the turn ends. These settings describe the default CaltraChat integration with an API
+that supports turn activity. Custom reasoning components own their disclosure behavior.
 
 Changing display mode preserves the chat session and composer draft. Display is independent
 of model reasoning settings and model context. Only provider-returned displayable text is
 available; encrypted state and signatures remain internal.
 
-The main runtime has no reasoning options. Messages contain only availability/status metadata.
-Expanding checks the transcript's thinking status. Completed thinking fetches a snapshot without
-opening a stream, and a cached final snapshot needs no request. Streaming thinking opens its
-separate message-scoped stream before fetching a snapshot; sequence watermarks avoid duplicating
-overlapping text. Collapsing disconnects and retains cached text. Reopening unfinished thinking
-catches up without showing a loading spinner over cached text. Failure is local to the disclosure
-with a retry action. While open, the resource follows transcript status changes, including thinking
-that resumes before the message finishes.
+Completed activity uses summaries from the transcript when present. Older transcripts
+include availability metadata, so expanding can fetch the completed snapshot without
+opening a stream. For live reasoning, the message-scoped stream opens before loading
+a snapshot. Sequence watermarks prevent overlapping text from appearing twice.
 
 Custom consumers can use `useCaltraReasoning(sessionRuntime, messageId, open)` from
 `@caltra/assistant-ui`. It returns `parts`, `loading`, `streaming`, `error`, and `retry()`.

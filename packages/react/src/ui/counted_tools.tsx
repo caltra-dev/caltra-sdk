@@ -39,11 +39,11 @@ export function useCountedToolSummaries(
   const [failed, setFailed] = useState(false);
   // Named calls can render immediately. Fetch only the missing summaries and
   // refetch while open if a counted step or the active response changes.
-  const counted = messages.filter(message => !message.toolCalls);
-  const selection = JSON.stringify(counted);
+  const counted = messages.filter(message => (message.toolCalls?.length ?? 0) < message.count);
+  const selection = JSON.stringify(counted.map(({ messageId, count, status }) => ({ messageId, count, status })));
   useEffect(() => {
     if (!open) return;
-    const selected = JSON.parse(selection) as CountedToolMessage[];
+    const selected = JSON.parse(selection) as Pick<CountedToolMessage, "messageId">[];
     if (!selected.length) return;
     const controller = new AbortController();
     setFailed(false);
@@ -67,12 +67,20 @@ export function CountedToolRows({ messages, summaries, session, labels }: {
   session: CaltraSessionRuntime;
   labels: CaltraChatLabels;
 }) {
-  return <>{messages.flatMap(({ messageId, toolCalls }) => (toolCalls ?? summaries.get(messageId) ?? []).map(call => <LazyTool
+  return <>{messages.flatMap(({ messageId, count, toolCalls }) => {
+    const known = new Map((count > (toolCalls?.length ?? 0) ? summaries.get(messageId) : undefined)
+      ?.map(call => [call.id, call]) ?? []);
+    for (const call of toolCalls ?? []) {
+      const summary = known.get(call.id);
+      if (!summary || summary.status === "running" || call.status !== "running") known.set(call.id, call);
+    }
+    return [...known.values()].map(call => <LazyTool
         key={JSON.stringify([messageId, call.id])}
         session={session} messageId={messageId} toolCallId={call.id} toolName={call.name}
         lifecycle={call.status} labels={labels}
         status={call.status === "running" ? { type: "running" }
           : call.status === "failed" ? { type: "incomplete", reason: "error" }
             : call.status === "cancelled" ? { type: "incomplete", reason: "cancelled" } : { type: "complete" }}
-      />))}</>;
+      />);
+  })}</>;
 }

@@ -22,6 +22,8 @@ The stub implements the demo's authorization, agent lookup, session creation/lis
 
 In **Local stub**, open **Sample history** and send `/queued` to simulate a two second wait before a short reply starts. The message should stay at the top through completion. Send it again and scroll up during the wait to check that the down arrow returns you to the latest reply.
 
+Send `/activity` in **Local stub** with **Thinking display** set to **Auto** to simulate a queued turn with a streamed summary, commentary and a calculator call. The activity stays visible as the answer arrives. At completion it folds into **Worked for**. Expand that row to inspect the steps and tool result.
+
 Real mode defaults to `https://api.caltra.dev`. Its environment key stays in the Rsbuild server. With only a key, the server resolves/creates workspace `sdk-demo` and the hosted assistant for `sdk-test-user`; the key needs `agents:provision` and `client_tokens:create`. `CALTRA_TENANT_USER_EXTERNAL_ID` overrides that user. If `CALTRA_WORKSPACE_ID` is provided, the workspace and user's hosted agent must already exist. `CALTRA_API_URL` or `--caltra-api-url` selects another backend.
 
 Stub browser requests are isolated under `/demo/stub`; real browser requests use the existing origin-root routes and a same-origin server proxy. It validates Origin/Referer against the request host, strips browser cookies before forwarding, and maps loopback HTTP origins to HTTPS for Caltra's production origin policy. The launcher binds to loopback. On private Sprites the actual HTTPS preview origin is preserved and `X-Preview-Authorization` is restored upstream. One-time codes and scoped client tokens reach the browser; the environment API key never does. Keep hosted demos behind authentication.
