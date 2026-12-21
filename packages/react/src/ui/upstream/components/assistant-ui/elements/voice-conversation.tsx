@@ -311,7 +311,14 @@ function VideoButton({ video, compact, onToggle, notice, blocked }: {
     event.preventDefault();
     if (notice) show(true);
   };
-  const enter = (event: PointerEvent<HTMLButtonElement>) => { pointer.current = event.pointerType; if (event.pointerType === "mouse") mouseOver.current = true; };
+  const enter = (event: PointerEvent<HTMLButtonElement>) => {
+    pointer.current = event.pointerType;
+    if (event.pointerType !== "mouse") return;
+    mouseOver.current = true;
+    // The trigger can remain focused after a failed camera request. Reopen
+    // its explanation on mouse reentry even without another focus event.
+    if (notice) show(false);
+  };
   const leave = (event: PointerEvent<HTMLButtonElement>) => { if (event.pointerType === "mouse") { mouseOver.current = false; hide(); } };
   const label = active ? t("Stop video") : t("Start video");
   const icon = active

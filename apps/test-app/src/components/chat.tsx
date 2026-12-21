@@ -40,9 +40,7 @@ export function Chat({ client, session, localStub, codex, connectionSettings }: 
   const [theme, setTheme] = useState<CaltraThemeName | "brand">("assistant-ui");
   const [colorMode, setColorMode] = useState<CaltraColorMode>("system");
   const [language, setLanguage] = useState<ThreadLocale>("en");
-  const [startWithVideo, setStartWithVideo] = useState(false);
-  const [initialView, setInitialView] = useState<CaltraChatLiveOptions["initialView"]>();
-  const live = useMemo(() => ({ startWithVideo, initialView }), [startWithVideo, initialView]);
+  const [live, setLive] = useState<CaltraChatLiveOptions>({});
   const streamThinking = () => {
     if (localStub) void runtime.send("/think Thinking demo complete").catch(() => undefined);
   };
@@ -69,8 +67,7 @@ export function Chat({ client, session, localStub, codex, connectionSettings }: 
           <option value="en">English</option><option value="it">Italiano</option>
         </select>
       </label>
-      {!codex && <LiveControls live={runtime.live} startWithVideo={startWithVideo} onStartWithVideoChange={setStartWithVideo}
-        initialView={initialView} onInitialViewChange={setInitialView}
+      {!codex && <LiveControls live={runtime.live} options={live} onOptionsChange={setLive}
         settingsUrl={localStub ? `${window.location.origin}/demo/stub/api/live-settings` : `${import.meta.env.BASE_URL}api/live-settings`} />}
       {localStub && <div className="demo-thinking-settings">
         <button className="demo-thinking-button" type="button"

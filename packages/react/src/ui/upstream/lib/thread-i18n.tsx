@@ -112,6 +112,8 @@ const italianThreadLabels = {
   "Start video": "Avvia video",
   "Minimize video": "Riduci video",
   "Expand video": "Espandi video",
+  "Enter full screen": "Entra a schermo intero",
+  "Exit full screen": "Esci da schermo intero",
   "Taking photo in {count}": "Scatto tra {count}",
   "Cancel photo": "Annulla lo scatto",
   "Saving photo…": "Salvataggio foto…",

@@ -1,5 +1,6 @@
 "use client";
 import { createContext, useCallback, useContext, useRef, useState, useSyncExternalStore, type ComponentType } from 'react';
+import { createPortal } from 'react-dom';
 import type { CaltraLive, CaltraLiveSnapshot, CaltraLiveVideoError } from '@caltra/client';
 import { AudioLinesIcon, LoaderCircleIcon, Maximize2Icon } from 'lucide-react';
 import type { CaltraChatLiveOptions } from './chat.js';
@@ -8,9 +9,10 @@ import { TooltipIconButton } from './upstream/components/assistant-ui/elements/t
 import { SelfPreview, VoiceConversation } from './upstream/components/assistant-ui/elements/voice-conversation.js';
 import { Button } from './upstream/components/ui/button.js';
 import { defaultCaltraChatLabels, type CaltraChatLabels } from './labels.js';
-import { FullscreenCall } from './fullscreen_call.js';
+import { CallSurface } from './call_surface.js';
 import { CameraPhotoFeedback } from './camera_photo_feedback.js';
 import { LivePosition, type LivePoint } from './live_position.js';
+import { ThreadPortalContainer } from './upstream/lib/portal-container.js';
 
 /** Keeps media state outside assistant-ui's mutually exclusive text/voice execution runtime. */
 export const CaltraLiveContext=createContext<CaltraChatLiveOptions & {live?:CaltraLive;Controls?:ComponentType;labels?:CaltraChatLabels}>({});
@@ -56,16 +58,24 @@ function LivePanel({live,labels}:{live:CaltraLive;labels?:CaltraChatLabels}) {
 /** Mount once per call. Choosing another initial view only affects the next call.
  * The runtime owns the media, so changing layouts never stops or reopens a device. */
 function LiveCall({live, state, notice}: {live: CaltraLive; state: CaltraLiveSnapshot; notice: string | null}) {
-  const { initialView = "fullscreen" } = useContext(CaltraLiveContext);
+  const { initialView = "expanded", expandTo } = useContext(CaltraLiveContext);
+  const portal = useContext(ThreadPortalContainer);
+  const host = portal?.closest<HTMLElement>(".caltra-chat") ?? null;
   const t = useThreadText();
-  const supported = typeof HTMLDialogElement !== "undefined" && !!HTMLDialogElement.prototype.showModal;
-  const [fullscreen, setFullscreen] = useState(() => supported && initialView === "fullscreen");
+  const fullscreenSupported = typeof HTMLDialogElement !== "undefined" && typeof HTMLDialogElement.prototype.showModal === "function";
+  const [view, setView] = useState(() => initialView === "fullscreen" && !fullscreenSupported ? "expanded" : initialView);
+  const lastLargeView = useRef(view === "embedded" ? "expanded" : view);
+  const openLargeView = useCallback((target: NonNullable<CaltraChatLiveOptions["expandTo"]>) => {
+    const next = target === "fullscreen" && !fullscreenSupported ? "expanded" : target;
+    lastLargeView.current = next;
+    setView(next);
+  }, [fullscreenSupported]);
   // Keep the user's snap point for this call even while the embedded panel is unmounted.
   const [position, setPosition] = useState<LivePoint>();
   const restoreFocus = useRef(false);
   const minimize = useCallback(() => {
     restoreFocus.current = true;
-    setFullscreen(false);
+    setView("embedded");
   }, []);
   const focusExpand = useCallback((button: HTMLButtonElement | null) => {
     if (!button || !restoreFocus.current) return;
@@ -94,16 +104,18 @@ function LiveCall({live, state, notice}: {live: CaltraLive; state: CaltraLiveSna
         video={state.video==='unavailable'?undefined:state.video}
         onToggleVideo={active?()=>{if(state.video==='off')void live.startVideo();else live.stopVideo();}:undefined}
         videoNotice={rejected ? null : notice} videoBlocked={state.videoError==='not-found'}/>;
-  if (fullscreen) return (
-    <FullscreenCall live={live} stream={stream} notice={stream || rejected ? notice : null} muted={state.muted}
+  if (view !== "embedded") {
+    const surface = <CallSurface live={live} stream={stream} notice={stream || rejected ? notice : null} muted={state.muted}
       canSwitchCamera={state.canSwitchCamera} cameraZoom={state.cameraZoom} playbackBlocked={state.playbackBlocked}
-      photoCapture={state.photoCapture} claimPhotoAnimation={claimPhotoAnimation} onMinimize={minimize}>
+      photoCapture={state.photoCapture} claimPhotoAnimation={claimPhotoAnimation}
+      host={host} view={view} fullscreenSupported={fullscreenSupported} onMinimize={minimize} onViewChange={openLargeView}>
       {!stream && controls}
-    </FullscreenCall>
-  );
-  const expand = supported && <Button ref={focusExpand} type="button" variant="ghost" size="icon"
+    </CallSurface>;
+    return host ? createPortal(surface, host) : surface;
+  }
+  const expand = <Button ref={focusExpand} type="button" variant="ghost" size="icon"
     className="caltra-live-expand" data-live-drag="" aria-label={stream ? t("Expand video") : t("Expand call")}
-    onClick={() => setFullscreen(true)}><Maximize2Icon className="size-4" /></Button>;
+    onClick={() => openLargeView(expandTo ?? lastLargeView.current)}><Maximize2Icon className="size-4" /></Button>;
   return <>
     <div className="caltra-live-overlay">
       <LivePosition video={!!stream} selected={position} onSnap={setPosition}>

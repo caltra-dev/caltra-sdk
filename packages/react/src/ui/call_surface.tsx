@@ -1,7 +1,7 @@
 "use client";
 import { memo, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode, type TouchEvent } from "react";
 import type { CaltraLive, CaltraLiveSnapshot } from "@caltra/client";
-import { MicIcon, MicOffIcon, Minimize2Icon, PhoneOffIcon, SwitchCameraIcon, VideoOffIcon, ZoomInIcon } from "lucide-react";
+import { MaximizeIcon, MicIcon, MicOffIcon, Minimize2Icon, MinimizeIcon, PhoneOffIcon, SwitchCameraIcon, VideoOffIcon, ZoomInIcon } from "lucide-react";
 import { CameraPhotoFeedback } from "./camera_photo_feedback.js";
 import { ThreadPortalContainer } from "./upstream/lib/portal-container.js";
 import { Button } from "./upstream/components/ui/button.js";
@@ -27,14 +27,15 @@ function magnification(start: Pinch, span: number, min: number, max: number) {
   return Math.max(min, Math.min(max, value));
 }
 
-/** One native modal covers both voice and video. Toggling the camera must not
- * close the modal or return focus to the transcript behind it. */
-export const FullscreenCall = memo(function FullscreenCall({
+/** Keep the same viewfinder and controls while moving between the chat and
+ * the browser's top layer. The native modal is opened only for full screen. */
+export const CallSurface = memo(function CallSurface({
   live, stream, notice, muted, cameraZoom: zoom, canSwitchCamera, playbackBlocked, photoCapture, claimPhotoAnimation,
-  onMinimize, children,
+  host, view, fullscreenSupported, onMinimize, onViewChange, children,
 }: Pick<CaltraLiveSnapshot, "muted" | "cameraZoom" | "canSwitchCamera" | "playbackBlocked" | "photoCapture"> & {
   live: CaltraLive; stream: MediaStream | null; notice: string | null; claimPhotoAnimation: (captureId: string) => boolean;
-  onMinimize(): void; children: ReactNode;
+  host: HTMLElement | null; view: "expanded" | "fullscreen"; fullscreenSupported: boolean;
+  onMinimize(): void; onViewChange(view: "expanded" | "fullscreen"): void; children: ReactNode;
 }) {
   const t = useThreadText();
   const [dialog, setDialog] = useState<HTMLDialogElement | null>(null);
@@ -42,13 +43,71 @@ export const FullscreenCall = memo(function FullscreenCall({
   const pinch = useRef<Pinch | undefined>(undefined);
   const [pinching, setPinching] = useState(false);
   const zoomId = useId();
+  const minimizeButton = useRef<HTMLButtonElement>(null);
+  const fullscreenButton = useRef<HTMLButtonElement>(null);
+  const focusFullscreenButton = useRef(false);
+  const lastFocused = useRef<Element | null>(null);
+  const [fillsViewport, setFillsViewport] = useState(false);
+  const hasVideo = !!stream;
+  const fullscreen = view === "fullscreen";
 
   useLayoutEffect(() => {
     if (!dialog) return;
-    // The top layer escapes transformed or clipped chat containers while retaining scoped styles.
-    dialog.showModal();
-    return () => dialog.close();
-  }, [dialog]);
+    if (fullscreen) {
+      // The top layer escapes transformed or clipped chat containers and retains scoped styles.
+      try {
+        dialog.showModal();
+      } catch {
+        onViewChange("expanded");
+        return;
+      }
+    } else {
+      dialog.open = true;
+    }
+
+    const focusTarget = focusFullscreenButton.current ? fullscreenButton.current : null;
+    (focusTarget ?? minimizeButton.current)?.focus({ preventScroll: true });
+    focusFullscreenButton.current = false;
+
+    // The dialog is a sibling of the mounted conversation, which keeps its
+    // scroll position and draft while the chat's own controls are unavailable.
+    const content = fullscreen ? null : host?.querySelector(":scope > .caltra-chat__content");
+    content?.setAttribute("inert", "");
+    return () => {
+      content?.removeAttribute("inert");
+      if (fullscreen) dialog.close();
+      else dialog.open = false;
+    };
+  }, [dialog, fullscreen, host, onViewChange]);
+
+  useLayoutEffect(() => {
+    const viewport = host?.ownerDocument.defaultView;
+    if (!host || !viewport) return;
+    const update = () => {
+      const { left, top, right, bottom } = host.getBoundingClientRect();
+      const width = host.ownerDocument.documentElement.clientWidth || viewport.innerWidth;
+      const height = host.ownerDocument.documentElement.clientHeight || viewport.innerHeight;
+      // Fractional pixels from layout or zoom should not expose an identical view.
+      setFillsViewport([left, top, right - width, bottom - height].every(edge => Math.abs(edge) <= 1));
+    };
+    update();
+    const observer = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(update);
+    observer?.observe(host);
+    viewport.addEventListener("resize", update);
+    return () => {
+      observer?.disconnect();
+      viewport.removeEventListener("resize", update);
+    };
+  }, [host]);
+
+  useLayoutEffect(() => {
+    // Changes to the camera or viewport can remove a focused control. Keep
+    // Escape available inside the dialog without stealing focus from the host.
+    const document = dialog?.ownerDocument;
+    if (document?.activeElement === document?.body && lastFocused.current?.isConnected === false) {
+      minimizeButton.current?.focus({ preventScroll: true });
+    }
+  }, [dialog, hasVideo, fillsViewport]);
 
   useEffect(() => {
     const element = video.current;
@@ -78,15 +137,26 @@ export const FullscreenCall = memo(function FullscreenCall({
   };
 
   const canReset = zoom && zoom.value !== 1 && zoom.min <= 1 && zoom.max >= 1;
+  const escape = () => {
+    if (photoCapture?.status === "countdown") live.cancelPhotoCapture();
+    else onMinimize();
+  };
   return (
-    <dialog ref={setDialog} aria-label={stream ? t("Live camera") : t("Live call")}
-      className="caltra-fullscreen-call fixed inset-0 m-0 h-dvh max-h-full w-full max-w-full overflow-hidden overscroll-none border-0 bg-black p-0 text-white"
-      // The modal owns Escape. Hosts may also use it to close the entire assistant panel.
-      onKeyDown={event => { if (event.key === "Escape") event.stopPropagation(); }}
+    <dialog ref={setDialog} aria-label={stream ? t("Live camera") : t("Live call")} aria-modal={fullscreen || undefined}
+      data-live-view={view}
+      className="caltra-live-call m-0 w-full max-w-full overflow-hidden overscroll-none border-0 bg-black p-0 text-white"
+      onFocusCapture={event => { lastFocused.current = event.target; }}
+      onKeyDown={event => {
+        if (event.key !== "Escape" || event.defaultPrevented) return;
+        // A portaled dialog still bubbles through the owning React tree.
+        event.stopPropagation();
+        if (fullscreen) return;
+        event.preventDefault();
+        escape();
+      }}
       onCancel={event => {
         event.preventDefault();
-        if (photoCapture?.status === "countdown") live.cancelPhotoCapture();
-        else onMinimize();
+        escape();
       }}>
       {stream && <video ref={video} muted playsInline autoPlay aria-label={t("Your camera")}
         className="absolute inset-0 size-full object-contain" style={{ touchAction: zoom ? "none" : "auto" }}
@@ -94,8 +164,8 @@ export const FullscreenCall = memo(function FullscreenCall({
       {stream && <CameraPhotoFeedback layout="fullscreen" capture={photoCapture}
         onCancel={() => live.cancelPhotoCapture()} claimAnimation={claimPhotoAnimation} />}
       <div className="caltra-camera-overlay">
-        <div className="flex items-center justify-between gap-2">
-          <Button type="button" size="icon" aria-label={stream ? t("Minimize video") : t("Minimize call")} className={control}
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <Button ref={minimizeButton} type="button" size="icon" aria-label={stream ? t("Minimize video") : t("Minimize call")} className={control}
             onClick={onMinimize}><Minimize2Icon className="size-6" /></Button>
           {zoom && (pinching || zoom.value !== 1) && <div className="relative">
             <output id={zoomId} aria-label={t("Camera zoom")} aria-live="off"
@@ -106,6 +176,12 @@ export const FullscreenCall = memo(function FullscreenCall({
               onClick={() => live.setCameraZoom(1)}
               className="absolute inset-0 size-full rounded-full bg-transparent hover:bg-white/10 focus-visible:ring-2 focus-visible:ring-white" />}
           </div>}
+          {fullscreenSupported && !fillsViewport &&
+            <Button ref={fullscreenButton} type="button" size="icon"
+              aria-label={fullscreen ? t("Exit full screen") : t("Enter full screen")} className={`${control} ms-auto`}
+              onClick={() => { focusFullscreenButton.current = true; onViewChange(fullscreen ? "expanded" : "fullscreen"); }}>
+              {fullscreen ? <MinimizeIcon className="size-6" /> : <MaximizeIcon className="size-6" />}
+            </Button>}
         </div>
         <div className="flex flex-col items-center gap-4">
           {notice && <span role="alert" className="rounded-xl bg-black/75 px-4 py-2 text-center">{notice}</span>}

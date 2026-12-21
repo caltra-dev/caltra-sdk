@@ -138,11 +138,9 @@ for (const width of [390, 1280]) {
     // Keep the baseline narrow case and exercise the same turn lifecycle below
     // the floating camera on desktop. Use the private chat's own Live session.
     if (width === 1280) {
-      await page.getByRole("button", { name: "Settings", exact: true }).click();
-      await page.getByRole("combobox", { name: "Initial Live view" }).selectOption("embedded");
-      await page.getByRole("button", { name: "Close settings" }).click();
       await page.getByRole("button", { name: "Start Live", exact: true }).click();
       await page.getByRole("button", { name: "Start video" }).click({ timeout: 15_000 });
+      await page.getByRole("button", { name: "Minimize video" }).click();
       await expect(page.getByLabel("Your camera")).toBeVisible();
     }
 
@@ -185,6 +183,12 @@ for (const width of [390, 1280]) {
       const commentary = answer.getByText("I’ll verify the total with the calculator.");
       if (manual) {
         await expect(answer).toContainText("Incoming step 1");
+        if (width === 1280) {
+          await page.getByRole("button", { name: "Expand video" }).click();
+          await expect(page.getByRole("dialog", { name: "Live camera" })).toHaveAttribute("data-live-view", "expanded");
+          await page.getByRole("button", { name: "Minimize video" }).click();
+          expect(Math.abs(await offset() - expected)).toBeLessThan(2);
+        }
       } else {
         await expect(summary).toBeVisible();
         expect(Math.abs(await offset())).toBeLessThan(2);

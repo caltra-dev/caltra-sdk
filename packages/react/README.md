@@ -74,20 +74,28 @@ and use `hidden` when collapsing a panel to retain its draft and connection.
 When the session's runtime has Live enabled, CaltraChat shows a Start Live button in the composer. GPT Live (`gpt-live-1.2`) uses WebRTC and Gemini Live (`gemini-4-live`) uses Caltra's relay. Both models can see the caller's camera when the runtime allows video and the caller opts in.
 
 ```tsx
-<CaltraChat runtime={runtime} live={{ initialView: "embedded", startWithVideo: true }} />
+<CaltraChat runtime={runtime} live={{ initialView: "embedded", expandTo: "fullscreen" }} />
 ```
 
-`live.initialView` sets the starting layout for each call. The default is `"fullscreen"`, with the call controls at the bottom of the screen. Choose `"embedded"` to start with a floating panel in the transcript. Browsers without native modal dialogs use the embedded layout. Changing the setting while a call is active applies to the next call.
+`live.initialView` sets the starting layout for each call. Changes during a call apply to the next call.
 
-`live.startWithVideo` defaults to `false` in both layouts. Set it to ask for the camera when a video-enabled call starts. During the call, choose **Start video** to share your camera.
+| View | Behavior |
+| --- | --- |
+| `"expanded"` (default) | Fills the CaltraChat component. The surrounding app stays interactive. |
+| `"embedded"` | Floats the controls and optional camera preview over the transcript. |
+| `"fullscreen"` | Fills the browser viewport and makes the rest of the page inactive. |
 
-On phones, the camera prefers the rear camera. In full screen, pinch the feed to change what the Live model sees. Tap the zoom indicator to return to 1×. Cameras that support 0.5× can zoom out past 1×. The browser controls physical lens selection. The SDK can crop the outgoing video when native zoom is unavailable.
+`live.expandTo` independently sets where tapping the floating video or choosing **Expand call** takes you. Set it to `"expanded"` or `"fullscreen"` to always open that view. Omit it to return to the last large view used during this call, defaulting to `"expanded"` on first expansion. The example above starts with a floating panel and opens the full browser viewport on tap.
 
-Use **Minimize call**, **Minimize video** or Escape to return to the transcript without interrupting the call. Tap the video or choose **Expand call** to return to full screen. Switching views preserves the microphone, camera and zoom settings. Switching cameras resets zoom.
+Both large views keep the call controls at the bottom. **Enter full screen** and **Exit full screen** switch between them when the chat and the viewport differ. Browsers without modal dialog support use the expanded view. Use **Minimize call**, **Minimize video** or Escape to return to the transcript. Switching views preserves the microphone, camera, zoom and floating panel position.
 
 In the transcript, drag the video or the animated orb to move the controls and preview together. They snap to the nearest of nine positions. You can also focus the group and use the arrow keys. With the camera off, the controls are still movable.
 
-When the assistant requests a photo from the shared camera, CaltraChat shows the requested countdown with a **Cancel** button. Escape also cancels the pending shot in the full-screen camera. A zero-second request captures immediately. The still briefly shrinks into a corner thumbnail while Caltra saves it as a session attachment. When reduced motion is enabled, the thumbnail appears directly.
+`live.startWithVideo` defaults to `false` in all views. Set it to ask for the camera when a video-enabled call starts. During the call, choose **Start video** to share your camera.
+
+On phones, the camera prefers the rear camera. In either large view, pinch the feed to change what the Live model sees. Tap the zoom indicator to return to 1×. Cameras that support 0.5× can zoom out past 1×. The browser controls physical lens selection. The SDK can crop the outgoing video when native zoom is unavailable. Switching cameras resets zoom.
+
+When the assistant requests a photo from the shared camera, CaltraChat shows the requested countdown with a **Cancel** button. Escape also cancels the pending shot in either large view. A zero-second request captures immediately. The still briefly shrinks into a corner thumbnail while Caltra saves it as a session attachment. When reduced motion is enabled, the thumbnail appears directly.
 
 Camera permission and errors are independent of voice. A short tooltip on the video button describes camera problems and supports mouse, keyboard and touch. If there is no camera, the button stays disabled until one is connected. If the call rejects video, the panel shows a notice. Stopping video or ending the call releases the camera.
 

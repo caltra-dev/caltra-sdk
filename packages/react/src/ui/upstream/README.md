@@ -52,6 +52,6 @@ props; this does not replace the existing text runtime with a voice runtime.
 The optional `showStatusText` adaptation preserves the native default while Caltra
 uses a dot-only visual state with an accessible status announcement. The `composer` layout
 provides the orb and controls. Caltra composes them with the self-preview inside
-one movable overlay or presents the call in a native modal dialog. The transcript
+one movable overlay or presents the call across the chat area or browser viewport. The transcript
 and composer remain mounted. The orb reflects the measured voice level and stays
 static with reduced motion.

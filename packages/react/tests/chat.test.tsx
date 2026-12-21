@@ -524,7 +524,7 @@ function fakeLive(initial:Partial<CaltraLiveSnapshot>) {
   model:'gemini-4-live',transport:'relay',video:'off',videoError:null,videoStream:null,canSwitchCamera:false,...initial};
  const listeners=new Set<()=>void>();
  const live={getSnapshot:()=>snapshot,subscribe:(listener:()=>void)=>{listeners.add(listener);return()=>listeners.delete(listener);},
-  start:vi.fn(async()=>undefined),stop:vi.fn(),setMuted:vi.fn(),startVideo:vi.fn(async()=>undefined),stopVideo:vi.fn(),switchCamera:vi.fn(async()=>undefined),setCameraZoom:vi.fn()};
+  start:vi.fn(async()=>undefined),stop:vi.fn(),setMuted:vi.fn(),startVideo:vi.fn(async()=>undefined),stopVideo:vi.fn(),switchCamera:vi.fn(async()=>undefined),setCameraZoom:vi.fn(),cancelPhotoCapture:vi.fn()};
  const update=(next:Partial<CaltraLiveSnapshot>)=>act(()=>{snapshot={...snapshot,...next};listeners.forEach(listener=>listener());});
  return {live,update};
 }
@@ -601,7 +601,12 @@ describe('Live video',()=>{
 describe('Live presentation', () => {
   beforeAll(mockModalDialogs);
 
-  it.each(['embedded', 'fullscreen'] as const)('uses the %s initial view from CaltraChat', async initialView => {
+  it.each([
+    [undefined, 'expanded'],
+    ['embedded', 'fullscreen'],
+    ['expanded', 'expanded'],
+    ['fullscreen', 'fullscreen'],
+  ] as const)('uses the %s initial view independently of the fullscreen expansion target', async (initialView, largeView) => {
     const f = fixture();
     const runtime = new CaltraSessionRuntime({
       ...f.client, getLiveConnection: async () => ({ enabled: true, connection: null }),
@@ -611,7 +616,7 @@ describe('Live presentation', () => {
     vi.spyOn(runtime.live!, 'getSnapshot').mockImplementation(live.getSnapshot);
     vi.spyOn(runtime.live!, 'subscribe').mockImplementation(live.subscribe);
     vi.spyOn(runtime.live!, 'start').mockImplementation(live.start);
-    const view = render(<CaltraChat runtime={runtime} live={{ initialView }} />);
+    const view = render(<CaltraChat runtime={runtime} live={{ initialView, expandTo: 'fullscreen' }} />);
     try {
       const starting = runtime.start();
       await f.resolve('Saved conversation');
@@ -625,6 +630,7 @@ describe('Live presentation', () => {
       }
       const dialog = screen.getByRole<HTMLDialogElement>('dialog', { name: 'Live call' });
       expect(dialog.open).toBe(true);
+      expect(dialog.dataset.liveView).toBe(largeView);
       expect(within(dialog).getByRole('button', { name: 'End the call' })).toBeTruthy();
       if (initialView === 'embedded') {
         update({ status: 'idle' });
@@ -639,7 +645,66 @@ describe('Live presentation', () => {
     }
   });
 
-  it('starts each audio call fullscreen and allows minimizing and restoring the same call', () => {
+  it('covers the chat while preserving the conversation and keeping the host interactive', async () => {
+    const f = fixture();
+    const runtime = new CaltraSessionRuntime({
+      ...f.client, getLiveConnection: async () => ({ enabled: true, connection: null }),
+      startLiveConnection: vi.fn(), stopLiveConnection: vi.fn(),
+    } as never, 'live-expanded');
+    const { live, update } = fakeLive({ status: 'idle' });
+    vi.spyOn(runtime.live!, 'getSnapshot').mockImplementation(live.getSnapshot);
+    vi.spyOn(runtime.live!, 'subscribe').mockImplementation(live.subscribe);
+    const hostAction = vi.fn();
+    const view = render(<div onKeyDown={hostAction}>
+      <button type="button" onClick={hostAction}>Host action</button>
+      <CaltraChat runtime={runtime} />
+    </div>);
+    try {
+      const starting = runtime.start();
+      await f.resolve('Saved conversation');
+      await starting;
+      const draft = screen.getByRole<HTMLTextAreaElement>('textbox');
+      fireEvent.change(draft, { target: { value: 'Preserved draft' } });
+      const thread = draft.closest('.caltra-chat__content')!;
+      const host = thread.closest('.caltra-chat')!;
+      const bounds = vi.spyOn(host, 'getBoundingClientRect').mockReturnValue(new DOMRect(100, 100, 320, 400));
+
+      update({ status: 'active' });
+      const dialog = screen.getByRole<HTMLDialogElement>('dialog', { name: 'Live call' });
+      expect(dialog.parentElement).toBe(host);
+      expect(dialog.dataset.liveView).toBe('expanded');
+      expect(dialog.getAttribute('aria-modal')).toBeNull();
+      expect(thread.hasAttribute('inert')).toBe(true);
+      expect(draft.isConnected).toBe(true);
+      expect(document.activeElement).toBe(within(dialog).getByRole('button', { name: 'Minimize call' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Host action' }));
+      expect(hostAction).toHaveBeenCalledOnce();
+
+      bounds.mockReturnValue(new DOMRect(0, 0, window.innerWidth, window.innerHeight));
+      fireEvent(window, new Event('resize'));
+      expect(within(dialog).queryByRole('button', { name: 'Enter full screen' })).toBeNull();
+      bounds.mockReturnValue(new DOMRect(100, 100, 320, 400));
+      fireEvent(window, new Event('resize'));
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Enter full screen' }));
+      expect(dialog.dataset.liveView).toBe('fullscreen');
+      expect(dialog.getAttribute('aria-modal')).toBe('true');
+      const exit = within(dialog).getByRole('button', { name: 'Exit full screen' });
+      expect(document.activeElement).toBe(exit);
+      fireEvent.click(exit);
+      expect(dialog.dataset.liveView).toBe('expanded');
+      expect(thread.hasAttribute('inert')).toBe(true);
+
+      fireEvent.keyDown(document.activeElement!, { key: 'Escape' });
+      expect(screen.queryByRole('dialog')).toBeNull();
+      expect(thread.hasAttribute('inert')).toBe(false);
+      expect(screen.getByRole('textbox')).toBe(draft);
+      expect(draft.value).toBe('Preserved draft');
+      expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Expand call' }));
+      expect(hostAction).toHaveBeenCalledOnce();
+    } finally { view.unmount(); await runtime.stop(); }
+  });
+
+  it('defaults to expanded and remembers the latest large view until the call ends', () => {
     const { live, update } = fakeLive({ status: 'idle' });
     render(<CaltraLiveContext.Provider value={{ live: live as unknown as CaltraLive }}>
       <CaltraCallPanel/>
@@ -649,8 +714,10 @@ describe('Live presentation', () => {
     expect(screen.queryByRole('dialog')).toBeNull();
 
     update({ status: 'connecting' });
-    expect(screen.getByRole<HTMLDialogElement>('dialog', { name: 'Live call' }).open).toBe(true);
+    const dialog = screen.getByRole<HTMLDialogElement>('dialog', { name: 'Live call' });
+    expect(dialog.dataset.liveView).toBe('expanded');
     update({ status: 'active' });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Enter full screen' }));
     fireEvent.click(screen.getByRole('button', { name: 'Minimize call' }));
     expect(screen.queryByRole('dialog')).toBeNull();
     const expand = screen.getByRole('button', { name: 'Expand call' });
@@ -658,7 +725,7 @@ describe('Live presentation', () => {
     expect(screen.getByRole('textbox')).toBe(draft);
     fireEvent.keyDown(screen.getByRole('group'), { key: 'ArrowLeft' });
     fireEvent.click(expand);
-    expect(screen.getByRole<HTMLDialogElement>('dialog', { name: 'Live call' }).open).toBe(true);
+    expect(screen.getByRole('dialog', { name: 'Live call' }).dataset.liveView).toBe('fullscreen');
     fireEvent.click(screen.getByRole('button', { name: 'Minimize call' }));
     expect(screen.getByRole('group').style.left).toBe('0%');
 
@@ -668,37 +735,51 @@ describe('Live presentation', () => {
     update({ status: 'idle' });
     expect(screen.queryByRole('button', { name: 'Expand call' })).toBeNull();
     update({ status: 'connecting' });
-    expect(screen.getByRole<HTMLDialogElement>('dialog', { name: 'Live call' }).open).toBe(true);
+    expect(screen.getByRole('dialog', { name: 'Live call' }).dataset.liveView).toBe('expanded');
   });
 
-  it('stays fullscreen when switching between audio and video in the same call', () => {
+  it('keeps focus within the expanded call during camera changes and cancels a photo before minimizing', () => {
     const { live, update } = fakeLive({});
     render(<CaltraLiveContext.Provider value={{ live: live as unknown as CaltraLive }}><CaltraCallPanel/></CaltraLiveContext.Provider>);
     const audio = () => within(screen.getByRole('dialog', { name: 'Live call' }));
-    fireEvent.click(audio().getByRole('button', { name: 'Start video' }));
+    const start = audio().getByRole('button', { name: 'Start video' });
+    start.focus();
+    fireEvent.click(start);
     expect(live.startVideo).toHaveBeenCalledOnce();
 
     update({ video: 'on', videoStream: {} as MediaStream });
     const camera = within(screen.getByRole('dialog', { name: 'Live camera' }));
     expect(camera.getByLabelText('Your camera')).toBeTruthy();
-    fireEvent.click(camera.getByRole('button', { name: 'Stop video' }));
+    const minimize = camera.getByRole('button', { name: 'Minimize video' });
+    expect(document.activeElement).toBe(minimize);
+    update({ photoCapture: { id: 'photo', status: 'countdown', remaining: 3 } });
+    fireEvent.keyDown(minimize, { key: 'Escape' });
+    expect(live.cancelPhotoCapture).toHaveBeenCalledOnce();
+    const stop = camera.getByRole('button', { name: 'Stop video' });
+    stop.focus();
+    fireEvent.click(stop);
     expect(live.stopVideo).toHaveBeenCalledOnce();
-    update({ video: 'off', videoStream: null });
+    update({ video: 'off', videoStream: null, photoCapture: undefined });
     expect(screen.queryByLabelText('Your camera')).toBeNull();
     expect(audio().getByRole('button', { name: 'Start video' })).toBeTruthy();
     expect(audio().getByRole('button', { name: 'End the call' })).toBeTruthy();
+    expect(document.activeElement).toBe(audio().getByRole('button', { name: 'Minimize call' }));
   });
 
-  it('keeps call controls in the transcript when native modal dialogs are unavailable', () => {
+  it('uses the expanded controls when native modal dialogs are unavailable', () => {
     const prototype = HTMLDialogElement.prototype;
     const showModal = Object.getOwnPropertyDescriptor(prototype, 'showModal')!;
     Object.defineProperty(prototype, 'showModal', { ...showModal, value: undefined });
     try {
       const { live } = fakeLive({});
-      render(<CaltraLiveContext.Provider value={{ live: live as unknown as CaltraLive }}>
+      render(<CaltraLiveContext.Provider value={{ live: live as unknown as CaltraLive, initialView: 'fullscreen', expandTo: 'fullscreen' }}>
         <CaltraCallPanel/>
       </CaltraLiveContext.Provider>);
-      expect(screen.queryByRole('dialog')).toBeNull();
+      expect(screen.getByRole('dialog', { name: 'Live call' }).dataset.liveView).toBe('expanded');
+      expect(screen.queryByRole('button', { name: 'Enter full screen' })).toBeNull();
+      fireEvent.click(screen.getByRole('button', { name: 'Minimize call' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Expand call' }));
+      expect(screen.getByRole('dialog', { name: 'Live call' }).dataset.liveView).toBe('expanded');
       fireEvent.click(screen.getByRole('button', { name: 'End the call' }));
       expect(live.stop).toHaveBeenCalledOnce();
     } finally {
