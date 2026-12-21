@@ -38,6 +38,8 @@ export interface CaltraChatSlotProps { labels: CaltraChatLabels; }
 export type CaltraComposerInputProps = Omit<ComponentPropsWithoutRef<typeof ComposerPrimitive.Input>, "children" | "asChild" | "submitOnEnter">;
 export type CaltraViewportProps = Omit<ComponentPropsWithoutRef<typeof ThreadPrimitive.Viewport>, "children" | "asChild" | "hidden">;
 export interface CaltraComposerProps extends CaltraChatSlotProps {
+  /** Allow follow-ups during a running turn. Defaults to true. */
+  allowSteering?: boolean;
   submitMode: "enter" | "ctrlEnter" | "none";
   inputProps?: CaltraComposerInputProps;
 }
@@ -253,8 +255,8 @@ export function CaltraMessage(_props: CaltraChatSlotProps) {
     <AssistantMessage />
   </LiveReasoningProvider>;
 }
-export function CaltraComposer({ labels, submitMode, inputProps }: CaltraComposerProps) {
-  return <ThreadTextOverrides.Provider value={nativeLabels(labels)}><Composer inputProps={inputProps} submitMode={submitMode} /></ThreadTextOverrides.Provider>;
+export function CaltraComposer({ labels, submitMode, inputProps, allowSteering = true }: CaltraComposerProps) {
+  return <ThreadTextOverrides.Provider value={nativeLabels(labels)}><Composer inputProps={inputProps} submitMode={submitMode} allowSteering={allowSteering} /></ThreadTextOverrides.Provider>;
 }
 
 const QuestionAnswersRenderer = makeAssistantDataUI<{ answers: CaltraQuestionAnswersPart["answers"] }>({

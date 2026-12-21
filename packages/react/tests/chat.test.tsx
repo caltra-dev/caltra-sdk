@@ -3,7 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { CaltraApiError, CaltraSessionRuntime, type CaltraSessionMessage, type CaltraLive, type CaltraLiveSnapshot } from "@caltra/client";
 import { createCaltraTheme } from "../src/themes/index.js";
-import { CaltraChat, CaltraConnection } from "../src/ui/chat.js";
+import { CaltraChat, CaltraComposer, CaltraConnection } from "../src/ui/chat.js";
 import { CaltraCallPanel, CaltraComposerControls, CaltraLiveContext } from "../src/ui/live.js";
 import { defaultCaltraChatLabels } from "../src/ui/labels.js";
 import { ThreadPortalContainer } from "../src/ui/upstream/lib/portal-container.js";
@@ -287,13 +287,17 @@ it.each(["Enter", "click"])("sends from repaired completed history using %s", as
   await waitFor(() => expect(f.client.sendMessage).toHaveBeenCalledWith("repaired", { text: "Next question" }));
 });
 
-it.each(["Enter", "click"])("swaps Stop for Send while drafting and steers a running turn using %s", async (method) => {
+it.each([
+  ["built-in", "Enter"], ["built-in", "click"],
+  ["CaltraComposer", "Enter"], ["CaltraComposer", "click"],
+])("%s swaps Stop for Send while drafting and steers a running turn using %s", async (composer, method) => {
   const f = fixture();
   f.client.getSessionById.mockResolvedValue({ id: "running", is_running: true } as never);
   f.client.listSessionMessages.mockResolvedValue({ data: [], next_cursor: null });
   const sendMessage = vi.fn(async () => ({ message_id: "steering" }));
   const cancelSession = vi.fn(async () => ({ turn_id: "turn" }));
-  render(<CaltraChat client={{ ...f.client, sendMessage, cancelSession } as never} sessionId="running" />);
+  const components = composer === "CaltraComposer" ? { Composer: CaltraComposer } : {};
+  render(<CaltraChat client={{ ...f.client, sendMessage, cancelSession } as never} sessionId="running" components={components} />);
 
   await screen.findByRole("button", { name: "Stop generating" });
   expect(screen.queryByRole("button", { name: "Steer current turn" })).toBeNull();
@@ -312,6 +316,22 @@ it.each(["Enter", "click"])("swaps Stop for Send while drafting and steers a run
   await screen.findByRole("button", { name: "Stop generating" });
   expect(screen.queryByRole("button", { name: "Steer current turn" })).toBeNull();
   expect(cancelSession).not.toHaveBeenCalled();
+});
+
+it("keeps the draft and Stop control when CaltraComposer steering is disabled", async () => {
+  const f = fixture();
+  f.client.getSessionById.mockResolvedValue({ id: "running", is_running: true } as never);
+  f.client.listSessionMessages.mockResolvedValue({ data: [], next_cursor: null });
+  render(<CaltraChat client={f.client as never} sessionId="running"
+    components={{ Composer: props => <CaltraComposer {...props} allowSteering={false} /> }} />);
+
+  const input = await screen.findByRole<HTMLTextAreaElement>("textbox");
+  fireEvent.change(input, { target: { value: "Draft for later" } });
+  fireEvent.keyDown(input, { key: "Enter" });
+  expect(input.value).toBe("Draft for later");
+  expect(screen.getByRole("button", { name: "Stop generating" })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Steer current turn" })).toBeNull();
+  expect(f.client.sendMessage).not.toHaveBeenCalled();
 });
 
 it("preserves Stop on cancellation failure until a successful retry", async () => {

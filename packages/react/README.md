@@ -175,6 +175,13 @@ resolved labels and renders inside the assistant-ui provider. The composer also 
 `submitMode`; connection receives `connection`, `error`, `historyLoaded`, and `retry`.
 The default components are exported as `CaltraWelcome`, `CaltraHistoryLoading`, `CaltraMessage`,
 `CaltraComposer`, and `CaltraConnection`.
+
+Both the built-in composer and `CaltraComposer` allow follow-ups by default.
+During a running turn, typing a draft replaces Stop with **Steer current turn**.
+Click it or use the configured submit shortcut to send the draft. Shift+Enter
+inserts a newline. To keep drafts local while a response is running, pass
+`allowSteering={false}` to `CaltraComposer` in a custom Composer slot.
+
 The default connection component hides routine connecting/reconnecting messages
 and shows only actionable failures with Retry. A custom `Connection` slot can
 render those intermediate states if needed.
