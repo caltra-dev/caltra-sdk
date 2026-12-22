@@ -844,6 +844,38 @@ it.each(['unchecked','denied','unavailable','timeout','withdrawn'] as const)('sa
   await live.stop();
 });
 
+it('drops a late position from a closed call and reads a new position at the next call’s shutter',async()=>{
+  vi.useFakeTimers();
+  const callbacks:PositionCallback[]=[];
+  const getCurrentPosition=vi.fn<Geolocation['getCurrentPosition']>(success=>{callbacks.push(success);});
+  const {live,client,jpeg}=await photoCall({geolocation:{getCurrentPosition}});
+  live.setAutomaticPhotoLocation(true);
+  await live.refresh();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(callbacks).toHaveLength(1);
+  client.getLiveConnection.mockResolvedValue({enabled:true,connection:null,video:true,transport:'webrtc'});
+  await live.stop();
+
+  await live.start();
+  Peer.current.event('session.started');
+  await live.startVideo();
+  const owner=live.owner!;
+  client.getLiveConnection.mockResolvedValue({enabled:true,connection:{...connection(owner),photo_capture:{
+    id:crypto.randomUUID(),filename:'live-photo.jpg',countdown_seconds:0,expires_at:new Date(Date.now()+15000).toISOString(),
+  }}});
+  await live.refresh();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(callbacks).toHaveLength(2);
+  callbacks[0]!({coords:{latitude:0,longitude:0,accuracy:1}} as GeolocationPosition);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(client.uploadLivePhoto).not.toHaveBeenCalled();
+  callbacks[1]!({coords:{latitude:46,longitude:13,accuracy:2}} as GeolocationPosition);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(client.uploadLivePhoto).toHaveBeenCalledExactlyOnceWith(sessionId,'live-photo.jpg',jpeg,expect.any(AbortSignal),
+    expect.objectContaining({latitude:46,longitude:13,accuracy_meters:2,source:'device'}));
+  await live.stop();
+});
+
 it.each([0,2,3])('takes one still from the shared camera after %s seconds and holds its JPEG preview briefly',async countdown=>{
   vi.useFakeTimers();
   const {live,client,owner,video,jpeg,drawImage,toBlob,getUserMedia}=await photoCall({countdown});
