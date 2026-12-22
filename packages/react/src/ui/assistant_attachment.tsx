@@ -22,7 +22,7 @@ export const AssistantAttachmentRenderer = makeAssistantDataUI<CaltraAttachment>
         {content.url ? <File.Download data={content.url} sourceType="url" mimeType={mediaType} filename={name}
           aria-disabled={content.downloading} onClick={event => { event.preventDefault(); void content.download(name); }} /> : null}
       </File.Root>
-      {image && content.url ? <Image type="image" image={content.url} /> : null}
+      {image && content.url ? <Image type="image" image={content.url} status={{ type: "complete" }} /> : null}
       {content.loading ? <span role="status">{t("Loading attachment…")}</span> : null}
       {content.error ? <div role="alert">{t("Could not load attachment.")} <button type="button" onClick={content.retry}>{t("Retry")}</button></div> : null}
     </div>;
