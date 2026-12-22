@@ -28,16 +28,20 @@ export interface AssistantUiRuntimeOptions {
   photoUpload?: CaltraPhotoUploadOptions;
   /** Consume the user's one-time choice to read embedded GPS for the next JPEG or HEIC upload. */
   takePhotoLocationConsent?: () => boolean;
+  /** Read embedded GPS when the browser has already granted geolocation permission. */
+  automaticPhotoLocation?: boolean;
 }
 
-export function useAssistantUiRuntime(store: CaltraSessionRuntime, { getContext, initializing = false, questionParts = false, compactionParts = false, turnActivity = false, photoUpload, takePhotoLocationConsent }: AssistantUiRuntimeOptions = {}): AssistantRuntime {
+export function useAssistantUiRuntime(store: CaltraSessionRuntime, { getContext, initializing = false, questionParts = false, compactionParts = false, turnActivity = false, photoUpload, takePhotoLocationConsent, automaticPhotoLocation }: AssistantUiRuntimeOptions = {}): AssistantRuntime {
   const runtimeRef = useRef<AssistantRuntime | null>(null);
   const snapshot = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
   const maxPhotoLongEdge = photoUpload && (photoUpload.maxLongEdge ?? defaultPhotoLongEdge);
   const attachmentAdapter = useMemo(() => new CaltraAttachmentAdapter(store), [store]);
   useLayoutEffect(() => {
-    attachmentAdapter.configurePhotos(maxPhotoLongEdge, takePhotoLocationConsent);
-  }, [attachmentAdapter, maxPhotoLongEdge, takePhotoLocationConsent]);
+    const automatic = automaticPhotoLocation ? new AbortController() : undefined;
+    attachmentAdapter.configurePhotos(maxPhotoLongEdge, takePhotoLocationConsent, automatic?.signal);
+    return () => automatic?.abort();
+  }, [attachmentAdapter, maxPhotoLongEdge, takePhotoLocationConsent, automaticPhotoLocation]);
   const uploading = useSyncExternalStore(attachmentAdapter.subscribe, attachmentAdapter.isSendBlocked, attachmentAdapter.isSendBlocked);
 
   const onNew = useCallback(async (message: AppendMessage) => {

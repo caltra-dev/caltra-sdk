@@ -12,13 +12,15 @@ export class CaltraAttachmentAdapter implements AttachmentAdapter {
   private readonly listeners = new Set<() => void>();
   private pending = 0;
   private photoQueue = Promise.resolve();
+  private automaticPhotoLocation?: AbortSignal;
   constructor(private readonly session: CaltraSessionRuntime, private maxPhotoLongEdge?: number,
     private takePhotoLocationConsent?: () => boolean) {}
 
   /** Apply presentation changes to future uploads while retaining staged attachment state. */
-  configurePhotos(maxLongEdge?: number, takeLocationConsent?: () => boolean) {
+  configurePhotos(maxLongEdge?: number, takeLocationConsent?: () => boolean, automaticPhotoLocation?: AbortSignal) {
     this.maxPhotoLongEdge = maxLongEdge;
     this.takePhotoLocationConsent = takeLocationConsent;
+    this.automaticPhotoLocation = automaticPhotoLocation;
   }
   subscribe = (listener: () => void) => { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; };
   isSendBlocked = () => this.pending > 0 || this.failed.size > 0;
@@ -29,15 +31,18 @@ export class CaltraAttachmentAdapter implements AttachmentAdapter {
     try {
       const maxLongEdge = this.maxPhotoLongEdge;
       const kind = maxLongEdge === undefined ? undefined : photoKind(file);
-      const location = kind && this.takePhotoLocationConsent?.() ? GalleryPhotoLocation.read(file) : undefined;
+      const automatic = this.automaticPhotoLocation;
+      const source = file;
+      const manualLocation = kind && !automatic && this.takePhotoLocationConsent?.() ? GalleryPhotoLocation.read(source) : undefined;
       if (kind && maxLongEdge !== undefined) {
-        const source = file;
         const conversion = this.photoQueue.then(() => normalizePhoto(source, kind, maxLongEdge));
         this.photoQueue = conversion.then(() => undefined, () => undefined);
         file = await conversion;
       }
-      const photoLocation = location ? await location : undefined;
-      const staged = photoLocation ? await this.session.stageAttachment(file, photoLocation) : await this.session.stageAttachment(file);
+      // Check the grant after conversion, close to the metadata write. The original file stays local.
+      const photoLocation = kind && automatic ? await GalleryPhotoLocation.read(source, automatic) : await manualLocation;
+      const staged = photoLocation && !automatic?.aborted
+        ? await this.session.stageAttachment(file, photoLocation) : await this.session.stageAttachment(file);
       id = staged.attachment.id;
       const controller = new AbortController(); this.uploads.set(id, controller);
       const attachment = { id, name: file.name, file, contentType: staged.attachment.media_type,

@@ -561,6 +561,11 @@ export class CaltraLive {
     this.update({photoLocation:enabled});
   }
 
+  /** Configure browser-managed location for future shutters while the host allows it. */
+  setAutomaticPhotoLocation(enabled:boolean):void {
+    this.photoCapture?.setAutomaticLocation(enabled);
+  }
+
   /** Change both the preview and outgoing mobile video without interrupting voice. */
   setCameraZoom(value:number):void {
     if(this.snapshot.video==='on')this.camera.setZoom(value);

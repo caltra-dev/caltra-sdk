@@ -44,6 +44,32 @@ describe("sent attachment access", () => {
     expect(screen.getByRole<HTMLInputElement>("checkbox", { name: label }).checked).toBe(false);
   });
 
+  it("enables browser-managed Live location only in a visible and supported chat", async () => {
+    const client = {
+      ...fixture("text/plain", "saved.txt"),
+      getLiveConnection: vi.fn(async () => ({ enabled: false })),
+      startLiveConnection: vi.fn(), stopLiveConnection: vi.fn(),
+    };
+    const session = new CaltraSessionRuntime(client as never, "session");
+    const automatic = vi.spyOn(session.live!, "setAutomaticPhotoLocation");
+    const view = render(<CaltraChat runtime={session} photoLocation="automatic" />);
+    await act(async () => { await session.refresh(); await session.refreshMetadata(); });
+    expect(automatic).not.toHaveBeenCalled();
+    client.getAttachmentSettings.mockResolvedValue({ enabled: true, photo_location_enabled: true });
+    await act(() => session.refreshMetadata());
+    expect(automatic).toHaveBeenLastCalledWith(true);
+    expect(screen.getByRole("button", { name: "Add Attachment" })).toBeTruthy();
+    expect(screen.queryByRole("checkbox", { name: /include saved location/i })).toBeNull();
+
+    view.rerender(<CaltraChat runtime={session} photoLocation="automatic" hidden />);
+    expect(automatic).toHaveBeenLastCalledWith(false);
+    view.rerender(<CaltraChat runtime={session} photoLocation="automatic" />);
+    expect(automatic).toHaveBeenLastCalledWith(true);
+    client.getAttachmentSettings.mockResolvedValue({ enabled: false, photo_location_enabled: true });
+    await act(() => session.refreshMetadata());
+    expect(automatic).toHaveBeenLastCalledWith(false);
+  });
+
   it("keeps an attachment upload and its draft intact when location is disabled and the chat reopened", async () => {
     const client = {
       ...fixture("text/plain", "saved.txt"),
