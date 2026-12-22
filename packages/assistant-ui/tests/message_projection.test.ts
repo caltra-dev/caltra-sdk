@@ -62,7 +62,7 @@ describe("tool step projection", () => {
 
   it("uses the description from the reply's authorized image reference in a single attachment preview", () => {
     const projection = new MessageProjection(undefined, { turnActivity: true });
-    const user = step("request", { role: "user", text: "Generate an image" });
+    const user = step("request", { role: "user", text: "Generate an image", tool_calls: undefined });
     const attachment = { id: "c1a88fe2-cea1-4eb3-81f5-7bc03cfb5d42", name: "generated-image.png", media_type: "image/png", size_bytes: 4096 };
     const tool = step("tool", { attachments: [attachment] });
     const alt = "Flat illustration of a yellow sailboat on a blue lake with mountains in the background";
@@ -79,7 +79,7 @@ describe("tool step projection", () => {
 
   it("keeps a reference from another reply literal even when its description contains an encoded link or HTML", () => {
     const tool = step("previous", { attachments: [{ id: "elsewhere", name: "private.png", media_type: "image/png", size_bytes: 4096 }] });
-    const user = step("request", { role: "user", text: "Show another image" });
+    const user = step("request", { role: "user", text: "Show another image", tool_calls: undefined });
     const answer = step("answer", {
       text: "![&#91;open&#93;&#40;https://example.test/x&#41; &#60;img src=x&#62;](attachment:elsewhere)",
       tool_calls: undefined,
