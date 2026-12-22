@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import type { CaltraSessionMessage } from "@caltra/client";
 import { DemoQuestions } from "../src/demo/questions.js";
 
 const sample = "/?session=70000000-0000-4000-8000-000000000001";
@@ -38,6 +39,22 @@ test("keeps the latest message anchored with a compact question above the compos
   expect(gap).toBeGreaterThanOrEqual(0);
   expect(gap).toBeLessThanOrEqual(8);
 
+  // Publish a private attachment in the authoritative history at completion without making a provider call.
+  const imageId = "a0f98333-2439-4ad3-b7d7-12d0766ec427";
+  const pixel = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aAscAAAAASUVORK5CYII=", "base64");
+  await page.route(`**/attachments/${imageId}/download`, route => route.fulfill({ json: { url: new URL("/proof-image.png", page.url()).href } }));
+  await page.route("**/proof-image.png", route => route.fulfill({ contentType: "image/png", body: pixel }));
+  await page.route(url => /\/sessions\/[^/]+\/(?:messages|bootstrap)$/.test(url.pathname), async route => {
+    if (route.request().method() !== "GET") return route.continue();
+    const response = await route.fetch();
+    if (!response.ok()) return route.fulfill({ response });
+    const result = await response.json() as { messages?: { data: CaltraSessionMessage[] }; data?: CaltraSessionMessage[] };
+    const reply = (result.messages?.data ?? result.data)?.find(message => message.role === "assistant"
+      && message.status === "completed" && message.text === "The total is 24 items.");
+    if (reply) reply.attachments = [{ id: imageId, name: "diagram.png", media_type: "image/png", size_bytes: pixel.length }];
+    return route.fulfill({ response, json: result });
+  });
+
   const input = page.getByRole("textbox", { name: "Message input", exact: true });
   const viewport = page.locator("[data-slot=aui_thread-viewport]");
   const latest = viewport.locator("[data-role=user]").last();
@@ -57,6 +74,10 @@ test("keeps the latest message anchored with a compact question above the compos
   expect(Math.abs(await offset() - initial)).toBeLessThan(2);
   await expect(stop).toBeHidden({ timeout: 15000 });
   await expect(viewport.getByText("The total is 24 items.")).toBeVisible();
+  const attachment = viewport.getByRole("img", { name: "Image content" });
+  await expect(attachment).toBeVisible();
+  await expect(attachment).toHaveAttribute("src", /^blob:/);
+  await expect(viewport.getByRole("link", { name: "Download diagram.png" })).toBeVisible();
   expect(Math.abs(await offset() - initial)).toBeLessThan(2);
   await expect(field).toHaveValue("Check the gate");
 });

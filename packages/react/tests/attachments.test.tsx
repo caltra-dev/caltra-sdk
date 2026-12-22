@@ -13,18 +13,39 @@ beforeEach(() => {
 });
 afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
-function fixture(mediaType: string, name: string) {
+function fixture(mediaType: string, name: string, role: "user" | "assistant" = "user") {
   return {
     getAttachmentSettings: vi.fn(async (): Promise<{ enabled: boolean; photo_location_enabled?: boolean }> => ({ enabled: true })),
     getSessionById: vi.fn(async () => ({ id: "session" })),
     openSessionEvents: vi.fn(async () => ({ async *[Symbol.asyncIterator]() { await new Promise(() => undefined); }, close: vi.fn(async () => undefined) })),
-    listSessionMessages: vi.fn(async () => ({ data: [{ id: "sent", role: "user", text: "Read this", status: "completed", created_at: "2026-11-07T00:00:00Z",
+    listSessionMessages: vi.fn(async () => ({ data: [{ id: "sent", role, text: "Read this", status: "completed", created_at: "2026-11-07T00:00:00Z",
       attachments: [{ id: "attachment", name, media_type: mediaType, size_bytes: 12 }] }], next_cursor: null })),
     downloadAttachment: vi.fn(async () => ({ url: "https://storage.test/initial" })),
   };
 }
 
 describe("sent attachment access", () => {
+  it("uses native assistant image presentation and reauthorizes generated image downloads even with uploads disabled", async () => {
+    const client = fixture("image/png", "generated.png", "assistant");
+    client.getAttachmentSettings.mockResolvedValue({ enabled: false });
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(new Blob(["pixels"], { type: "image/png" }))));
+    const view = render(<CaltraChat client={client as never} sessionId="session" />);
+
+    expect(await screen.findByRole("button", { name: "Click to zoom image" })).toBeTruthy();
+    expect(screen.getByAltText("Image content").getAttribute("src")).toBe("blob:preview");
+    expect(view.container.querySelector('[data-role="assistant"] [data-slot="image-root"]')).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Add Attachment" })).toBeNull();
+    expect(client.downloadAttachment).toHaveBeenCalledExactlyOnceWith("session", "attachment");
+
+    const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => undefined);
+    client.downloadAttachment.mockResolvedValueOnce({ url: "https://storage.test/reauthorized" });
+    fireEvent.click(await screen.findByRole("link", { name: "Download generated.png" }));
+    await waitFor(() => expect(click).toHaveBeenCalledOnce());
+    expect(client.downloadAttachment).toHaveBeenCalledTimes(2);
+    view.unmount();
+    expect(URL.revokeObjectURL).toHaveBeenCalledWith("blob:preview");
+  });
+
   it("only offers gallery location when the host and server enable it", async () => {
     const client = fixture("text/plain", "saved.txt");
     const session = new CaltraSessionRuntime(client as never, "session");

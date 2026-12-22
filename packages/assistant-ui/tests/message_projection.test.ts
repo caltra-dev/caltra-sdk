@@ -41,6 +41,23 @@ describe("tool step projection", () => {
     expect(message?.content).toEqual([{ type: "text", text: "What does this say?" }]);
   });
 
+  it("keeps assistant attachment references visible across tool activity, publication, and completion", () => {
+    const projection = new MessageProjection(undefined, { turnActivity: true, questionParts: true });
+    const user = step("user", { role: "user", text: "Generate an image", tool_calls: undefined });
+    const turn = { id: "turn", started_at: "2026-10-24T00:00:00Z", completed_at: null, commentary: "" };
+    const generating = step("tool", { status: "streaming", turn_activity: turn, tool_calls: [{ id: "generate", name: "generate_image", status: "running" }] });
+    const attachment = { id: "generated-file", name: "diagram.png", media_type: "image/png", size_bytes: 4096 };
+    const runningId = projection.repository([user, generating], true).messages[1]?.message.id;
+    const published = step("generated", { turn_activity: turn, tool_calls: undefined, attachments: [attachment] });
+    const live = projection.repository([user, generating, published], true).messages[1]?.message;
+    expect(live?.id).toBe(runningId);
+    const part = { id: attachment.id, type: "data", name: "caltra-assistant-attachment", data: attachment };
+    expect(live?.content).toContainEqual(part);
+    const done = projection.repository([user, generating, published], false).messages[1]?.message;
+    expect(done?.id).toBe(runningId);
+    expect(done?.content.filter(part => part.type === "data" && part.name === "caltra-assistant-attachment")).toEqual([part]);
+  });
+
   it("reuses the upcoming response for source events and keeps lazy resource IDs canonical", () => {
     const projection = new MessageProjection();
     const user = step("user", { role: "user", text: "Research", tool_calls: undefined });

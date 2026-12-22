@@ -164,7 +164,7 @@ export class MessageProjection {
     } : undefined;
     const isQuestionOnly = options.questionParts && group.some(message => message.has_question_tool || message.tool_calls?.some(tool => tool.name === "ask_user_questions"))
       && group.every(message => !message.text && !message.turn_activity?.commentary && !message.reasoning && !message.tool_call_count
-        && !message.compaction_status
+        && !message.compaction_status && !message.attachments?.length
         && !message.tool_calls?.some(tool => tool.name !== "ask_user_questions"));
     return {
       // Keep the ID stable while later tool steps stream into this group.
@@ -243,9 +243,17 @@ export class MessageProjection {
         }
         if (message.text) parts.push({ type: "text", text: message.text });
       }
-      if (turnActivity && message.turn_activity) continue;
-      const tools = MessageProjection.tools(message, questionParts);
-      if (tools) toolGroup.push(tools);
+      if (!turnActivity || !message.turn_activity) {
+        const tools = MessageProjection.tools(message, questionParts);
+        if (tools) toolGroup.push(tools);
+      }
+      if (message.role === "assistant" && message.attachments?.length) {
+        flushTools();
+        // Keep private attachment references in the answer, even when its tool steps are grouped as activity.
+        for (const { id, name, media_type, size_bytes } of message.attachments) {
+          parts.push({ type: "data", id, name: "caltra-assistant-attachment", data: { id, name, media_type, size_bytes } });
+        }
+      }
     }
     flushTools();
     return parts;
