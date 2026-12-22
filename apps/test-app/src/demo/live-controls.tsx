@@ -89,6 +89,11 @@ export function LiveControls({ live, settingsUrl, options, onOptionsChange }: {
     <p className="demo-settings-hint">Expanded fills the chat. Full screen covers the whole page.</p>
     <label className="demo-toggle"><input type="checkbox" checked={options.startWithVideo ?? false}
       onChange={event => onOptionsChange({ ...options, startWithVideo: event.target.checked })} /> Start with video</label>
+    {settings?.liveModel === "gpt-live-1.2" && <label className="demo-toggle">
+      <input type="checkbox" checked={options.decisionPhotos ?? false} disabled={busy}
+        onChange={event => onOptionsChange({ ...options, decisionPhotos: event.target.checked })} />
+      Capture requested photos with Decisions
+    </label>}
     <p id="demo-live-help" className="demo-settings-hint" role="status">
       Runtime reports: <strong>{snapshot?.model ?? "no Live model"}</strong>{snapshot?.transport ? ` over ${snapshot.transport === "relay" ? "the Caltra relay" : "WebRTC"}` : ""}
       {snapshot && snapshot.video !== "unavailable" ? ", camera available" : ", voice only"}.

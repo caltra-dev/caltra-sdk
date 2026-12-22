@@ -9,7 +9,7 @@ import { CaltraLiveVideoUsage } from './live_video_usage.js';
 import { LiveDisconnectCode, type CaltraLiveDisconnect } from './live_disconnect.js';
 import { CaltraLiveDiagnostics } from './live_diagnostics.js';
 import { CaltraLiveStartup } from './live_startup.js';
-import { CaltraLivePhotoCapture, LivePhotoCaptureSchema, type CaltraLivePhotoCaptureSnapshot } from './live_photo_capture.js';
+import { CaltraLivePhotoCapture, LivePhotoCaptureSchema, LivePhotoDecisionSchema, type CaltraLivePhotoCaptureSnapshot } from './live_photo_capture.js';
 
 export const LiveResponseSchema=z.object({enabled:z.boolean().optional(),sdp_answer:z.string().nullable().optional(),connection:z.object({
   id:z.string().uuid(),session_id:z.string().uuid(),status:z.enum(['starting','active','ending','ended','failed']),state_revision:z.number(),
@@ -58,6 +58,8 @@ type Transport=Pick<CaltraClient,'getLiveConnection'|'startLiveConnection'|'stop
 export interface CaltraLiveStartOptions {
   /** Ask for the camera as the call starts when the runtime allows video. */
   video?:boolean;
+  /** Allow GPT Live to freeze an already shared camera frame when it says it is taking a photo. */
+  decisionPhotos?:boolean;
 }
 const expectedEndCodes=new Set(['user_stopped','silence_timeout','call_time_limit','caller_ended']);
 const goodbyeEndCodes=new Set(['user_stopped','silence_timeout']);
@@ -91,6 +93,7 @@ export class CaltraLive {
   private relay?:CaltraLiveRelay;private pcm?:CaltraLivePcmAudio;private videoAvailable=false;private videoAttempt=0;private watchingCameras=false;
   private videoSender?: RTCRtpSender;
   private videoNegotiated=false;
+  private decisionPhotos=false;
   private videoUsage?: CaltraLiveVideoUsage;
   private readonly camera=new CaltraLiveCamera({
     frame:jpeg=>{if(this.snapshot.video==='on'&&this.relay?.ready)this.relay.sendVideo(jpeg);},
@@ -105,6 +108,7 @@ export class CaltraLive {
       this.photoCapture = new CaltraLivePhotoCapture({
         track: () => this.snapshot.status === 'active' && this.snapshot.video === 'on' ? this.camera.photoTrack : undefined,
         read: (track, signal, onShutter) => this.camera.capturePhoto(track, signal, onShutter),
+        freeze: track => this.camera.freezePhoto(track),
         upload: (name, blob, signal, location) => location
           ? uploadLivePhoto.call(client, sessionId, name, blob, signal, location)
           : uploadLivePhoto.call(client, sessionId, name, blob, signal),
@@ -160,12 +164,16 @@ export class CaltraLive {
         ...(idle?{transport,model}:{})});
       if(!current()) return false;
       if(!this.owner || connection?.id!==this.owner.connectionId) {
+        this.photoCapture?.invalidateDecisionFrame();
         this.photoCapture?.cancel(false);
         return false;
       }
       const { status, end_code: endCode } = connection;
       if(status==='active'&&this.snapshot.status==='active')this.photoCapture?.observe(this.owner,connection.photo_capture);
-      else if(status!=='active')this.photoCapture?.cancel(false);
+      else if(status!=='active'){
+        this.photoCapture?.invalidateDecisionFrame();
+        this.photoCapture?.cancel(false);
+      }
       this.observeOwnedCloseStatus(status);
       const expectedClose = status !== 'failed' && endCode!==null && expectedEndCodes.has(endCode);
       // A silence timeout or agent-initiated stop can still have a goodbye to play.
@@ -200,6 +208,7 @@ export class CaltraLive {
     const relay=this.snapshot.transport==='relay'&&this.client.startLiveRelay&&this.client.getLiveRelayAccess;
     const startup=new CaltraLiveStartup(relay?'relay':'webrtc',this.startedAt);
     this.startup=startup;
+    this.decisionPhotos=Boolean(!relay&&options.decisionPhotos===true&&this.photoCapture);
     const operation=relay?this.connectRelay(options.video===true,startup):this.connect(options.video===true,startup);
     const pending=operation.finally(()=>{if(this.pending===pending)this.pending=undefined;});this.pending=pending;return pending;
   }
@@ -223,7 +232,8 @@ export class CaltraLive {
       this.owner=owner;
       reserved=true;
       startup.record('requestMs');
-      const result=await this.client.startLiveConnection(this.sessionId,owner,sdpOffer,abort.signal,()=>startup.record('fetchMs'));
+      const result=await this.client.startLiveConnection(this.sessionId,owner,sdpOffer,abort.signal,()=>startup.record('fetchMs'),
+        this.decisionPhotos?{decisionPhotos:true}:undefined);
       if(generation!==this.generation)return;
       this.authorizeStartup(startup,result,owner);
       this.ownerChanged();
@@ -541,7 +551,7 @@ export class CaltraLive {
     const attempt=++this.videoAttempt;
     this.setVideoError(null);this.update({video:'starting'});
     try {
-      if(!await this.camera.start(this.snapshot.transport==='relay')||attempt!==this.videoAttempt)return;
+      if(!await this.camera.start(this.snapshot.transport==='relay',this.decisionPhotos)||attempt!==this.videoAttempt)return;
       this.update({video:'on'});
       this.relay?.sendJson({type:'video',enabled:true});
       await this.attachVideoTrack();
@@ -578,6 +588,7 @@ export class CaltraLive {
   /** Flips between front and back cameras when more than one is present. */
   async switchCamera():Promise<void> {
     if(this.snapshot.video!=='on'||!this.snapshot.canSwitchCamera)return;
+    this.photoCapture?.invalidateDecisionFrame();
     this.photoCapture?.cancel();
     const attempt=this.videoAttempt;
     this.setVideoError(null);
@@ -616,6 +627,7 @@ export class CaltraLive {
   /** Releases the camera and invalidates any pending permission answer. */
   private resetVideo():void {
     this.videoAttempt++;
+    this.photoCapture?.invalidateDecisionFrame();
     this.photoCapture?.cancel();
     // Read the final counters before releasing the track, but turn the hardware off synchronously.
     void this.videoUsage?.pause();
@@ -723,12 +735,21 @@ export class CaltraLive {
   }
   private receive(data:string):void {
     let event:Record<string,unknown>;try{event=JSON.parse(data);}catch{return;}
+    if(!event||typeof event!=='object')return;
     if(event.type==='session.started'){
       this.startup?.ready();
       clearTimeout(this.readiness);this.update({status:'active'});void this.attachVideoTrack();
     }
     if(event.type==='error')void this.lost(this.generation,'provider-error');
     if(event.type==='session.closed')void this.lost(this.generation,'provider-closed');
+    if(this.decisionPhotos&&this.owner&&this.photoCapture){
+      if(event.type==='session.output_transcript.delta'&&typeof event.event_id==='string'&&event.event_id&&typeof event.delta==='string'){
+        this.photoCapture.observeDecisionSource(event.event_id);
+      }else if(event.type==='decision.event'){
+        const decision=LivePhotoDecisionSchema.safeParse(event);
+        if(decision.success)this.photoCapture.freezeDecisionFrame(this.owner,decision.data.source_event_id);
+      }
+    }
     if((event.type==='session.input_transcript.delta'||event.type==='session.output_transcript.delta')&&typeof event.delta==='string')
       this.appendTranscript(event.type==='session.input_transcript.delta'?'user':'assistant',event.delta,String(event.event_id));
   }
@@ -797,6 +818,7 @@ export class CaltraLive {
   private cleanup(peerAwaitingStop?:RTCPeerConnection):void {
     this.setPhotoLocation(false);
     this.photoCapture?.close();
+    this.decisionPhotos=false;
     this.startup?.finish('failed');this.startup=undefined;
     this.webRtcMicrophoneEnabled=false;
     this.diagnostics?.close();this.diagnostics=undefined;this.reporting=false;

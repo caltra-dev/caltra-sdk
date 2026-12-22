@@ -409,8 +409,10 @@ describe('compatibility',()=>{
   expect(await client.getLiveConnection(sessionId)).toMatchObject({transport:'relay',video:true,model:'gemini-4-live'});
   await client.startLiveRelay(sessionId,{connectionId:'c',controlToken:'t'.repeat(64)});
   await client.startLiveConnection(sessionId,{connectionId:'c',controlToken:'t'.repeat(64)},'offer');
+  await client.startLiveConnection(sessionId,{connectionId:'c',controlToken:'t'.repeat(64)},'offer',undefined,undefined,{decisionPhotos:true});
   expect(headers.map(header=>header.get('x-caltra-live-transports'))).toEqual([
    'webrtc, relay','webrtc, relay, photo-capture-v1','webrtc, relay, photo-capture-v1',
+   'webrtc, relay, photo-capture-v1, photo-decision-v1',
   ]);
   const access=await client.getLiveRelayAccess(`/client/v1/sessions/${sessionId}/live/c/relay`);
   expect(access).toEqual({url:`wss://api.example.test/base/client/v1/sessions/${sessionId}/live/c/relay`,token:'token'});

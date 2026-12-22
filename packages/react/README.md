@@ -93,6 +93,8 @@ In the transcript, drag the video or the animated orb to move the controls and p
 
 `live.startWithVideo` defaults to `false` in all views. Set it to ask for the camera when a video-enabled call starts. During the call, choose **Start video** to share your camera.
 
+Set `live.decisionPhotos` to `true` to let a compatible GPT Live call freeze an already shared camera frame when the assistant says it is taking a photo. The existing Live photo controls and session attachments handle the authorized photo.
+
 On phones, the camera prefers the rear camera. In either large view, pinch the feed to change what the Live model sees. Tap the zoom indicator to return to 1×. Cameras that support 0.5× can zoom out past 1×. The browser controls physical lens selection. The SDK can crop the outgoing video when native zoom is unavailable. Switching cameras resets zoom.
 
 When the assistant requests a photo from the shared camera, CaltraChat shows the requested countdown with a **Cancel** button. Escape also cancels the pending shot in either large view. A zero-second request captures immediately. The still briefly shrinks into a corner thumbnail while Caltra saves it as a session attachment. When reduced motion is enabled, the thumbnail appears directly.

@@ -133,7 +133,11 @@ export class CaltraSessionRuntime {
       ...(client.reportLiveDisconnect?{reportLiveDisconnect:client.reportLiveDisconnect.bind(client)}:{}),
       ...(client.reportLiveStartup?{reportLiveStartup:client.reportLiveStartup.bind(client)}:{}),
       ...(client.completeLivePhotoCapture&&client.uploadLivePhoto&&client.removeAttachment?{
-        completeLivePhotoCapture:client.completeLivePhotoCapture.bind(client),
+        completeLivePhotoCapture:async (...args: Parameters<NonNullable<CaltraSessionTransport["completeLivePhotoCapture"]>>) => {
+          const generation = this.generation;
+          await client.completeLivePhotoCapture!(...args);
+          if (generation === this.generation && "attachment_id" in args[3]) void this.refresh().catch(() => undefined);
+        },
         uploadLivePhoto:client.uploadLivePhoto.bind(client),
         removeAttachment:client.removeAttachment.bind(client),
       }:{}),

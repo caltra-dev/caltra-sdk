@@ -27,17 +27,20 @@ function cameraText(labels:CaltraChatLabels|undefined,error:CaltraLiveVideoError
 }
 
 export function CaltraComposerControls() {
-  const {live,Controls,startWithVideo}=useContext(CaltraLiveContext);
-  return <>{Controls&&<Controls/>}{live&&<LiveButton live={live} startWithVideo={startWithVideo===true}/>}</>;
+  const {live,Controls,startWithVideo,decisionPhotos}=useContext(CaltraLiveContext);
+  return <>{Controls&&<Controls/>}{live&&<LiveButton live={live} startWithVideo={startWithVideo===true}
+    decisionPhotos={decisionPhotos===true}/>}</>;
 }
 
-function LiveButton({live,startWithVideo}:{live:CaltraLive;startWithVideo:boolean}) {
+function LiveButton({live,startWithVideo,decisionPhotos}:{live:CaltraLive;startWithVideo:boolean;decisionPhotos:boolean}) {
   const state=useSyncExternalStore(live.subscribe,live.getSnapshot,live.getSnapshot);
   if(!state.enabled)return null;
   const connecting=state.status==='connecting';
   const ending=state.status==='ending'||state.awaitingClose===true;
   return <TooltipIconButton type="button" data-caltra-live-trigger="" className="ms-auto me-1.5 shrink-0" tooltip={state.elsewhere?'Live is active in another tab':ending?'Ending Live call':connecting?'Cancel Live connection':'Start Live'} aria-label={ending?'Ending Live call':connecting?'Cancel Live connection':'Start Live'} aria-busy={connecting||ending}
-    disabled={state.elsewhere||state.status==='active'||ending} onClick={()=>{void (connecting?live.stop():live.start({video:startWithVideo}));}} variant="ghost" size="icon">
+    disabled={state.elsewhere||state.status==='active'||ending} onClick={()=>{void (connecting?live.stop():live.start({
+      video:startWithVideo,...(decisionPhotos?{decisionPhotos:true}:{}),
+    }));}} variant="ghost" size="icon">
     {connecting||ending?<LoaderCircleIcon className="size-4 animate-spin motion-reduce:animate-none"/>:<AudioLinesIcon className="size-4"/>}
   </TooltipIconButton>;
 }

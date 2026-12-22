@@ -46,9 +46,9 @@ class Peer extends EventTarget {
    ?{sender:this.audioSender,currentDirection:'sendrecv'}
    :{sender:this.sender,currentDirection:'sendonly'});
  setLocalDescription=vi.fn(async()=>{});setRemoteDescription=vi.fn(async()=>{});close=vi.fn();
- event(type:string){
+ event(type:string,fields:Record<string,unknown>={}){
    this.channel.dispatchEvent(new Event('message'));
-   this.channel.onmessage?.({data:JSON.stringify({type})});
+   this.channel.onmessage?.({data:JSON.stringify({type,...fields})});
  }
 }
 class AudioStub {autoplay=false;srcObject=null;play=vi.fn(async()=>{});pause=vi.fn();}
@@ -768,8 +768,9 @@ function videoTransport(video=true) {
 const photoId='40000000-0000-4000-8000-000000000002';
 const photoAttachmentId='40000000-0000-4000-8000-000000000003';
 
-async function photoCall({share=true, countdown=0, expires=15000, geolocation}: {
+async function photoCall({share=true, countdown=0, expires=15000, geolocation, decisionPhotos, sourceId}: {
   share?:boolean; countdown?:number; expires?:number; geolocation?: Pick<Geolocation,'getCurrentPosition'>;
+  decisionPhotos?:boolean; sourceId?:string;
 }={}) {
   const front=new CameraTrack(),back=new CameraTrack();
   const getUserMedia=vi.fn(async(constraints:MediaStreamConstraints)=>constraints.video
@@ -790,14 +791,116 @@ async function photoCall({share=true, countdown=0, expires=15000, geolocation}: 
     removeAttachment:vi.fn<CaltraClient['removeAttachment']>(async()=>({id:photoAttachmentId})),
   };
   const live=new CaltraLive(client,sessionId,()=>{});
-  await live.refresh();await live.start();Peer.current.event('session.started');
+  await live.refresh();await live.start({decisionPhotos});Peer.current.event('session.started');
   if(share)await live.startVideo();
   const owner=live.owner!;
-  const photo_capture={id:photoId,filename:'live-photo.jpg',countdown_seconds:countdown,expires_at:new Date(Date.now()+expires).toISOString()};
+  const photo_capture={id:photoId,filename:'live-photo.jpg',countdown_seconds:countdown,expires_at:new Date(Date.now()+expires).toISOString(),
+    ...(sourceId?{source_event_id:sourceId}:{})};
   const response:CaltraLiveResponse={enabled:true,connection:{...connection(owner),photo_capture}};
   client.getLiveConnection.mockResolvedValue(response);
   return {live,client,owner,response,document,video,jpeg,createElement,drawImage,toBlob,getUserMedia,front};
 }
+
+const photoSourceId='photo-transcript-1';
+function sendPhotoSource(sourceId=photoSourceId) {
+  Peer.current.event('session.output_transcript.delta',{event_id:sourceId,delta:'I am taking a photo now.'});
+}
+function sendPhotoDecision(sourceId=photoSourceId,choice='capture_photo',fields:Record<string,unknown>={}) {
+  Peer.current.event('decision.event',{
+    delegation_id:null,trigger_id:'trg-photo',source_event_type:'session.output_transcript.delta',source_event_id:sourceId,
+    event:{type:'decision.completed',decision:{answers:[{type:'choice',name:'photo_action',choice}]}},
+    ...fields,
+  });
+}
+
+it('freezes at the output decision and uses that frame only after the matching owner request',async()=>{
+  vi.useFakeTimers();
+  const getCurrentPosition=vi.fn<Geolocation['getCurrentPosition']>(success=>success({
+    coords:{latitude:46.06,longitude:13.23,accuracy:8},timestamp:1,
+  } as GeolocationPosition));
+  const {live,client,owner,jpeg,drawImage,toBlob}=await photoCall({
+    decisionPhotos:true,sourceId:photoSourceId,geolocation:{getCurrentPosition},
+  });
+  expect(client.startLiveConnection.mock.calls[0]?.[5]).toEqual({decisionPhotos:true});
+  live.setPhotoLocation(true);
+  sendPhotoSource();
+  const shutterTime=new Date().toISOString();
+  sendPhotoDecision();
+  sendPhotoDecision();
+  expect(drawImage).toHaveBeenCalledOnce();
+  expect(toBlob).not.toHaveBeenCalled();
+  expect(getCurrentPosition).not.toHaveBeenCalled();
+  expect(client.uploadLivePhoto).not.toHaveBeenCalled();
+  expect(client.completeLivePhotoCapture).not.toHaveBeenCalled();
+  expect(live.getSnapshot().photoCapture).toBeUndefined();
+  expect(Peer.current.channel.send).not.toHaveBeenCalled();
+
+  await vi.advanceTimersByTimeAsync(500);
+  await live.refresh();
+  await vi.waitFor(()=>expect(live.getSnapshot().photoCapture?.status).toBe('saved'));
+  await live.refresh();
+  expect(drawImage).toHaveBeenCalledOnce();
+  expect(toBlob).toHaveBeenCalledOnce();
+  expect(getCurrentPosition).toHaveBeenCalledOnce();
+  expect(client.uploadLivePhoto).toHaveBeenCalledExactlyOnceWith(sessionId,'live-photo.jpg',jpeg,expect.any(AbortSignal),{
+    latitude:46.06,longitude:13.23,accuracy_meters:8,captured_at:shutterTime,source:'device',
+  });
+  expect(client.completeLivePhotoCapture).toHaveBeenCalledExactlyOnceWith(sessionId,owner,photoId,{attachment_id:photoAttachmentId});
+  await live.stop();
+});
+
+it('takes one fresh still when the owner request beats the decision',async()=>{
+  const {live,client,drawImage}=await photoCall({decisionPhotos:true,sourceId:photoSourceId});
+  await live.refresh();
+  await vi.waitFor(()=>expect(live.getSnapshot().photoCapture?.status).toBe('saved'));
+  sendPhotoSource();
+  sendPhotoDecision();
+  await live.refresh();
+  expect(drawImage).toHaveBeenCalledOnce();
+  expect(client.uploadLivePhoto).toHaveBeenCalledOnce();
+  expect(client.completeLivePhotoCapture).toHaveBeenCalledOnce();
+  await live.stop();
+});
+
+it.each(['disabled','none','delegation','input trigger','unknown source','no sharing'] as const)(
+  'does not freeze from an output decision with %s',async condition=>{
+    const {live,client,drawImage}=await photoCall({
+      decisionPhotos:condition!=='disabled',share:condition!=='no sharing',
+    });
+    if(condition!=='unknown source')sendPhotoSource();
+    sendPhotoDecision(photoSourceId,condition==='none'?'none':'capture_photo',{
+      ...(condition==='delegation'?{delegation_id:'del-photo'}:{}),
+      ...(condition==='input trigger'?{source_event_type:'session.input_transcript.delta'}:{}),
+    });
+    expect(drawImage).not.toHaveBeenCalled();
+    expect(client.uploadLivePhoto).not.toHaveBeenCalled();
+    await live.stop();
+  },
+);
+
+it.each(['expire','switch camera','hide tab','mismatched source'] as const)(
+  'takes a fresh still instead of reusing a frozen frame after %s',async cause=>{
+    vi.useFakeTimers();
+    const {live,client,document,drawImage,toBlob}=await photoCall({
+      decisionPhotos:true,sourceId:cause==='mismatched source'?'other-transcript':photoSourceId,
+    });
+    sendPhotoSource();
+    sendPhotoDecision();
+    expect(drawImage).toHaveBeenCalledOnce();
+    if(cause==='expire')await vi.advanceTimersByTimeAsync(5000);
+    if(cause==='switch camera')await live.switchCamera();
+    if(cause==='hide tab'){
+      document.visibilityState='hidden';document.dispatchEvent(new Event('visibilitychange'));
+      document.visibilityState='visible';document.dispatchEvent(new Event('visibilitychange'));
+    }
+    await live.refresh();
+    await vi.waitFor(()=>expect(live.getSnapshot().photoCapture?.status).toBe('saved'));
+    expect(drawImage).toHaveBeenCalledTimes(2);
+    expect(toBlob).toHaveBeenCalledOnce();
+    expect(client.uploadLivePhoto).toHaveBeenCalledOnce();
+    await live.stop();
+  },
+);
 
 it.each(['manual','automatic'] as const)('requests one fresh location at the shutter with %s location enabled',async mode=>{
   vi.useFakeTimers();

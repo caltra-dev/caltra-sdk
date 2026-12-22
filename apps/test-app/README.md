@@ -85,6 +85,8 @@ In **Settings**, **Initial Live view** sets `live.initialView` for the next call
 
 Settings → **Live model** switches the hosted assistant between **GPT Live 1.2** and **Gemini Live** for new calls. The demo server uses `marin` for GPT Live and `Kore` for Gemini Live. **Speech eagerness** controls GPT Live's reply timing. **Allow camera** sets the runtime policy for both models. **Start with video** passes `live={{ startWithVideo: true }}` to CaltraChat. A video-enabled call shows **Start video** and **Stop video**, with a self-preview while sharing. On a device without a camera, the button greys out until one is connected.
 
+For GPT Live 1.2, **Capture requested photos with Decisions** opts the next call into freezing a frame while the assistant says it is taking a photo. Use a real runtime with photo decisions enabled and share the camera during the call. Saved photos appear in the session transcript.
+
 Real calls require a Caltra API with the chosen provider configured. Gemini Live also requires the gateway to forward WebSocket upgrades for `/client/v1/sessions/*/live/*/relay`. The demo's same-origin proxy forwards upgrades with the browser's origin and strips cookies and edge credentials.
 
 If a call drops, match the reference shown in chat to the beginning of `connectionId` in the Live diagnostics. The SDK reports directly to supported Caltra servers. For older servers the demo logs a compact `caltra.live.disconnect` summary in the browser console and sends it to the same-origin Rsbuild development server at `POST /api/live-diagnostics`. This fallback never includes enhanced event history. Reports exclude media, transcripts, credentials and raw provider messages. Delivery is best effort if the device loses connectivity or the browser closes.

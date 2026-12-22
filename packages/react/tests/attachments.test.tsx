@@ -13,12 +13,12 @@ beforeEach(() => {
 });
 afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
-function fixture(mediaType: string, name: string, role: "user" | "assistant" = "user") {
+function fixture(mediaType: string, name: string, role: "user" | "assistant" = "user", text = "Read this") {
   return {
     getAttachmentSettings: vi.fn(async (): Promise<{ enabled: boolean; photo_location_enabled?: boolean }> => ({ enabled: true })),
     getSessionById: vi.fn(async () => ({ id: "session" })),
     openSessionEvents: vi.fn(async () => ({ async *[Symbol.asyncIterator]() { await new Promise(() => undefined); }, close: vi.fn(async () => undefined) })),
-    listSessionMessages: vi.fn(async () => ({ data: [{ id: "sent", role, text: "Read this", status: "completed", created_at: "2026-11-07T00:00:00Z",
+    listSessionMessages: vi.fn(async () => ({ data: [{ id: "sent", role, text, status: "completed", created_at: "2026-11-07T00:00:00Z",
       attachments: [{ id: "attachment", name, media_type: mediaType, size_bytes: 12 }] }], next_cursor: null })),
     downloadAttachment: vi.fn(async () => ({ url: "https://storage.test/initial" })),
   };
@@ -206,6 +206,15 @@ describe("sent attachment access", () => {
     expect(downloads).toHaveLength(1);
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
     expect(await screen.findByRole("link", { name: "Download report.pdf" })).toBeTruthy();
+  });
+
+  it("renders a saved Live photo as a user message with only an image attachment", async () => {
+    const client = fixture("image/jpeg", "live-photo.jpg", "user", "");
+    vi.stubGlobal("fetch", vi.fn(async () => ({ ok: true, blob: async () => new Blob(["pixels"]) })));
+    render(<CaltraChat client={client as never} sessionId="session" />);
+    const preview = await screen.findByRole("button", { name: "Preview live-photo.jpg" });
+    expect(preview.closest('[data-slot="aui_user-message-root"]')).toBeTruthy();
+    expect(client.downloadAttachment).toHaveBeenCalledWith("session", "attachment");
   });
 
   it("waits for publication and discards image responses after identity changes", async () => {
