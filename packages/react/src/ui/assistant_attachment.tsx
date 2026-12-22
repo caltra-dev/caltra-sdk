@@ -22,7 +22,12 @@ export const AssistantAttachmentRenderer = makeAssistantDataUI<CaltraAttachment>
         {content.url ? <File.Download data={content.url} sourceType="url" mimeType={mediaType} filename={name}
           aria-disabled={content.downloading} onClick={event => { event.preventDefault(); void content.download(name); }} /> : null}
       </File.Root>
-      {image && content.url ? <Image type="image" image={content.url} status={{ type: "complete" }} /> : null}
+      {/* Reserve the thumbnail's footprint while the authorized image loads to preserve the turn anchor. */}
+      {image && (content.loading || content.url) ? <Image.Root size="sm" className="w-40 max-w-full">
+        {content.url ? <Image.Zoom src={content.url} alt={name}>
+          <Image.Preview src={content.url} alt={name} ratio="1:1" />
+        </Image.Zoom> : <div aria-hidden className="aspect-square bg-muted/50" />}
+      </Image.Root> : null}
       {content.loading ? <span role="status">{t("Loading attachment…")}</span> : null}
       {content.error ? <div role="alert">{t("Could not load attachment.")} <button type="button" onClick={content.retry}>{t("Retry")}</button></div> : null}
     </div>;

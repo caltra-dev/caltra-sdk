@@ -32,7 +32,7 @@ describe("sent attachment access", () => {
     const view = render(<CaltraChat client={client as never} sessionId="session" />);
 
     expect(await screen.findByRole("button", { name: "Click to zoom image" })).toBeTruthy();
-    expect(screen.getByAltText("Image content").getAttribute("src")).toBe("blob:preview");
+    expect(screen.getByAltText("generated.png").getAttribute("src")).toBe("blob:preview");
     expect(view.container.querySelector('[data-role="assistant"] [data-slot="image-root"]')).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Add Attachment" })).toBeNull();
     expect(client.downloadAttachment).toHaveBeenCalledExactlyOnceWith("session", "attachment");

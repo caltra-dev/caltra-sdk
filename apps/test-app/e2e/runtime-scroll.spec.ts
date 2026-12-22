@@ -74,7 +74,7 @@ test("keeps the latest message anchored with a compact question above the compos
   expect(Math.abs(await offset() - initial)).toBeLessThan(2);
   await expect(stop).toBeHidden({ timeout: 15000 });
   await expect(viewport.getByText("The total is 24 items.")).toBeVisible();
-  const attachment = viewport.getByRole("img", { name: "Image content" });
+  const attachment = viewport.getByRole("img", { name: "diagram.png" });
   await expect(attachment).toBeVisible();
   await expect(attachment).toHaveAttribute("src", /^blob:/);
   await expect(viewport.getByRole("link", { name: "Download diagram.png" })).toBeVisible();
