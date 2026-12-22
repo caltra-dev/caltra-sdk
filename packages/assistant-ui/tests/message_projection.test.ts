@@ -1,4 +1,6 @@
 import { describe, expect, it } from "vitest";
+import { fromMarkdown } from "mdast-util-from-markdown";
+import { visit } from "unist-util-visit";
 import type { CaltraSessionMessage } from "@caltra/client";
 import { MessageProjection } from "../src/message_projection.js";
 
@@ -56,6 +58,40 @@ describe("tool step projection", () => {
     const done = projection.repository([user, generating, published], false).messages[1]?.message;
     expect(done?.id).toBe(runningId);
     expect(done?.content.filter(part => part.type === "data" && part.name === "caltra-assistant-attachment")).toEqual([part]);
+  });
+
+  it("uses the description from the reply's authorized image reference in a single attachment preview", () => {
+    const projection = new MessageProjection(undefined, { turnActivity: true });
+    const user = step("request", { role: "user", text: "Generate an image" });
+    const attachment = { id: "c1a88fe2-cea1-4eb3-81f5-7bc03cfb5d42", name: "generated-image.png", media_type: "image/png", size_bytes: 4096 };
+    const tool = step("tool", { attachments: [attachment] });
+    const alt = "Flat illustration of a yellow sailboat on a blue lake with mountains in the background";
+    const reference = "![" + alt + "](attachment:" + attachment.id + ")";
+    const example = "`" + reference + "`";
+    const answer = step("answer", { tool_calls: undefined, text: "Here is the image.\n\n" + reference + "\n\nUse " + example + " as an example.\n\n" + reference });
+    const reply = projection.repository([user, tool, answer], false).messages[1]?.message;
+    expect(reply?.content.filter(part => part.type === "data" && part.name === "caltra-assistant-attachment")).toEqual([
+      { type: "data", id: attachment.id, name: "caltra-assistant-attachment", data: { ...attachment, alt } },
+    ]);
+    const answerText = reply?.content.find(part => part.type === "text");
+    expect(answerText).toMatchObject({ text: "Here is the image.\n\n\n\nUse " + example + " as an example.\n\n" });
+  });
+
+  it("keeps a reference from another reply literal even when its description contains an encoded link or HTML", () => {
+    const tool = step("previous", { attachments: [{ id: "elsewhere", name: "private.png", media_type: "image/png", size_bytes: 4096 }] });
+    const user = step("request", { role: "user", text: "Show another image" });
+    const answer = step("answer", {
+      text: "![&#91;open&#93;&#40;https://example.test/x&#41; &#60;img src=x&#62;](attachment:elsewhere)",
+      tool_calls: undefined,
+    });
+    const reply = new MessageProjection().repository([tool, user, answer], false).messages[2]?.message;
+    expect(reply?.content).toHaveLength(1);
+    const text = reply?.content[0];
+    expect(text?.type).toBe("text");
+    const nodes: string[] = [];
+    visit(fromMarkdown(text?.type === "text" ? text.text : ""), node => { nodes.push(node.type); });
+    expect(nodes).toEqual(["root", "paragraph", "text"]);
+    expect(text).toMatchObject({ text: expect.stringContaining("open") });
   });
 
   it("reuses the upcoming response for source events and keeps lazy resource IDs canonical", () => {
