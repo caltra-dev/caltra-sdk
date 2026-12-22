@@ -40,7 +40,10 @@ export function Chat({ client, session, localStub, codex, connectionSettings }: 
   const [theme, setTheme] = useState<CaltraThemeName | "brand">("assistant-ui");
   const [colorMode, setColorMode] = useState<CaltraColorMode>("system");
   const [language, setLanguage] = useState<ThreadLocale>("en");
-  const [live, setLive] = useState<CaltraChatLiveOptions>({});
+  const [live, setLive] = useState<CaltraChatLiveOptions>({
+    decisionPhotos: !localStub && !codex,
+    photoOnFirstSilentDelegation: false,
+  });
   const streamThinking = () => {
     if (localStub) void runtime.send("/think Thinking demo complete").catch(() => undefined);
   };
