@@ -114,6 +114,10 @@ export interface CaltraChatLiveOptions {
    * Permissions-Policy, or embed the chat in an iframe, must allow camera as well as microphone.
    */
   startWithVideo?: boolean;
+  /** Allow GPT Live to freeze a frame from an already shared camera for a requested photo. */
+  decisionPhotos?: boolean;
+  /** Allow one silent photo on a visual cue during the first GPT Live delegation while sharing the camera. */
+  photoOnFirstSilentDelegation?: boolean;
 }
 
 export type CaltraChatProps = CaltraChatSource & CaltraChatPresentationProps;
@@ -209,12 +213,14 @@ function ChatSession(props: CaltraChatProps) {
   [nativeComponents, props.autoFocus, viewportProps, slotProps.composerInput, submitMode]);
   const Connection = components.Connection ?? CaltraConnection;
   const startWithVideo=props.live?.startWithVideo===true;
+  const decisionPhotos=props.live?.decisionPhotos===true;
+  const photoOnFirstSilentDelegation=props.live?.photoOnFirstSilentDelegation===true;
   const initialView = props.live?.initialView;
   const expandTo = props.live?.expandTo;
   const liveContext = useMemo(() => ({
-    live: session.live, Controls: components.ComposerControls, startWithVideo, initialView, expandTo,
+    live: session.live, Controls: components.ComposerControls, startWithVideo, decisionPhotos, photoOnFirstSilentDelegation, initialView, expandTo,
     labels, photoLocationEnabled,
-  }), [session.live, components.ComposerControls, startWithVideo, initialView, expandTo, labels, photoLocationEnabled]);
+  }), [session.live, components.ComposerControls, startWithVideo, decisionPhotos, photoOnFirstSilentDelegation, initialView, expandTo, labels, photoLocationEnabled]);
   return <CaltraLiveContext.Provider value={liveContext}><AssistantRuntimeProvider runtime={runtime}>
     <ThreadLocaleProvider value={props.locale ?? "en"}><ThreadTextOverrides.Provider value={textOverrides}>
     <ChatSlots.Provider value={slots}>

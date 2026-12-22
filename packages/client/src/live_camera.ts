@@ -26,6 +26,7 @@ export class CaltraLiveCamera {
   private timer?: ReturnType<typeof setInterval>;
   private generation = 0;
   private encoding = false;
+  private keepPhotoSource = false;
   private mobile = false;
   private facing: 'user' | 'environment' = 'user';
   private cameras = 0;
@@ -66,19 +67,37 @@ export class CaltraLiveCamera {
       const height = image?.height ?? video?.videoHeight;
       const source = image ?? video;
       if (!source || !width || !height) throw new Error('No camera frame is available.');
-      const canvas = document.createElement('canvas');
-      canvas.width = width;
-      canvas.height = height;
-      const context = canvas.getContext('2d', { alpha: false });
-      if (!context) throw new Error('Camera frame encoding is unavailable.');
-      context.drawImage(source, 0, 0, width, height);
+      const encode = CaltraLiveCamera.copyFrame(source, width, height);
       onShutter();
-      const blob = await new Promise<Blob | null>(resolve => canvas.toBlob(resolve, 'image/jpeg', 0.9));
-      if (!blob?.size || blob.type !== 'image/jpeg') throw new Error('Could not encode a JPEG frame.');
-      return blob;
+      return await encode();
     } finally {
       if (temporary) { temporary.pause(); temporary.srcObject = null; }
     }
+  }
+
+  /** Copy only an already playing source. Encoding can wait for an authorized request. */
+  freezePhoto(track: MediaStreamTrack): (() => Promise<Blob>) | undefined {
+    if (this.photoTrack !== track) return;
+    const image = this.view?.image;
+    if (image) return CaltraLiveCamera.copyFrame(image, image.width, image.height);
+    const video = this.video;
+    if (video && video.readyState >= 2 && video.videoWidth && video.videoHeight) {
+      return CaltraLiveCamera.copyFrame(video, video.videoWidth, video.videoHeight);
+    }
+  }
+
+  private static copyFrame(source: CanvasImageSource, width: number, height: number): () => Promise<Blob> {
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const context = canvas.getContext('2d', { alpha: false });
+    if (!context) throw new Error('Camera frame encoding is unavailable.');
+    context.drawImage(source, 0, 0, width, height);
+    return async () => {
+      const blob = await new Promise<Blob | null>(resolve => canvas.toBlob(resolve, 'image/jpeg', 0.9));
+      if (!blob?.size || blob.type !== 'image/jpeg') throw new Error('Could not encode a JPEG frame.');
+      return blob;
+    };
   }
 
   private static async playForPhoto(video: HTMLVideoElement, signal: AbortSignal): Promise<void> {
@@ -96,8 +115,9 @@ export class CaltraLiveCamera {
   }
 
   /** Resolves false when stop() ran while the browser was still asking for permission. */
-  async start(encodeFrames: boolean): Promise<boolean> {
+  async start(encodeFrames: boolean, keepPhotoSource = false): Promise<boolean> {
     const generation = ++this.generation;
+    this.keepPhotoSource = keepPhotoSource;
     this.mobile = typeof window !== 'undefined' && !!window.matchMedia?.(CaltraLiveCamera.mobileQuery).matches;
     this.facing = this.mobile ? 'environment' : 'user';
     if (this.mobile) {
@@ -198,7 +218,7 @@ export class CaltraLiveCamera {
       this.view = new MobileViewfinder(stream, () => this.publish(), ended);
       this.view.zoom.set(1);
     }
-    if (!encodeFrames || this.output !== stream) return;
+    if ((!encodeFrames && !this.keepPhotoSource) || this.output !== stream) return;
     const video = document.createElement('video');
     video.muted = true; video.playsInline = true; video.srcObject = stream;
     this.video = video;

@@ -585,15 +585,15 @@ describe('Live video',()=>{
   render(<CaltraLiveContext.Provider value={{live:live as unknown as CaltraLive}}><CaltraComposerControls/></CaltraLiveContext.Provider>);
   fireEvent.click(screen.getByRole('button',{name:'Start Live'}));expect(live.start).toHaveBeenLastCalledWith({video:false});
  });
- it('passes startWithVideo from CaltraChat to the Live call',async()=>{
+ it('passes camera and photo preferences from CaltraChat to the Live call',async()=>{
   const f=fixture();
   const runtime=new CaltraSessionRuntime({...f.client,getLiveConnection:async()=>({enabled:true,connection:null,transport:'relay',video:true}),startLiveConnection:vi.fn(),stopLiveConnection:vi.fn(),startLiveRelay:vi.fn(),getLiveRelayAccess:vi.fn()} as never,'live-video');
   const start=vi.spyOn(runtime.live!,'start').mockResolvedValue(undefined);
-  const view=render(<CaltraChat runtime={runtime} live={{startWithVideo:true}}/>);
+  const view=render(<CaltraChat runtime={runtime} live={{startWithVideo:true,decisionPhotos:true,photoOnFirstSilentDelegation:true}}/>);
   try {
    const starting=runtime.start();await f.resolve('Saved conversation');await starting;
    fireEvent.click(await screen.findByRole('button',{name:'Start Live'}));
-   expect(start).toHaveBeenCalledWith({video:true});
+   expect(start).toHaveBeenCalledWith({video:true,decisionPhotos:true,photoOnFirstSilentDelegation:true});
   } finally { view.unmount();await runtime.stop(); }
  });
 });
