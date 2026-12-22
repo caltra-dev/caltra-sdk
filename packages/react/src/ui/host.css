@@ -43,6 +43,12 @@
 .caltra-chat__content[inert] { visibility: hidden; }
 .caltra-chat__content > .aui-thread-root { flex: 1; min-height: 0; }
 
+/* Thread disables Copy when there is no text. Omit that empty action on image replies. */
+.caltra-chat [data-slot="aui_assistant-message-root"]:has([data-slot="caltra-assistant-image"])
+  .aui-assistant-action-bar-root > button:disabled:has(.lucide-copy) {
+  display: none;
+}
+
 .caltra-chat .caltra-compaction-status {
   display: grid;
   grid-template-columns: minmax(0.5rem, 1fr) minmax(0, max-content) minmax(0.5rem, 1fr);

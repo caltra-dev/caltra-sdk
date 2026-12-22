@@ -1,5 +1,6 @@
 import { ExportedMessageRepository, type ThreadMessage, type ThreadMessageLike, type ToolCallMessagePart } from "@assistant-ui/react";
 import type { CaltraSessionMessage, CaltraToolCall, CaltraTurnActivityDetails } from "@caltra/client";
+import { AssistantAttachmentReferences } from "./attachment_references.js";
 
 type TranscriptPart = Exclude<NonNullable<ThreadMessageLike["content"]>, string>[number];
 type TranscriptOptions = { questionParts?: boolean; compactionParts?: boolean; turnActivity?: boolean };
@@ -164,7 +165,7 @@ export class MessageProjection {
     } : undefined;
     const isQuestionOnly = options.questionParts && group.some(message => message.has_question_tool || message.tool_calls?.some(tool => tool.name === "ask_user_questions"))
       && group.every(message => !message.text && !message.turn_activity?.commentary && !message.reasoning && !message.tool_call_count
-        && !message.compaction_status
+        && !message.compaction_status && !message.attachments?.length
         && !message.tool_calls?.some(tool => tool.name !== "ask_user_questions"));
     return {
       // Keep the ID stable while later tool steps stream into this group.
@@ -204,6 +205,7 @@ export class MessageProjection {
     const last = group.at(-1)!;
     const revision = isRunning ? `${last.id}:${last.status}` : "settled";
     const parts: TranscriptPart[] = [];
+    const attachments = group[0]?.role === "assistant" ? new AssistantAttachmentReferences(group) : undefined;
     if (activitySource) {
       const activity = MessageProjection.activity(activitySource, activityLive, questionParts);
       if (activity) parts.push({ type: "data", id: activity.id, name: "caltra-turn-activity", data: activity });
@@ -230,22 +232,31 @@ export class MessageProjection {
       toolGroup = [];
     };
     for (const message of group) {
+      const text = attachments?.text(message) ?? message.text;
       if (compactionParts && message.compaction_status) {
         flushTools();
         parts.push({ type: "data", id: message.id, name: "caltra-compaction", data: { status: message.compaction_status } });
       } else if (questionParts && message.role === "user" && message.parts?.length) {
         flushTools();
         parts.push({ type: "data", name: "caltra-question-answers", data: { answers: message.parts.flatMap(part => part.answers) } });
-      } else if (message.text || (!turnActivity && message.turn_activity?.commentary)) {
+      } else if (text || (!turnActivity && message.turn_activity?.commentary)) {
         flushTools();
         if (!turnActivity && message.turn_activity?.commentary) {
           parts.push({ type: "text", text: message.turn_activity.commentary });
         }
-        if (message.text) parts.push({ type: "text", text: message.text });
+        if (text) parts.push({ type: "text", text });
       }
-      if (turnActivity && message.turn_activity) continue;
-      const tools = MessageProjection.tools(message, questionParts);
-      if (tools) toolGroup.push(tools);
+      if (!turnActivity || !message.turn_activity) {
+        const tools = MessageProjection.tools(message, questionParts);
+        if (tools) toolGroup.push(tools);
+      }
+      if (attachments && message.attachments?.length) {
+        flushTools();
+        // Keep private attachment references in the answer, even when its tool steps are grouped as activity.
+        for (const attachment of attachments.take(message.attachments)) {
+          parts.push({ type: "data", id: attachment.id, name: "caltra-assistant-attachment", data: attachment });
+        }
+      }
     }
     flushTools();
     return parts;

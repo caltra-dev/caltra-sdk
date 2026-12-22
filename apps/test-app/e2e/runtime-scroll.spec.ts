@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import type { CaltraSessionMessage } from "@caltra/client";
 import { DemoQuestions } from "../src/demo/questions.js";
 
 const sample = "/?session=70000000-0000-4000-8000-000000000001";
@@ -38,6 +39,47 @@ test("keeps the latest message anchored with a compact question above the compos
   expect(gap).toBeGreaterThanOrEqual(0);
   expect(gap).toBeLessThanOrEqual(8);
 
+  // Publish a private attachment in the authoritative history at completion without making a provider call.
+  const imageId = "a0f98333-2439-4ad3-b7d7-12d0766ec427";
+  const imageDescription = "Flat illustration of a yellow sailboat on a blue lake with mountains in the background";
+  const [landscape, portrait] = await page.evaluate(() => [[960, 640], [640, 960]].map(([width, height]) => {
+    const canvas = document.createElement("canvas");
+    canvas.width = width!;
+    canvas.height = height!;
+    const context = canvas.getContext("2d")!;
+    context.fillStyle = "#156097";
+    context.fillRect(0, 0, canvas.width, canvas.height);
+    return canvas.toDataURL("image/png").split(",")[1]!;
+  }));
+  let standalone = false;
+  const previewBytes = () => Buffer.from((standalone ? portrait : landscape)!, "base64");
+  const previewReady = Promise.withResolvers<void>();
+  let authorizationCount = 0;
+  await page.route(`**/attachments/${imageId}/download`, route => {
+    authorizationCount += 1;
+    return route.fulfill({ json: { url: new URL("/proof-image.png", page.url()).href } });
+  });
+  await page.route("**/proof-image.png", async route => {
+    await previewReady.promise;
+    await route.fulfill({ contentType: "image/png", body: previewBytes() });
+  });
+  await page.route(url => /\/sessions\/[^/]+\/(?:messages|bootstrap)$/.test(url.pathname), async route => {
+    if (route.request().method() !== "GET") return route.continue();
+    const response = await route.fetch();
+    if (!response.ok()) return route.fulfill({ response });
+    const result = await response.json() as { messages?: { data: CaltraSessionMessage[] }; data?: CaltraSessionMessage[] };
+    const messages = result.messages?.data ?? result.data ?? [];
+    const reply = messages.find(message => message.role === "assistant"
+      && message.status === "completed" && message.text === "The total is 24 items.");
+    if (reply) {
+      const toolStep = messages.find(message => message.role === "assistant" && message.id !== reply.id
+        && message.turn_activity?.id === reply.turn_activity?.id);
+      if (toolStep) toolStep.attachments = [{ id: imageId, name: "diagram.png", media_type: "image/png", size_bytes: previewBytes().length }];
+      reply.text = (standalone ? "" : reply.text + "\n\n") + "![" + imageDescription + "](attachment:" + imageId + ")";
+    }
+    return route.fulfill({ response, json: result });
+  });
+
   const input = page.getByRole("textbox", { name: "Message input", exact: true });
   const viewport = page.locator("[data-slot=aui_thread-viewport]");
   const latest = viewport.locator("[data-role=user]").last();
@@ -57,8 +99,65 @@ test("keeps the latest message anchored with a compact question above the compos
   expect(Math.abs(await offset() - initial)).toBeLessThan(2);
   await expect(stop).toBeHidden({ timeout: 15000 });
   await expect(viewport.getByText("The total is 24 items.")).toBeVisible();
+  const skeleton = viewport.locator('[data-slot="caltra-image-skeleton"]');
+  const download = viewport.getByRole("link", { name: "Download diagram.png" });
+  try {
+    await expect(skeleton).toBeVisible();
+    await expect(download).toHaveCount(0);
+    expect(Math.abs(await offset() - initial)).toBeLessThan(2);
+  } finally {
+    previewReady.resolve();
+  }
+  const attachment = viewport.getByRole("img", { name: imageDescription });
+  await expect(skeleton).toHaveCount(0);
+  await expect(viewport.locator("[data-role=assistant] img")).toHaveCount(1);
+  await expect(attachment).toBeVisible();
+  await expect(attachment).toHaveAttribute("src", /^blob:/);
+  await expect(download).toBeVisible();
+  const image = (await attachment.boundingBox())!;
+  const action = (await download.boundingBox())!;
+  expect(image.width).toBeGreaterThan(240);
+  expect(image.width / image.height).toBeCloseTo(1.5, 1);
+  expect(action.width).toBeGreaterThanOrEqual(44);
+  expect(action.x + action.width).toBeLessThan(image.x + image.width);
+  expect(action.x).toBeGreaterThan(image.x + image.width / 2);
+  expect(action.y).toBeGreaterThan(image.y);
+  expect(action.y + action.height).toBeLessThan(image.y + image.height / 2);
   expect(Math.abs(await offset() - initial)).toBeLessThan(2);
+  const beforeDownload = authorizationCount;
+  const downloadEvent = page.waitForEvent("download");
+  await download.click();
+  expect((await downloadEvent).suggestedFilename()).toBe("diagram.png");
+  expect(authorizationCount).toBe(beforeDownload + 1);
+  await expect(page.getByRole("dialog", { name: "Zoomed image" })).toHaveCount(0);
+  const zoom = viewport.getByRole("button", { name: "Click to zoom image" });
+  await zoom.press("Enter");
+  await expect(page.getByRole("dialog", { name: "Zoomed image" })).toBeVisible();
+  await page.keyboard.press("Escape");
   await expect(field).toHaveValue("Check the gate");
+
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await expect.poll(async () => (await attachment.boundingBox())?.width ?? 0).toBeGreaterThanOrEqual(440);
+  const desktop = (await attachment.boundingBox())!;
+  expect(desktop.width).toBeLessThanOrEqual(480);
+  expect(desktop.width / desktop.height).toBeCloseTo(1.5, 1);
+  const assistantMessage = viewport.locator("[data-role=assistant]").last();
+  const copy = assistantMessage.getByRole("button", { name: "Copy", exact: true });
+  await expect(copy).toBeEnabled();
+
+  standalone = true;
+  await page.reload();
+  await expect(viewport.getByText("The total is 24 items.")).toHaveCount(0);
+  await expect(attachment).toBeVisible();
+  await expect(copy).toBeHidden();
+  const portraitBox = (await attachment.boundingBox())!;
+  const portraitAction = (await download.boundingBox())!;
+  expect(portraitBox.height).toBeLessThanOrEqual(384);
+  expect(portraitBox.width / portraitBox.height).toBeCloseTo(2 / 3, 1);
+  expect(portraitAction.x).toBeGreaterThan(portraitBox.x + portraitBox.width / 2);
+  expect(portraitAction.x + portraitAction.width).toBeLessThan(portraitBox.x + portraitBox.width);
+  expect(portraitAction.y).toBeGreaterThan(portraitBox.y);
+  expect(portraitAction.y + portraitAction.height).toBeLessThan(portraitBox.y + portraitBox.height / 2);
 });
 
 test("opening demo settings preserves an active turn", async ({ page }) => {

@@ -5,6 +5,7 @@ import { SessionQuestionAnswers } from "./session_question_answers.js";
 import { SessionQuestionPanel } from "./session_question_panel.js";
 import { CaltraLiveContext, CaltraCallPanel, CaltraComposerControls } from "./live.js";
 import { AttachmentSession } from "./attachment_content.js";
+import { AssistantAttachmentRenderer } from "./assistant_attachment.js";
 import { CaltraReasoning, type CaltraReasoningDisplay, type CaltraReasoningProps } from "./reasoning.js";
 
 import {
@@ -222,6 +223,7 @@ function ChatSession(props: CaltraChatProps) {
       <CountedToolsRenderer />
       <TurnActivityRenderer />
       <CompactionRenderer />
+      <AssistantAttachmentRenderer />
     <ThreadPortalContainer.Provider value={content}><PopoverPortalContainer.Provider value={content}>
       <div className={`caltra-chat${dark ? " dark" : ""}${className ? ` ${className}` : ""}`} style={{ ...themeStyle(resolvedTheme), ...style }} data-theme={resolvedTheme.name} data-color-mode={colorMode} hidden={hidden} aria-label={labels.chat} lang={props.locale}>
         <div ref={setContent} className="caltra-chat__content">
