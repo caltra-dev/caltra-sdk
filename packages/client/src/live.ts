@@ -60,6 +60,8 @@ export interface CaltraLiveStartOptions {
   video?:boolean;
   /** Allow GPT Live to freeze an already shared camera frame when it says it is taking a photo. */
   decisionPhotos?:boolean;
+  /** Allow one silent photo on a visual cue during the first GPT Live delegation while sharing the camera. */
+  photoOnFirstSilentDelegation?:boolean;
 }
 const expectedEndCodes=new Set(['user_stopped','silence_timeout','call_time_limit','caller_ended']);
 const goodbyeEndCodes=new Set(['user_stopped','silence_timeout']);
@@ -209,10 +211,10 @@ export class CaltraLive {
     const startup=new CaltraLiveStartup(relay?'relay':'webrtc',this.startedAt);
     this.startup=startup;
     this.decisionPhotos=Boolean(!relay&&options.decisionPhotos===true&&this.photoCapture);
-    const operation=relay?this.connectRelay(options.video===true,startup):this.connect(options.video===true,startup);
+    const operation=relay?this.connectRelay(options.video===true,startup):this.connect(options,startup);
     const pending=operation.finally(()=>{if(this.pending===pending)this.pending=undefined;});this.pending=pending;return pending;
   }
-  private async connect(video:boolean,startup:CaltraLiveStartup):Promise<void> {
+  private async connect({video,photoOnFirstSilentDelegation}:CaltraLiveStartOptions,startup:CaltraLiveStartup):Promise<void> {
     // A concurrent status refresh must not change this attempt's channel or submitted offer.
     const negotiatedEvents=this.negotiatedEvents;
     const generation=++this.generation;const abort=new AbortController();this.abort=abort;
@@ -232,8 +234,12 @@ export class CaltraLive {
       this.owner=owner;
       reserved=true;
       startup.record('requestMs');
+      const silentPhotoAllowed=Boolean(videoTransceiver&&this.photoCapture&&photoOnFirstSilentDelegation===true);
       const result=await this.client.startLiveConnection(this.sessionId,owner,sdpOffer,abort.signal,()=>startup.record('fetchMs'),
-        this.decisionPhotos?{decisionPhotos:true}:undefined);
+        this.decisionPhotos||silentPhotoAllowed?{
+          ...(this.decisionPhotos?{decisionPhotos:true}:{}),
+          ...(silentPhotoAllowed?{photoOnFirstSilentDelegation:true}:{}),
+        }:undefined);
       if(generation!==this.generation)return;
       this.authorizeStartup(startup,result,owner);
       this.ownerChanged();
@@ -264,7 +270,7 @@ export class CaltraLive {
       this.meter(stream);
       if(this.audioContext)startup.record('audioGraphMs');
       startup.observeOutbound(peer);
-      if(video)void this.startVideo();
+      if(video===true)void this.startVideo();
     } catch(error) {
       if(generation!==this.generation)return;
       abort.abort();

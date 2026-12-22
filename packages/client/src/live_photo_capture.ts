@@ -169,10 +169,11 @@ export class CaltraLivePhotoCapture {
     this.seen.set(request.id, expires);
 
     const track = this.visibleTrack();
-    const frozen = this.frozen;
     const sourceId = request.source_event_id;
+    const seenSource = sourceId !== undefined && this.seenDecisionSources.has(sourceId);
+    const frozen = this.frozen?.sourceId === sourceId ? this.frozen : undefined;
     if (sourceId) this.markDecisionSource(sourceId);
-    if (frozen && frozen.sourceId === sourceId) this.releaseFrozenFrame();
+    if (frozen) this.releaseFrozenFrame();
     if (!track) {
       void this.handlers.report(owner, request.id, { error: 'camera_unavailable' }).catch(() => undefined);
       return;
@@ -180,9 +181,13 @@ export class CaltraLivePhotoCapture {
 
     const capture: Capture = { owner, request, track, controller: new AbortController(),
       countdownEndsAt: now + request.countdown_seconds * 1000 };
-    if (frozen && frozen.owner === owner && frozen.sourceId === sourceId && frozen.track === track
+    if (frozen && frozen.owner === owner && frozen.track === track
         && request.countdown_seconds === 0 && performance.now() < frozen.expiresAt) {
       capture.frozen = frozen;
+    } else if (seenSource) {
+      // This source already froze a frame or took the command-first path. Never take a replacement still.
+      void this.handlers.report(owner, request.id, { error: 'cancelled' }).catch(() => undefined);
+      return;
     }
     this.capture = capture;
     capture.expiry = setTimeout(() => this.cancel(false), expires - now);

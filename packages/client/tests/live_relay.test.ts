@@ -401,18 +401,28 @@ describe('compatibility',()=>{
  });
  it('advertises both transports and resolves the relay URL without secrets',async()=>{
   const headers:Headers[]=[];
+  const bodies:unknown[]=[];
   const client=new CaltraClient({apiUrl:'https://api.example.test/base/',authorizationCodeProvider:async()=>'code',fetch:async(input,init)=>{
    if(String(input).endsWith('/auth/authenticate'))return Response.json({client_token:'token',expires_at:new Date(Date.now()+600000).toISOString(),refresh_after:new Date(Date.now()+500000).toISOString()});
    headers.push(new Headers(init?.headers));
+   if(init?.body)bodies.push(JSON.parse(String(init.body)));
    return Response.json({enabled:true,connection:null,transport:'relay',video:true,model:'gemini-4-live'});
   }});
   expect(await client.getLiveConnection(sessionId)).toMatchObject({transport:'relay',video:true,model:'gemini-4-live'});
   await client.startLiveRelay(sessionId,{connectionId:'c',controlToken:'t'.repeat(64)});
   await client.startLiveConnection(sessionId,{connectionId:'c',controlToken:'t'.repeat(64)},'offer');
   await client.startLiveConnection(sessionId,{connectionId:'c',controlToken:'t'.repeat(64)},'offer',undefined,undefined,{decisionPhotos:true});
+  await client.startLiveConnection(sessionId,{connectionId:'c',controlToken:'t'.repeat(64)},'offer',undefined,undefined,{photoOnFirstSilentDelegation:true});
   expect(headers.map(header=>header.get('x-caltra-live-transports'))).toEqual([
    'webrtc, relay','webrtc, relay, photo-capture-v1','webrtc, relay, photo-capture-v1',
    'webrtc, relay, photo-capture-v1, photo-decision-v1',
+   'webrtc, relay, photo-capture-v1',
+  ]);
+  expect(bodies).toEqual([
+   {connection_id:'c',transport:'relay'},
+   {connection_id:'c',sdp_offer:'offer'},
+   {connection_id:'c',sdp_offer:'offer'},
+   {connection_id:'c',sdp_offer:'offer',photo_on_first_silent_delegation:true},
   ]);
   const access=await client.getLiveRelayAccess(`/client/v1/sessions/${sessionId}/live/c/relay`);
   expect(access).toEqual({url:`wss://api.example.test/base/client/v1/sessions/${sessionId}/live/c/relay`,token:'token'});

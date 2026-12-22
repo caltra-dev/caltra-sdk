@@ -94,6 +94,11 @@ export function LiveControls({ live, settingsUrl, options, onOptionsChange }: {
         onChange={event => onOptionsChange({ ...options, decisionPhotos: event.target.checked })} />
       Capture requested photos with Decisions
     </label>}
+    {settings?.liveModel === "gpt-live-1.2" && <label className="demo-toggle">
+      <input type="checkbox" checked={options.photoOnFirstSilentDelegation ?? false} disabled={busy || !settings.videoEnabled}
+        onChange={event => onOptionsChange({ ...options, photoOnFirstSilentDelegation: event.target.checked })} />
+      Allow one silent photo on visual cue
+    </label>}
     <p id="demo-live-help" className="demo-settings-hint" role="status">
       Runtime reports: <strong>{snapshot?.model ?? "no Live model"}</strong>{snapshot?.transport ? ` over ${snapshot.transport === "relay" ? "the Caltra relay" : "WebRTC"}` : ""}
       {snapshot && snapshot.video !== "unavailable" ? ", camera available" : ", voice only"}.

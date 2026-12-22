@@ -27,12 +27,14 @@ function cameraText(labels:CaltraChatLabels|undefined,error:CaltraLiveVideoError
 }
 
 export function CaltraComposerControls() {
-  const {live,Controls,startWithVideo,decisionPhotos}=useContext(CaltraLiveContext);
+  const {live,Controls,startWithVideo,decisionPhotos,photoOnFirstSilentDelegation}=useContext(CaltraLiveContext);
   return <>{Controls&&<Controls/>}{live&&<LiveButton live={live} startWithVideo={startWithVideo===true}
-    decisionPhotos={decisionPhotos===true}/>}</>;
+    decisionPhotos={decisionPhotos===true} photoOnFirstSilentDelegation={photoOnFirstSilentDelegation===true}/>}</>;
 }
 
-function LiveButton({live,startWithVideo,decisionPhotos}:{live:CaltraLive;startWithVideo:boolean;decisionPhotos:boolean}) {
+function LiveButton({live,startWithVideo,decisionPhotos,photoOnFirstSilentDelegation}:{
+  live:CaltraLive;startWithVideo:boolean;decisionPhotos:boolean;photoOnFirstSilentDelegation:boolean;
+}) {
   const state=useSyncExternalStore(live.subscribe,live.getSnapshot,live.getSnapshot);
   if(!state.enabled)return null;
   const connecting=state.status==='connecting';
@@ -40,6 +42,7 @@ function LiveButton({live,startWithVideo,decisionPhotos}:{live:CaltraLive;startW
   return <TooltipIconButton type="button" data-caltra-live-trigger="" className="ms-auto me-1.5 shrink-0" tooltip={state.elsewhere?'Live is active in another tab':ending?'Ending Live call':connecting?'Cancel Live connection':'Start Live'} aria-label={ending?'Ending Live call':connecting?'Cancel Live connection':'Start Live'} aria-busy={connecting||ending}
     disabled={state.elsewhere||state.status==='active'||ending} onClick={()=>{void (connecting?live.stop():live.start({
       video:startWithVideo,...(decisionPhotos?{decisionPhotos:true}:{}),
+      ...(photoOnFirstSilentDelegation?{photoOnFirstSilentDelegation:true}:{}),
     }));}} variant="ghost" size="icon">
     {connecting||ending?<LoaderCircleIcon className="size-4 animate-spin motion-reduce:animate-none"/>:<AudioLinesIcon className="size-4"/>}
   </TooltipIconButton>;

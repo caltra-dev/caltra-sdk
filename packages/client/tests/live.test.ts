@@ -768,9 +768,10 @@ function videoTransport(video=true) {
 const photoId='40000000-0000-4000-8000-000000000002';
 const photoAttachmentId='40000000-0000-4000-8000-000000000003';
 
-async function photoCall({share=true, countdown=0, expires=15000, geolocation, decisionPhotos, sourceId}: {
+async function photoCall({share=true, countdown=0, expires=15000, geolocation, decisionPhotos, sourceId,
+  photoOnFirstSilentDelegation, videoAvailable=true}: {
   share?:boolean; countdown?:number; expires?:number; geolocation?: Pick<Geolocation,'getCurrentPosition'>;
-  decisionPhotos?:boolean; sourceId?:string;
+  decisionPhotos?:boolean; sourceId?:string; photoOnFirstSilentDelegation?:boolean; videoAvailable?:boolean;
 }={}) {
   const front=new CameraTrack(),back=new CameraTrack();
   const getUserMedia=vi.fn(async(constraints:MediaStreamConstraints)=>constraints.video
@@ -785,13 +786,14 @@ async function photoCall({share=true, countdown=0, expires=15000, geolocation, d
   const createElement=vi.fn((tag:string)=>tag==='canvas'?canvas:video);
   const document=Object.assign(new EventTarget(),{visibilityState:'visible',createElement});
   vi.stubGlobal('document',document);
-  const client={...videoTransport(),
+  const client={...videoTransport(videoAvailable),
     completeLivePhotoCapture:vi.fn<CaltraClient['completeLivePhotoCapture']>(async()=>{}),
     uploadLivePhoto:vi.fn<CaltraClient['uploadLivePhoto']>(async()=>photoAttachmentId),
     removeAttachment:vi.fn<CaltraClient['removeAttachment']>(async()=>({id:photoAttachmentId})),
   };
   const live=new CaltraLive(client,sessionId,()=>{});
-  await live.refresh();await live.start({decisionPhotos});Peer.current.event('session.started');
+  if(!videoAvailable)client.getLiveConnection.mockResolvedValueOnce({enabled:true,transport:'webrtc',video:false,connection:null});
+  await live.refresh();await live.start({decisionPhotos,photoOnFirstSilentDelegation});Peer.current.event('session.started');
   if(share)await live.startVideo();
   const owner=live.owner!;
   const photo_capture={id:photoId,filename:'live-photo.jpg',countdown_seconds:countdown,expires_at:new Date(Date.now()+expires).toISOString(),
@@ -878,29 +880,49 @@ it.each(['disabled','none','delegation','input trigger','unknown source','no sha
   },
 );
 
-it.each(['expire','switch camera','hide tab','mismatched source'] as const)(
-  'takes a fresh still instead of reusing a frozen frame after %s',async cause=>{
+it.each(['expiry','camera switch','tab hiding'] as const)(
+  'declines the owner request for a discarded frame after %s',async cause=>{
     vi.useFakeTimers();
     const {live,client,document,drawImage,toBlob}=await photoCall({
-      decisionPhotos:true,sourceId:cause==='mismatched source'?'other-transcript':photoSourceId,
+      decisionPhotos:true,sourceId:photoSourceId,
     });
     sendPhotoSource();
     sendPhotoDecision();
     expect(drawImage).toHaveBeenCalledOnce();
-    if(cause==='expire')await vi.advanceTimersByTimeAsync(5000);
-    if(cause==='switch camera')await live.switchCamera();
-    if(cause==='hide tab'){
+    if(cause==='expiry')await vi.advanceTimersByTimeAsync(5000);
+    if(cause==='camera switch')await live.switchCamera();
+    if(cause==='tab hiding'){
       document.visibilityState='hidden';document.dispatchEvent(new Event('visibilitychange'));
       document.visibilityState='visible';document.dispatchEvent(new Event('visibilitychange'));
     }
     await live.refresh();
-    await vi.waitFor(()=>expect(live.getSnapshot().photoCapture?.status).toBe('saved'));
-    expect(drawImage).toHaveBeenCalledTimes(2);
-    expect(toBlob).toHaveBeenCalledOnce();
-    expect(client.uploadLivePhoto).toHaveBeenCalledOnce();
+    expect(drawImage).toHaveBeenCalledOnce();
+    expect(toBlob).not.toHaveBeenCalled();
+    expect(client.uploadLivePhoto).not.toHaveBeenCalled();
+    expect(client.completeLivePhotoCapture).toHaveBeenCalledExactlyOnceWith(sessionId,live.owner,photoId,{error:'cancelled'});
     await live.stop();
   },
 );
+
+it('takes a fresh still for an owner request with a different source',async()=>{
+  const {live,client,drawImage,toBlob}=await photoCall({decisionPhotos:true,sourceId:'other-transcript'});
+  sendPhotoSource();
+  sendPhotoDecision();
+  expect(drawImage).toHaveBeenCalledOnce();
+  await live.refresh();
+  await vi.waitFor(()=>expect(live.getSnapshot().photoCapture?.status).toBe('saved'));
+  expect(drawImage).toHaveBeenCalledTimes(2);
+  expect(toBlob).toHaveBeenCalledOnce();
+  expect(client.uploadLivePhoto).toHaveBeenCalledOnce();
+  await live.stop();
+});
+
+it.each([true,false])('advertises the independent silent photo opt-in when camera is available: %s',async videoAvailable=>{
+  const {live,client,getUserMedia}=await photoCall({photoOnFirstSilentDelegation:true,videoAvailable,share:false});
+  expect(client.startLiveConnection.mock.calls[0]?.[5]).toEqual(videoAvailable?{photoOnFirstSilentDelegation:true}:undefined);
+  expect(getUserMedia).toHaveBeenCalledExactlyOnceWith({audio:true});
+  await live.stop();
+});
 
 it.each(['manual','automatic'] as const)('requests one fresh location at the shutter with %s location enabled',async mode=>{
   vi.useFakeTimers();

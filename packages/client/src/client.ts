@@ -344,10 +344,12 @@ export class CaltraClient {
     });
   }
   async startLiveConnection(sessionId: string, owner: CaltraLiveOwner, sdp: string, signal?: AbortSignal, onRequestSent?: () => void,
-    options?: Pick<CaltraLiveStartOptions, "decisionPhotos">) {
+    options?: Pick<CaltraLiveStartOptions, "decisionPhotos" | "photoOnFirstSilentDelegation">) {
     const capabilities = options?.decisionPhotos === true ? `${liveStartCapabilities}, photo-decision-v1` : liveStartCapabilities;
+    const body = JSON.stringify({ connection_id: owner.connectionId, sdp_offer: sdp,
+      ...(options?.photoOnFirstSilentDelegation === true ? { photo_on_first_silent_delegation: true } : {}) });
     return this.request(`/sessions/${encodeURIComponent(sessionId)}/live`,LiveResponseSchema,{method:'POST',signal:signal?AbortSignal.any([signal,AbortSignal.timeout(25000)]):AbortSignal.timeout(25000),
-      headers:{'content-type':'application/json','x-caltra-live-control-token':owner.controlToken,[liveTransportsHeader]:capabilities},body:JSON.stringify({connection_id:owner.connectionId,sdp_offer:sdp})},onRequestSent);
+      headers:{'content-type':'application/json','x-caltra-live-control-token':owner.controlToken,[liveTransportsHeader]:capabilities},body},onRequestSent);
   }
   /** Reserves a relay call (Gemini Live). The response names the relay WebSocket path to attach to. */
   async startLiveRelay(sessionId: string, owner: CaltraLiveOwner, signal?: AbortSignal, onRequestSent?: () => void) {
