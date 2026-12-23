@@ -611,6 +611,7 @@ describe('Live video',()=>{
   render(<CaltraLiveContext.Provider value={{live:live as unknown as CaltraLive,initialView:'embedded'}}><CaltraCallPanel/></CaltraLiveContext.Provider>);
   const buttons=screen.getAllByRole('button').map(button=>button.getAttribute('aria-label')).filter(label=>label!=='Expand call');
   expect(buttons).toEqual(['Turn the microphone off','Start video','End the call']);
+  expect(screen.getByRole<HTMLButtonElement>('button',{name:'Turn the microphone off'}).disabled).toBe(true);
   expect((screen.getByRole('button',{name:'Start video'}) as HTMLButtonElement).disabled).toBe(true);
   update({status:'active'});
   fireEvent.click(screen.getByRole('button',{name:'Start video'}));expect(live.startVideo).toHaveBeenCalledOnce();
@@ -655,6 +656,27 @@ describe('Live video',()=>{
 
 describe('Live presentation', () => {
   beforeAll(mockModalDialogs);
+
+  it.each(['embedded', 'expanded', 'fullscreen'] as const)('keeps media privacy controls available during %s recovery', (initialView) => {
+    const { live, update } = fakeLive({ model: 'gpt-live-1.2', transport: 'webrtc', video: 'on', videoStream: {} as MediaStream });
+    live.setMuted.mockImplementation((muted: boolean) => update({ muted }));
+    live.stopVideo.mockImplementation(() => update({ video: 'off' }));
+    render(<CaltraLiveContext.Provider value={{ live: live as unknown as CaltraLive, initialView }}>
+      <CaltraCallPanel />
+    </CaltraLiveContext.Provider>);
+
+    update({ status: 'connecting', reconnecting: true, video: 'starting', videoStream: null });
+    fireEvent.click(screen.getByRole('button', { name: 'Turn the microphone off' }));
+    expect(live.setMuted).toHaveBeenCalledWith(true);
+    expect(screen.getByRole('button', { name: 'Turn the microphone on' }).getAttribute('aria-pressed')).toBe('true');
+    fireEvent.click(screen.getByRole('button', { name: 'Stop video' }));
+    expect(live.stopVideo).toHaveBeenCalledOnce();
+
+    const startVideo = screen.getByRole<HTMLButtonElement>('button', { name: 'Start video' });
+    expect(startVideo.disabled).toBe(true);
+    fireEvent.click(startVideo);
+    expect(live.startVideo).not.toHaveBeenCalled();
+  });
 
   it.each([
     [undefined, 'expanded'],

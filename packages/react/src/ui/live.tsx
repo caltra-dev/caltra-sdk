@@ -134,18 +134,22 @@ function LiveCall({live, state, notice, networkToast}: {
   const stream = state.videoStream;
   const rejected = state.videoError === "rejected";
   const active = state.status === "active";
+  const reconnecting = state.status === "connecting" && state.reconnecting === true;
+  const sharingVideo = state.video === "on" || state.video === "starting";
+  const toggleVideo = sharingVideo && (active || reconnecting) ? () => live.stopVideo()
+    : active && state.video === "off" ? () => { void live.startVideo(); } : undefined;
   const showPhotoLocation = photoLocationEnabled && active && state.video === "on" && !!stream;
   const locationControl = showPhotoLocation && <PhotoLocationControl label="Include location with Live photos for this call"
     checked={state.photoLocation === true} onChange={setPhotoLocation} overVideo={view !== "embedded"} />;
   const controls = <VoiceConversation mode={active ? (state.speaking ? "speaking" : "listening") : "connecting"}
         showStatusText={false} layout="composer"
         amplitude={state.amplitude} transcript={state.transcript} muted={state.muted}
-        onToggleMute={active?()=>live.setMuted(!state.muted):undefined}
+        onToggleMute={active || reconnecting ? () => live.setMuted(!state.muted) : undefined}
         onEnd={()=>{void live.stop();}}
         // Show the camera control only when the current call can carry video.
         video={state.video==='unavailable'?undefined:state.video}
-        onToggleVideo={active?()=>{if(state.video==='off')void live.startVideo();else live.stopVideo();}:undefined}
-        videoNotice={rejected ? null : notice} videoBlocked={state.videoError==='not-found'}/>;
+        onToggleVideo={toggleVideo}
+        videoNotice={rejected ? null : notice} videoBlocked={state.video === "off" && state.videoError === "not-found"}/>;
   if (view !== "embedded") {
     const surface = <CallSurface live={live} stream={stream} notice={stream || rejected ? notice : null} muted={state.muted}
       canSwitchCamera={state.canSwitchCamera} cameraZoom={state.cameraZoom} playbackBlocked={state.playbackBlocked}

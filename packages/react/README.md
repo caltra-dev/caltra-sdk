@@ -89,7 +89,7 @@ When the session's runtime has Live enabled, CaltraChat shows a Start Live butto
 
 Both large views keep the call controls at the bottom. **Enter full screen** and **Exit full screen** switch between them when the chat and the viewport differ. Browsers without modal dialog support use the expanded view. Use **Minimize call**, **Minimize video** or Escape to return to the transcript. Switching views preserves the microphone, camera, zoom and floating panel position.
 
-Live WebRTC recovery runs in the background. When the browser goes offline during startup or a call, CaltraChat shows one brief notification near the bottom of the current view. It clears when the browser comes back online or the caller cancels. The notification uses `locale`, or the document language when `locale` is omitted, and accepts a `labels.liveOffline` override.
+Live WebRTC recovery runs in the background. While a call reconnects, callers can mute their microphone or turn off a camera that was sharing. **Start video** becomes available when the call reconnects. When the browser goes offline during startup or a call, CaltraChat shows one brief notification near the bottom of the current view. It clears when the browser comes back online or the caller cancels. The notification uses `locale`, or the document language when `locale` is omitted, and accepts a `labels.liveOffline` override.
 
 In the transcript, drag the video or the animated orb to move the controls and preview together. They snap to the nearest of nine positions. You can also focus the group and use the arrow keys. With the camera off, the controls are still movable.
 
