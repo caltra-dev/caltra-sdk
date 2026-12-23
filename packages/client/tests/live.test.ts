@@ -461,6 +461,38 @@ it('polls independently of session events when the provider closes before Caltra
  expect(vi.getTimerCount()).toBe(0);
 });
 
+it.each(['same','newer'])('settles the observed %s reservation when the terminal stop receipt follows the final read',async reservation=>{
+ vi.useFakeTimers();
+ const client=transport(),live=new CaltraLive(client,sessionId,()=>{});
+ await live.start();
+ const owner=live.owner!,peer=Peer.current;
+ const observed=reservation==='same'?owner:{connectionId:crypto.randomUUID(),controlToken:'other'};
+ peer.event('session.started');
+ const response=Promise.withResolvers<CaltraLiveResponse>();
+ client.stopLiveConnection.mockReturnValueOnce(response.promise);
+ client.getLiveConnection.mockResolvedValue({enabled:true,connection:{...connection(observed),status:'ending',end_code:'user_stopped'}});
+ const stop=live.stop();
+ await vi.advanceTimersByTimeAsync(782);
+ peer.event('session.closed',{event_id:'closed',session:{id:'provider-session'}});
+ await vi.advanceTimersByTimeAsync(8);
+ expect(client.getLiveConnection).toHaveBeenCalledOnce();
+ expect(live.getSnapshot()).toMatchObject({awaitingClose:true,closeTimedOut:false});
+ await vi.advanceTimersByTimeAsync(410);
+ response.resolve({connection:ended(owner)});
+ await stop;
+ expect(live.getSnapshot()).toMatchObject({
+  status:'idle',awaitingClose:reservation==='newer',closeTimedOut:false,elsewhere:false,error:null,
+ });
+ expect(client.getLiveConnection).toHaveBeenCalledOnce();
+ if(reservation==='same'){
+  expect(vi.getTimerCount()).toBe(0);
+  await live.start();
+  expect(client.startLiveConnection).toHaveBeenCalledTimes(2);
+ }
+ client.getLiveConnection.mockResolvedValue({enabled:true,connection:null});
+ await live.stop();
+});
+
 it('rechecks a hydrated ending call before starting on a fresh explicit intent',async()=>{
  vi.useFakeTimers();
  const client=transport(),live=new CaltraLive(client,sessionId,()=>{});

@@ -1092,9 +1092,11 @@ export class CaltraLive {
     } finally {
       clearTimeout(timeout);
       deadline.abort();
-      const timedOut=this.snapshot.awaitingClose===true&&this.closeWatch?.timedOut===true;
+      // A terminal stop receipt can overtake the final read without another session event.
+      const watch=this.closeWatch;
       this.stopping=undefined;
-      this.update({status:'idle',closeTimedOut:timedOut,amplitude:0,speaking:false,playbackBlocked:false});
+      this.update({status:'idle',awaitingClose:watch!==undefined,closeTimedOut:watch?.timedOut??false,
+        amplitude:0,speaking:false,playbackBlocked:false});
     }
   }
   private async finishRecoveryStop(recovery:WebRtcRecovery,owner:CaltraLiveOwner|undefined,peer:RTCPeerConnection|undefined,
