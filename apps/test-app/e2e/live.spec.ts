@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 
 // Chromium's fake devices give a real microphone (a beep) and camera, so the SDK's AudioWorklet,
 // relay WebSocket and JPEG capture run for real against the local stub relay.
@@ -414,7 +414,24 @@ for (const { source, native, userStop } of [
   await peer.evaluate(remote => { remote.audio.pause(); remote.audio.srcObject = null; remote.pc.close(); });
 });
 
-for (const brief of [true, false]) test(`Live recovers from ${brief ? "a short offline switch without a notice" : "an offline startup with one transient notice"}`, async ({ page, context }) => {
+async function expectCenteredVoiceSignal(call: Locator, end: Locator) {
+  const signal = call.locator(".caltra-voice-signal");
+  await expect(signal).toBeVisible();
+  const [surface, orb, button] = await Promise.all([call.boundingBox(), signal.boundingBox(), end.boundingBox()]);
+  expect(orb!.width).toBeGreaterThan(surface!.width * 0.3);
+  expect(orb!.height).toBeCloseTo(orb!.width, 0);
+  expect(orb!.x + orb!.width / 2).toBeCloseTo(surface!.x + surface!.width / 2, 0);
+  expect(orb!.y + orb!.height / 2).toBeCloseTo(surface!.y + surface!.height / 2, 0);
+  expect(orb!.y + orb!.height).toBeLessThan(button!.y);
+}
+
+const recoveryScenarios = [
+  { view: "expanded", brief: true },
+  { view: "expanded", brief: false },
+  { view: "fullscreen", brief: false },
+] as const;
+
+for (const { view, brief } of recoveryScenarios) test(`Live recovers from ${brief ? "a short offline switch without a notice" : "an offline startup with one transient notice"} in ${view} view`, async ({ page, context }) => {
   test.skip(process.env.CALTRA_DEMO_MODE === "real", "Uses a loopback WebRTC peer.");
   await page.setViewportSize({ width: 360, height: 700 });
   await page.emulateMedia({ reducedMotion: "reduce" });
@@ -458,6 +475,7 @@ for (const brief of [true, false]) test(`Live recovers from ${brief ? "a short o
     return route.fulfill({ json: { ...settings, connection } });
   });
   await page.getByRole("button", { name: "Settings", exact: true }).click();
+  await page.getByRole("combobox", { name: "Initial Live view" }).selectOption(view);
   await page.getByRole("combobox", { name: "Language" }).selectOption("it");
   await page.getByRole("combobox", { name: "Color mode" }).selectOption("dark");
   await page.getByRole("button", { name: "Close settings" }).click();
@@ -478,6 +496,8 @@ for (const brief of [true, false]) test(`Live recovers from ${brief ? "a short o
   try {
     await start.click();
     const call = page.getByRole("dialog", { name: "Chiamata in diretta" });
+    await expect(call).toHaveAttribute("data-live-view", view);
+    const signal = call.locator(".caltra-voice-signal");
     const end = call.getByRole("button", { name: "Termina chiamata" });
     const notice = call.getByText("Sei offline", { exact: true });
     if (!brief) {
@@ -486,13 +506,19 @@ for (const brief of [true, false]) test(`Live recovers from ${brief ? "a short o
       const box = await notice.boundingBox();
       const endBox = await end.boundingBox();
       expect(box!.y + box!.height).toBeLessThan(endBox!.y);
+      await expect(signal).toHaveAttribute("data-mode", "connecting");
+      await expectCenteredVoiceSignal(call, end);
       expect(posts).toBe(0);
       await expect(notice).toBeHidden({ timeout: 6_000 });
-      await expect(call).toBeVisible();
+      await expectCenteredVoiceSignal(call, end);
+      expect(await end.boundingBox()).toEqual(endBox);
     }
     await context.setOffline(false);
     await expect(call.getByRole("button", { name: "Disattiva microfono" })).toBeEnabled({ timeout: 15_000 });
     await expect.poll(() => peer.evaluate(pc => pc.sctp?.state)).toBe("connected");
+    await expect(signal).toHaveAttribute("data-mode", "listening");
+    await expect(notice).toBeHidden();
+    await expectCenteredVoiceSignal(call, end);
     expect(posts).toBe(1);
     expect(await toastAppearances.evaluate(({ result }) => result)).toEqual(brief ? [] : ["Sei offline"]);
     await expect(page.locator('.caltra-chat__connection[role="alert"]')).toHaveCount(0);

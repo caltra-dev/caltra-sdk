@@ -188,23 +188,26 @@ export const CallSurface = memo(function CallSurface({
           </div>
           {locationControl}
         </div>
-        <div className="relative flex flex-col items-center gap-4">
-          {networkToast}
-          {notice && <span role="alert" className="rounded-xl bg-black/75 px-4 py-2 text-center">{notice}</span>}
-          {playbackBlocked && <Button type="button" className="min-h-11" onClick={() => void live.play()}>{t("Enable voice playback")}</Button>}
-          {stream ? <div className="flex flex-wrap justify-center gap-3">
-            <Button type="button" size="icon" aria-pressed={muted}
-              aria-label={muted ? t("Turn the microphone on") : t("Turn the microphone off")}
-              onClick={() => live.setMuted(!muted)} className={control + " aria-pressed:bg-white aria-pressed:text-black"}>
-              {muted ? <MicOffIcon className="size-6" /> : <MicIcon className="size-6" />}
-            </Button>
-            {canSwitchCamera && <Button type="button" size="icon" aria-label={t("Switch camera")}
-              onClick={() => void live.switchCamera()} className={control}><SwitchCameraIcon className="size-6" /></Button>}
-            <Button type="button" size="icon" aria-label={t("Stop video")}
-              onClick={() => live.stopVideo()} className={control}><VideoOffIcon className="size-6" /></Button>
-            <Button type="button" size="icon" aria-label={t("End the call")}
-              onClick={() => void live.stop()} className={control + " bg-red-600 hover:bg-red-700"}><PhoneOffIcon className="size-6" /></Button>
-          </div> : <ThreadPortalContainer.Provider value={dialog}>{children}</ThreadPortalContainer.Provider>}
+        <div>
+          {/* The toast anchors above the controls while the voice signal is positioned by the full overlay. */}
+          <div className="relative">{networkToast}</div>
+          <div className="flex flex-col items-center gap-4">
+            {notice && <span role="alert" className="rounded-xl bg-black/75 px-4 py-2 text-center">{notice}</span>}
+            {playbackBlocked && <Button type="button" className="min-h-11" onClick={() => void live.play()}>{t("Enable voice playback")}</Button>}
+            {stream ? <div className="flex flex-wrap justify-center gap-3">
+              <Button type="button" size="icon" aria-pressed={muted}
+                aria-label={muted ? t("Turn the microphone on") : t("Turn the microphone off")}
+                onClick={() => live.setMuted(!muted)} className={control + " aria-pressed:bg-white aria-pressed:text-black"}>
+                {muted ? <MicOffIcon className="size-6" /> : <MicIcon className="size-6" />}
+              </Button>
+              {canSwitchCamera && <Button type="button" size="icon" aria-label={t("Switch camera")}
+                onClick={() => void live.switchCamera()} className={control}><SwitchCameraIcon className="size-6" /></Button>}
+              <Button type="button" size="icon" aria-label={t("Stop video")}
+                onClick={() => live.stopVideo()} className={control}><VideoOffIcon className="size-6" /></Button>
+              <Button type="button" size="icon" aria-label={t("End the call")}
+                onClick={() => void live.stop()} className={control + " bg-red-600 hover:bg-red-700"}><PhoneOffIcon className="size-6" /></Button>
+            </div> : <ThreadPortalContainer.Provider value={dialog}>{children}</ThreadPortalContainer.Provider>}
+          </div>
         </div>
       </div>
     </dialog>
