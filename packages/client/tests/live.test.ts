@@ -178,14 +178,20 @@ it('waits for the exact authenticated owner to become active before requesting i
   await live.stop();
 });
 
-it.each(['vacant slot','different owner'])('replays the same request only when safe after a failed fetch with %s',async state=>{
+it.each(['vacant slot','closed prior owner','different active owner','same ended owner'])('replays only when safe after a failed fetch with %s',async state=>{
   const client=transport(),live=new CaltraLive(client,sessionId,()=>{});
-  client.getLiveConnection.mockResolvedValueOnce({enabled:true,transport:'webrtc',connection:state==='vacant slot'
-    ?null:connection({connectionId:crypto.randomUUID(),controlToken:'another owner'})});
-  client.startLiveConnection.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+  const otherOwner={connectionId:crypto.randomUUID(),controlToken:'another owner'};
+  client.startLiveConnection.mockImplementationOnce(async(_session,owner)=>{
+    const observed={
+      'vacant slot':null,'closed prior owner':ended(otherOwner),'different active owner':connection(otherOwner),'same ended owner':ended(owner),
+    }[state];
+    client.getLiveConnection.mockResolvedValueOnce({enabled:true,transport:'webrtc',connection:observed!});
+    throw new TypeError('Failed to fetch');
+  });
   await live.start();
-  expect(client.startLiveConnection).toHaveBeenCalledTimes(state==='vacant slot'?2:1);
-  if(state==='vacant slot'){
+  const safe=state==='vacant slot'||state==='closed prior owner';
+  expect(client.startLiveConnection).toHaveBeenCalledTimes(safe?2:1);
+  if(safe){
     expect(client.startLiveConnection.mock.calls[0]!.slice(0,3)).toEqual(client.startLiveConnection.mock.calls[1]!.slice(0,3));
     await live.stop();
   }else expect(live.getSnapshot()).toMatchObject({status:'idle',error:null});
@@ -443,9 +449,13 @@ it('waits for server cleanup after stop without claiming another tab owns the ca
  expect(client.startLiveConnection).toHaveBeenCalledTimes(2);
  await live.stop();
 });
-it('ends a connection that never becomes ready',async()=>{
- vi.useFakeTimers();const client=transport(),live=new CaltraLive(client,sessionId,()=>{});await live.start();await vi.advanceTimersByTimeAsync(20001);
- expect(live.getSnapshot()).toMatchObject({status:'idle',error:expect.stringContaining('timed out')});expect(client.stopLiveConnection).toHaveBeenCalledOnce();
+it.each(['open','connecting'])('distinguishes a provider readiness timeout from a data channel stuck %s',async channelState=>{
+ vi.useFakeTimers();const client=transport(),live=new CaltraLive(client,sessionId,()=>{});
+ await live.start();const peer=Peer.current;
+ peer.connectionState='connected';peer.iceConnectionState='completed';peer.channel.readyState=channelState;
+ await vi.advanceTimersByTimeAsync(20_000);
+ expect(client.stopLiveConnection).toHaveBeenCalledOnce();
+ expect(live.getSnapshot()).toMatchObject({status:'idle',error:channelState==='open'?expect.stringContaining('timed out'):null});
 });
 
 it('reports WebRTC startup after observing audio RTP and playback, once per attempt',async()=>{

@@ -304,7 +304,7 @@ export class CaltraLive {
       if(generation!==this.generation)return;
       if(awaitingStart&&(browserOffline()||webRtcRequestInterrupted(error))){
         this.updateNetworkNotice();
-        await this.recoverWebRtc(generation,'peer-disconnected');
+        await this.recoverWebRtc(generation);
       }else{
         abort.abort();
         await this.failed(error,reserved,error instanceof WebRtcNetworkError);
@@ -332,7 +332,9 @@ export class CaltraLive {
         if(!samePeer())break;
         if(!state)continue;
         if(state.enabled===false||state.transport==='relay')break;
-        if(state.connection===null&&state.enabled===true)return await submit();
+        const previousClosed=state.connection?.id!==owner.connectionId&&
+          (state.connection?.status==='ended'||state.connection?.status==='failed');
+        if(state.enabled===true&&(state.connection===null||previousClosed))return await submit();
         if(state.connection?.id!==owner.connectionId)break;
         if(state.connection.status==='active')return await submit();
         if(state.connection.status!=='starting')break;
@@ -604,8 +606,8 @@ export class CaltraLive {
     if(generation!==this.generation||this.snapshot.status!=='connecting')return;
     this.readinessExpired=true;
     if(this.peerLoss||this.recovery)return;
-    if(this.webRtc?.admitted&&this.peer?.connectionState!=='connected'&&this.channel?.readyState!=='open'){
-      void this.recoverWebRtc(generation,'peer-disconnected');
+    if(this.webRtc?.admitted&&this.peer&&!this.webRtcPathReady(this.peer)){
+      void this.recoverWebRtc(generation);
       return;
     }
     startup?.finish('failed');
@@ -722,7 +724,7 @@ export class CaltraLive {
     if(!expectedClose)this.reportLoss();
     await this.stop();
   }
-  private async recoverWebRtc(generation:number,signal:CaltraLiveDisconnect['signal']):Promise<void> {
+  private async recoverWebRtc(generation:number,signal?:CaltraLiveDisconnect['signal']):Promise<void> {
     if(generation!==this.generation||!this.owner||this.loss||this.stopping)return;
     const owner=this.owner;
     const options=this.webRtc;
@@ -734,7 +736,8 @@ export class CaltraLive {
     const abort=recovery.abort.signal;
     const removeNetworkListener=observeNetwork(()=>this.updateNetworkNotice());
     this.startup?.finish('failed');
-    if(options?.admitted){this.captureLoss(signal);this.reportLoss(false);}
+    // Start timings already cover readiness timeouts. Disconnect summaries require a real media signal.
+    if(options?.admitted&&signal){this.captureLoss(signal);this.reportLoss(false);}
     // Even during an outage, release local media. Stop owns signaling until the old call is closed.
     try {
       await this.stopConnection(true,recovery);
