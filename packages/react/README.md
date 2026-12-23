@@ -91,6 +91,8 @@ Both large views keep the call controls at the bottom. **Enter full screen** and
 
 Live WebRTC recovery runs in the background. While a call reconnects, callers can mute their microphone or turn off a camera that was sharing. **Start video** becomes available when the call reconnects. When the browser goes offline during startup or a call, CaltraChat shows one brief notification near the bottom of the current view. It clears when the browser comes back online or the caller cancels. The notification uses `locale`, or the document language when `locale` is omitted, and accepts a `labels.liveOffline` override.
 
+When `hidden` is set, CaltraChat cancels any pending WebRTC startup or reconnect on a runtime it owns. The conversation, draft, and connected call stay in place. A runtime passed through `runtime` remains under the host's control.
+
 In the transcript, drag the video or the animated orb to move the controls and preview together. They snap to the nearest of nine positions. You can also focus the group and use the arrow keys. With the camera off, the controls are still movable.
 
 `live.startWithVideo` defaults to `false` in all views. Set it to ask for the camera when a video-enabled call starts. During the call, choose **Start video** to share your camera.

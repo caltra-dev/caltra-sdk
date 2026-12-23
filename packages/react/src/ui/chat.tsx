@@ -96,7 +96,7 @@ export interface CaltraChatPresentationProps {
   theme?: CaltraThemeName | CaltraTheme;
   /** System follows prefers-color-scheme, including changes while the chat is mounted. */
   colorMode?: CaltraColorMode;
-  /** Hide the panel without disposing its session or draft. */
+  /** Hide the panel while preserving its session and draft. A chat-owned WebRTC connection still in progress is cancelled. */
   hidden?: boolean;
   submitMode?: CaltraComposerProps["submitMode"];
   /** Live call options. Video applies when the runtime allows camera input. */
@@ -147,6 +147,18 @@ function ChatSession(props: CaltraChatProps) {
     void session.start().catch(() => undefined);
     return () => { void session.stop(); };
   }, [session, props.runtime]);
+  useLayoutEffect(() => {
+    const live = session.live;
+    if (!hidden || props.runtime || !live) return;
+    const cancelConnecting = () => {
+      const { status, transport } = live.getSnapshot();
+      if (status === "connecting" && transport === "webrtc") void live.stop().catch(() => undefined);
+    };
+    // A call can enter recovery while hidden. Cancel inline before it can reacquire media.
+    const unsubscribe = live.subscribe(cancelConnecting);
+    cancelConnecting();
+    return () => { unsubscribe(); };
+  }, [hidden, session, props.runtime]);
   const snapshot = useSyncExternalStore(session.subscribe, session.getSnapshot, session.getSnapshot);
   const turnActivity = !components.Message && !components.Reasoning && !components.Tool;
   const photoLocationSupported = !!props.photoLocation && snapshot.attachmentsEnabled === true && snapshot.photoLocationEnabled === true;

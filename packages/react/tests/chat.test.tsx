@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { CaltraApiError, CaltraSessionRuntime, type CaltraSessionMessage, type CaltraLive, type CaltraLiveSnapshot } from "@caltra/client";
+import { CaltraApiError, CaltraLive, CaltraSessionRuntime, type CaltraSessionMessage, type CaltraLiveSnapshot } from "@caltra/client";
 import { createCaltraTheme } from "../src/themes/index.js";
 import { CaltraChat, CaltraComposer, CaltraConnection } from "../src/ui/chat.js";
 import { CaltraCallPanel, CaltraComposerControls, CaltraLiveContext } from "../src/ui/live.js";
@@ -496,6 +496,54 @@ it('keeps the draft and viewport visible while connecting and cancels from the L
   if(originalMedia)Object.defineProperty(navigator,'mediaDevices',originalMedia);
   else Reflect.deleteProperty(navigator,'mediaDevices');
  }
+});
+
+it.each([false, true])('respects runtime ownership of pending WebRTC connections when hidden (caller owned: %s)', async (callerOwned) => {
+  const f = fixture();
+  const client = {
+    ...f.client, getLiveConnection: async () => ({ enabled: true, connection: null, transport: 'webrtc' }),
+    startLiveConnection: vi.fn(), stopLiveConnection: vi.fn(),
+  };
+  const runtime = callerOwned ? new CaltraSessionRuntime(client as never, 'hidden-live') : undefined;
+  const source = runtime ? { runtime } : { client: client as never, sessionId: 'hidden-live' };
+  const start = vi.spyOn(CaltraLive.prototype, 'start');
+  const online = vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false);
+  const originalMedia = Object.getOwnPropertyDescriptor(navigator, 'mediaDevices');
+  const getUserMedia = vi.fn(() => new Promise<MediaStream>(() => {}));
+  Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: { getUserMedia } });
+  const view = render(<CaltraChat {...source} live={{ initialView: 'embedded' }} />);
+  try {
+    const ready = runtime?.start();
+    await f.resolve('Saved history');
+    await ready;
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Keep this draft' } });
+    fireEvent.click(await screen.findByRole('button', { name: 'Start Live' }));
+    const live = start.mock.contexts[0] as CaltraLive;
+    expect(live.getSnapshot().status).toBe('connecting');
+    view.rerender(<CaltraChat {...source} live={{ initialView: 'embedded' }} hidden />);
+    if (callerOwned) {
+      expect(live.getSnapshot().status).toBe('connecting');
+      await act(() => live.stop());
+    } else {
+      await waitFor(() => expect(live.getSnapshot().status).toBe('idle'));
+      online.mockReturnValue(true);
+      // A later connection transition, such as a reconnect, must be cancelled while still hidden.
+      await act(() => live.start());
+      await waitFor(() => expect(live.getSnapshot().status).toBe('idle'));
+    }
+    expect(getUserMedia).not.toHaveBeenCalled();
+    expect(client.startLiveConnection).not.toHaveBeenCalled();
+    view.rerender(<CaltraChat {...source} live={{ initialView: 'embedded' }} />);
+    expect(screen.getByRole<HTMLTextAreaElement>('textbox').value).toBe('Keep this draft');
+    expect(f.client.openSessionEvents).toHaveBeenCalledOnce();
+  } finally {
+    view.unmount();
+    await runtime?.stop();
+    start.mockRestore();
+    online.mockRestore();
+    if (originalMedia) Object.defineProperty(navigator, 'mediaDevices', originalMedia);
+    else Reflect.deleteProperty(navigator, 'mediaDevices');
+  }
 });
 
 it('keeps the regular transcript visible through Live without duplicating speech beside its composer',()=>{
