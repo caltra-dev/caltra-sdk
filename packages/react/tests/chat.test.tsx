@@ -640,16 +640,38 @@ describe('Live network notice', () => {
   });
 });
 
-it('keeps the Live trigger unavailable until the previous call finishes closing',()=>{
- const {live,update}=fakeLive({status:'idle',awaitingClose:true});
- render(<CaltraLiveContext.Provider value={{live:live as unknown as CaltraLive}}><CaltraCallPanel/><CaltraComposerControls/></CaltraLiveContext.Provider>);
- const trigger=screen.getByRole('button',{name:'Ending Live call'});
- expect((trigger as HTMLButtonElement).disabled).toBe(true);
- expect(screen.getByRole('status')).toBeTruthy();
- update({awaitingClose:false});
- expect(screen.queryByRole('status')).toBeNull();
- fireEvent.click(screen.getByRole('button',{name:'Start Live'}));
- expect(live.start).toHaveBeenCalledOnce();
+it('shows a busy Live trigger until close times out, then offers a recheck with one temporary notice', async () => {
+  vi.useFakeTimers();
+  const { live, update } = fakeLive({ status: 'idle', awaitingClose: true });
+  const view = render(<CaltraLiveContext.Provider value={{ live: live as unknown as CaltraLive }}>
+    <CaltraCallPanel /><CaltraComposerControls />
+  </CaltraLiveContext.Provider>);
+  try {
+    const trigger = screen.getByRole<HTMLButtonElement>('button', { name: 'Ending Live call' });
+    expect(trigger.disabled).toBe(true);
+    expect(trigger.getAttribute('aria-busy')).toBe('true');
+    expect(screen.queryByRole('status')).toBeNull();
+    expect(screen.queryByText('Couldn’t confirm the call ended')).toBeNull();
+
+    update({ closeTimedOut: true });
+    const retry = screen.getByRole<HTMLButtonElement>('button', { name: 'Retry Live' });
+    expect(retry.disabled).toBe(false);
+    expect(retry.getAttribute('aria-busy')).toBe('false');
+    expect(screen.getByText('Couldn’t confirm the call ended').parentElement?.getAttribute('aria-live')).toBe('polite');
+    expect(screen.queryByRole('alert')).toBeNull();
+    act(() => vi.advanceTimersByTime(4_000));
+    update({ closeTimedOut: true });
+    expect(screen.queryByText('Couldn’t confirm the call ended')).toBeNull();
+
+    await act(async () => { fireEvent.click(retry); });
+    expect(live.start).toHaveBeenCalledOnce();
+    expect(live.start).toHaveBeenCalledWith({ video: false }, expect.any(AbortSignal));
+    update({ awaitingClose: false, closeTimedOut: false });
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Start Live' }).disabled).toBe(false);
+  } finally {
+    view.unmount();
+    vi.useRealTimers();
+  }
 });
 
 describe('Live video',()=>{
