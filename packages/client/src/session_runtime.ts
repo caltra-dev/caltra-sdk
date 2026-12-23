@@ -223,9 +223,10 @@ export class CaltraSessionRuntime {
   }
 
   async stop(): Promise<void> {
-    const liveStop=this.live && this.live.getSnapshot().status!=='idle'?this.live.stop():undefined;
+    const liveStop=this.live?.stop();
     const reasoningStops = [...this.reasoningResources].map(resource => resource.stop());
     this.generation += 1;
+    const generation = this.generation;
     this.update({ messages: this.snapshot.messages.filter(message => !this.pendingSends.has(message.id)) });
     this.pendingSends.clear();
     this.toolDetails.clear();
@@ -244,6 +245,7 @@ export class CaltraSessionRuntime {
     this.rejectReady = undefined;
     this.resolveReady = undefined;
     await Promise.all([liveStop,...reasoningStops, connection?.close().catch(() => undefined)]);
+    if (generation === this.generation) this.live?.stopWatchingClose();
   }
 
   async refresh(): Promise<void> {

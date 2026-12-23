@@ -34,8 +34,10 @@ export type CaltraLiveOwner={connectionId:string;controlToken:string};
 export type CaltraLiveVideoError='not-found'|'denied'|'stopped'|'failed'|'switch-failed'|'rejected';
 export interface CaltraLiveSnapshot {
   enabled:boolean; status:'idle'|'connecting'|'active'|'ending'; muted:boolean; elsewhere:boolean;
-  /** The server is still closing a call after browser ownership has been released. */
+  /** The previous call may still reserve the session after browser ownership has been released. */
   awaitingClose?:boolean;
+  /** The interactive disconnect wait expired. The session slot still needs confirmation. */
+  closeTimedOut?:boolean;
   error:string|null; playbackBlocked:boolean; amplitude:number; speaking:boolean;
   /** Transient UI notice based on the browser explicitly reporting that it is offline. */
   networkNotice?:'offline'|null;
@@ -71,11 +73,15 @@ export interface CaltraLiveStartOptions {
 }
 const expectedEndCodes=new Set(['user_stopped','silence_timeout','call_time_limit','caller_ended']);
 const goodbyeEndCodes=new Set(['user_stopped','silence_timeout']);
+const closeWaitMs=15_000;
+const closeFollowUpMs=60_000;
+const closeStatusReadMs=2_000;
 const providerClosedEvent=z.object({type:z.literal('session.closed'),event_id:z.string().min(1),session:z.object({id:z.string().min(1)})});
 type ActiveWebRtc = Pick<CaltraLiveStartOptions,'decisionPhotos'|'video'> & { replaced:boolean; admitted?:boolean };
 type WebRtcCameraPreference = { facing:'user'|'environment'; zoom?:number };
 type WebRtcReplacement = { muted:boolean; camera?:WebRtcCameraPreference };
-type WebRtcRecovery = { abort:AbortController; video:boolean; camera?:WebRtcCameraPreference; stop?:CaltraLiveResponse };
+type WebRtcRecovery = { connectionId:string; abort:AbortController; video:boolean; camera?:WebRtcCameraPreference; stop?:CaltraLiveResponse };
+type CloseWatch = { connectionId:string; abort:AbortController; deadline:number; timedOut:boolean };
 type PreparedWebRtc = { peer:RTCPeerConnection; audioSender?:RTCRtpSender; videoTransceiver?:RTCRtpTransceiver; negotiated:boolean; sdp:string };
 
 /**
@@ -110,8 +116,13 @@ export class CaltraLive {
   private readinessExpired=false;
   private networkRevision=0;
   private acknowledgeStop?:()=>void;
-  private ownedCloseStatus?:'ending'|'terminal';
+  private ownedCloseConfirmed=false;
+  private closeWatch?:CloseWatch;
+  private closedConnectionId?:string;
+  private closeRecheck?:{abort:AbortController; pending:Promise<void>};
   private connectionRequest=0;
+  private connectionRead=0;
+  private appliedConnectionRead=0;
   private relay?:CaltraLiveRelay;private pcm?:CaltraLivePcmAudio;private videoAvailable=false;private videoAttempt=0;private watchingCameras=false;
   private videoSender?: RTCRtpSender;
   private videoNegotiated=false;
@@ -149,46 +160,56 @@ export class CaltraLive {
     this.disconnectListeners.add(listener);
     return ()=>{this.disconnectListeners.delete(listener);};
   }
-  async refresh(signal?: AbortSignal):Promise<void> { await this.refreshConnection(false, signal); }
+  async refresh(signal?: AbortSignal):Promise<void> { await this.refreshConnection(signal); }
 
   /** Reuses an initial session read. Null asks for an independent Live read, while undefined skips hydration. */
   async hydrate(initial: Promise<CaltraLiveResponse | null | undefined>, signal: AbortSignal): Promise<void> {
-    await this.refreshConnection(false, signal, initial);
+    await this.refreshConnection(signal, initial);
   }
 
-  private async refreshConnection(finishing=false, signal?: AbortSignal, initial?: Promise<CaltraLiveResponse | null | undefined>):Promise<boolean> {
+  private async refreshConnection(signal?: AbortSignal, initial?: Promise<CaltraLiveResponse | null | undefined>,
+    background=false):Promise<{response:CaltraLiveResponse; expectedClose:boolean}|undefined> {
     const generation=this.generation;
-    const request=++this.connectionRequest;
+    // Close polling never invalidates an in-flight bootstrap, SSE or explicitly requested read.
+    const request=background?this.connectionRequest:++this.connectionRequest;
+    const read=++this.connectionRead;
     // Both the bootstrap and standalone reads can race a newer SSE invalidation or local call change.
-    const current=()=>generation===this.generation&&request===this.connectionRequest&&!signal?.aborted;
+    const current=()=>generation===this.generation&&request===this.connectionRequest&&read>=this.appliedConnectionRead&&!signal?.aborted;
     try {
       const state=initial?await initial:null;
-      if(!current()||state===undefined)return false;
+      if(!current()||state===undefined)return;
       // An owned tab refreshes directly after SSE reconnects because bootstrap omits pending photos.
       const response=(this.owner&&this.photoCapture?null:state)??await this.client.getLiveConnection(this.sessionId,signal,this.owner);
-      if(!current())return false;
+      if(!current()||(response.connection&&response.connection.session_id!==this.sessionId))return;
       const { connection, enabled, transport = null, video, model = null, webrtc_data_channel_id } = response;
-      this.negotiatedEvents=enabled===true&&transport==='webrtc'&&model==='gpt-live-1.2'&&webrtc_data_channel_id===4;
       const open = connection && ['starting','active','ending'].includes(connection.status);
+      // A closed connection cannot reserve this session again. Ignore an older concurrent read.
+      if(open&&connection.id===this.closedConnectionId)return;
+      this.appliedConnectionRead=read;
+      this.negotiatedEvents=enabled===true&&transport==='webrtc'&&model==='gpt-live-1.2'&&webrtc_data_channel_id===4;
       const relay=Boolean(this.client.startLiveRelay&&this.client.getLiveRelayAccess);
       const available=video===true&&(transport==='webrtc'||(transport==='relay'&&relay));
       // An SSE refresh can supersede the final stop read after ownership was released.
-      const idle=finishing||this.snapshot.status==='idle'||(this.snapshot.status==='ending'&&!this.owner);
+      const idle=this.snapshot.status==='idle'||(this.snapshot.status==='ending'&&!this.owner);
       // Only idle calls follow the latest settings. Reserved calls use their pinned media capability.
       if(idle){
         this.videoAvailable=available;
         this.resetVideo();
       }
+      if(!current())return;
       // An ending call reserves the session even when no browser is connected anymore.
       const unowned = !this.recovery&&Boolean(open && connection.id !== this.owner?.connectionId);
+      if(this.closeWatch&&(!open||connection.id!==this.closeWatch.connectionId))this.confirmClose(this.closeWatch);
+      const awaitingClose=unowned&&(connection?.status==='ending'||connection?.id===this.closeWatch?.connectionId);
+      const watch=awaitingClose&&connection?this.watchClose(connection.id):undefined;
       this.update({enabled:(enabled??false)&&(transport!=='relay'||relay),
-        elsewhere:unowned && connection?.status!=='ending',awaitingClose:unowned && connection?.status==='ending',
+        elsewhere:unowned&&!awaitingClose,awaitingClose,closeTimedOut:watch?.timedOut??false,
         ...(idle?{transport,model}:{})});
-      if(!current()) return false;
+      if(!current()) return;
       if(!this.owner || connection?.id!==this.owner.connectionId) {
         this.photoCapture?.invalidateDecisionFrame();
         this.photoCapture?.cancel(false);
-        return false;
+        return {response,expectedClose:false};
       }
       const { status, end_code: endCode } = connection;
       if(status==='active'&&this.snapshot.status==='active')this.photoCapture?.observe(this.owner,connection.photo_capture);
@@ -209,27 +230,66 @@ export class CaltraLive {
         this.videoAvailable=available;
         if(hardEnding){
           void this.stop();
-          return expectedClose;
+          return {response,expectedClose};
         }
         this.generation++;this.cleanup();this.owner=undefined;this.ownerChanged();
         this.update({status:'idle',transport,model});
       }
-      return expectedClose;
-    } catch {
+      return {response,expectedClose};
+    } catch(error) {
       // Older APIs have no Live surface. Never reuse an unconfirmed channel hint.
-      if(current())this.negotiatedEvents=false;
+      if(current()&&!background)this.negotiatedEvents=false;
+      if(current()&&!background&&this.closeRecheck&&error instanceof CaltraApiError&&[401,403,404].includes(error.status))
+        this.update({error:error.message});
     }
-    return false;
   }
-  start(options:CaltraLiveStartOptions={}):Promise<void> {
-    if(this.recovery)return Promise.resolve();
+  /** A timed-out close may be rechecked once per explicit start. The optional signal cancels that intent. */
+  start(options:CaltraLiveStartOptions={},signal?:AbortSignal):Promise<void> {
+    if(this.recovery||signal?.aborted)return Promise.resolve();
+    if(this.closeRecheck)return this.closeRecheck.pending;
+    if(!this.stopping&&this.snapshot.awaitingClose&&this.snapshot.closeTimedOut)return this.recheckClose(options,signal);
     return this.beginStart(options);
+  }
+  private recheckClose(options:CaltraLiveStartOptions,external?:AbortSignal):Promise<void> {
+    const abort=new AbortController();
+    const signal=external?AbortSignal.any([external,abort.signal]):abort.signal;
+    const generation=this.generation;
+    const pending=Promise.resolve().then(async()=>{
+      const result=await this.readCloseStatus(signal);
+      if(!result||signal.aborted||generation!==this.generation||!this.snapshot.enabled||this.snapshot.elsewhere||this.snapshot.awaitingClose)return;
+      const status=result.response.connection?.status;
+      if(status!==undefined&&status!=='ended'&&status!=='failed')return;
+      if(!external){await this.beginStart(options);return;}
+      const cancel=()=>{
+        if(this.closeRecheck?.abort===abort&&this.snapshot.status==='connecting')void this.stop();
+      };
+      external.addEventListener('abort',cancel,{once:true});
+      let unsubscribe: (()=>void)|undefined;
+      try{
+        await untilAborted(this.beginStart(options),signal);
+        if(this.snapshot.status==='connecting'){
+          const ready=new Promise<void>(resolve=>{unsubscribe=this.subscribe(()=>{
+            if(this.snapshot.status!=='connecting')resolve();
+          });});
+          await untilAborted(ready,signal);
+        }
+      }catch(error){
+        if(!signal.aborted)throw error;
+      }finally{
+        unsubscribe?.();
+        external.removeEventListener('abort',cancel);
+      }
+    }).finally(()=>{
+      if(this.closeRecheck?.abort===abort)this.closeRecheck=undefined;
+    });
+    this.closeRecheck={abort,pending};
+    return pending;
   }
   private beginStart(options:CaltraLiveStartOptions,replacement?:WebRtcReplacement):Promise<void> {
     if(this.pending)return this.pending;
     if(this.stopping||this.snapshot.awaitingClose||this.snapshot.status!==(replacement?'connecting':'idle'))return Promise.resolve();
     this.loss=undefined;
-    this.ownedCloseStatus=undefined;
+    this.ownedCloseConfirmed=false;
     this.startedAt=performance.now();
     const relay=this.snapshot.transport==='relay'&&this.client.startLiveRelay&&this.client.getLiveRelayAccess;
     const startup=new CaltraLiveStartup(relay?'relay':'webrtc',this.startedAt);
@@ -588,7 +648,7 @@ export class CaltraLive {
     this.startup?.finish('failed');
     if(reserved&&this.owner){
       // The provider may already be running when applying its SDP fails locally.
-      const stopping=this.stopConnection(network);
+      const stopping=this.stopConnection();
       if(!network)this.update({error:message});
       await stopping;
       return;
@@ -717,7 +777,7 @@ export class CaltraLive {
     // so going offline cannot hide the error or leave the microphone running.
     let timeout:ReturnType<typeof setTimeout>|undefined;
     const expectedClose=this.snapshot.status==='active'&&await Promise.race([
-      this.refreshConnection(),new Promise<false>(resolve=>{timeout=setTimeout(()=>resolve(false),1500);}),
+      this.refreshConnection().then(result=>result?.expectedClose??false),new Promise<false>(resolve=>{timeout=setTimeout(()=>resolve(false),1500);}),
     ]);
     clearTimeout(timeout);
     if(generation!==this.generation)return;
@@ -730,7 +790,7 @@ export class CaltraLive {
     const options=this.webRtc;
     const sharing=this.snapshot.video==='on';
     const video=sharing||(this.snapshot.status==='connecting'&&options?.video===true&&this.snapshot.videoError===null);
-    const recovery:WebRtcRecovery={abort:new AbortController(),video,
+    const recovery:WebRtcRecovery={connectionId:owner.connectionId,abort:new AbortController(),video,
       ...(sharing?{camera:{facing:this.camera.direction,zoom:this.snapshot.cameraZoom?.value}}:{})};
     this.recovery=recovery;
     const abort=recovery.abort.signal;
@@ -740,7 +800,7 @@ export class CaltraLive {
     if(options?.admitted&&signal){this.captureLoss(signal);this.reportLoss(false);}
     // Even during an outage, release local media. Stop owns signaling until the old call is closed.
     try {
-      await this.stopConnection(true,recovery);
+      await this.stopConnection(recovery);
       if(abort.aborted||options?.replaced||!recovery.stop?.stopped_by_request)return;
       const state=await this.confirmWebRtcReplacement(owner,abort);
       if(!state||abort.aborted||this.recovery!==recovery)return;
@@ -885,25 +945,43 @@ export class CaltraLive {
     if(this.snapshot.video!==video||this.snapshot.videoStream||this.snapshot.canSwitchCamera)this.update({video,videoStream:null,canSwitchCamera:false,cameraZoom:undefined});
   }
   stop():Promise<void> {
+    this.closeRecheck?.abort.abort();
     const recovery=this.recovery;
     recovery?.abort.abort();this.recovery=undefined;
     this.clearNetworkNotice();
-    if(recovery&&this.stopping)this.update({status:'ending',reconnecting:false});
-    return this.stopConnection(this.snapshot.transport==='webrtc'&&browserOffline());
+    if(recovery){
+      if(recovery.stop?.connection?.status!=='ended'&&!this.ownedCloseConfirmed)this.watchClose(recovery.connectionId);
+      if(this.stopping)this.update({status:'ending',reconnecting:false});
+    }
+    if(!this.stopping&&this.snapshot.status==='idle'&&!this.owner){
+      this.stopWatchingClose();
+      return Promise.resolve();
+    }
+    return this.stopConnection();
   }
-  private stopConnection(silent=false,recovery?:WebRtcRecovery):Promise<void> {
+  /** Cancels close observation when the owning session runtime stops. */
+  stopWatchingClose():void {
+    this.connectionRequest++;
+    this.closeRecheck?.abort.abort();
+    this.closeWatch?.abort.abort();
+  }
+  private stopConnection(recovery?:WebRtcRecovery):Promise<void> {
     if(this.stopping)return this.stopping;
     const owner=this.owner;
     const peer=owner?this.peer:undefined;
     const channel=peer?this.channel:undefined;
     let acknowledge!:()=>void;
     const acknowledged=new Promise<void>(resolve=>{acknowledge=resolve;});
-    if(peer)this.acknowledgeStop=acknowledge;
+    if(owner)this.acknowledgeStop=acknowledge;
     // Install the pending stop before notifying subscribers or releasing media.
-    const stopping=Promise.resolve().then(()=>this.finishStop(owner,peer,channel,acknowledged,usage,silent,recovery));
+    const started=Date.now();
+    const stopping=Promise.resolve().then(()=>recovery
+      ?this.finishRecoveryStop(recovery,owner,peer,channel,usage)
+      :this.finishStop(started,watch,owner,peer,channel,acknowledged,usage));
     this.stopping=stopping;
     this.startup?.finish('cancelled');
     this.generation++;this.pending=undefined;this.abort?.abort();
+    const watch=recovery?undefined:owner?this.watchClose(owner.connectionId,started):this.closeWatch;
     if(channel)channel.onmessage=event=>{
       // The channel is bound to this peer. Only a well-formed terminal event can release it early.
       try { if(providerClosedEvent.safeParse(JSON.parse(event.data)).success)acknowledge(); }
@@ -916,55 +994,141 @@ export class CaltraLive {
     if(recovery?.video&&!recovery.abort.signal.aborted)this.update({video:'starting'});
     return stopping;
   }
-  /** Remember an authenticated close state if the final status refresh cannot reach the server. */
+  /** An authenticated terminal observation can end the local signaling wait. */
   private observeOwnedCloseStatus(status:NonNullable<CaltraLiveResponse['connection']>['status']):void {
     if(status==='ended'||status==='failed'){
-      this.ownedCloseStatus='terminal';
+      this.ownedCloseConfirmed=true;
       this.acknowledgeStop?.();
-    } else if(status==='ending'&&this.ownedCloseStatus!=='terminal')this.ownedCloseStatus='ending';
+    }
   }
-  private async finishStop(owner:CaltraLiveOwner|undefined,peer:RTCPeerConnection|undefined,channel:RTCDataChannel|undefined,
-    acknowledged:Promise<void>,usage:Promise<void>|undefined,silent:boolean,recovery?:WebRtcRecovery):Promise<void> {
+  private watchClose(connectionId:string,started=Date.now()):CloseWatch {
+    const previous=this.closeWatch;
+    if(previous?.connectionId===connectionId&&!previous.abort.signal.aborted)return previous;
+    previous?.abort.abort();
+    const watch:CloseWatch={connectionId,abort:new AbortController(),deadline:started+closeWaitMs,
+      timedOut:previous?.connectionId===connectionId&&previous.timedOut===true};
+    this.closeWatch=watch;
+    void this.pollClose(watch);
+    return watch;
+  }
+  private confirmClose(watch:CloseWatch):void {
+    if(this.closeWatch!==watch)return;
+    this.closedConnectionId=watch.connectionId;
+    this.closeWatch=undefined;
+    watch.abort.abort();
+    this.acknowledgeStop?.();
+  }
+  private async pollClose(watch:CloseWatch):Promise<void> {
+    const signal=watch.abort.signal;
+    const timeout=setTimeout(()=>{
+      if(signal.aborted)return;
+      watch.timedOut=true;
+      if(this.snapshot.awaitingClose)this.update({closeTimedOut:true});
+    },Math.max(0,watch.deadline-Date.now()));
+    const end=watch.deadline+closeFollowUpMs;
+    try {
+      while(Date.now()<end) {
+        await networkDelay(Math.min(watch.timedOut?4_000:1_250,end-Date.now()),signal);
+        if(Date.now()>=end)break;
+        if(this.closeRecheck||browserOffline())continue;
+        await this.readCloseStatus(signal,true,Math.min(closeStatusReadMs,end-Date.now()));
+      }
+    } catch {
+      // Ownership changed or the session was stopped.
+    } finally { clearTimeout(timeout); }
+  }
+  private async readCloseStatus(signal:AbortSignal,background=false,budget=closeStatusReadMs) {
+    if(signal.aborted)return;
+    const read=new AbortController();
+    const timeout=setTimeout(()=>read.abort(),budget);
+    const combined=AbortSignal.any([signal,read.signal]);
+    try { return await untilAborted(this.refreshConnection(combined,undefined,background),combined); }
+    catch { return undefined; }
+    finally { clearTimeout(timeout); }
+  }
+  private releaseClosingMedia(peer?:RTCPeerConnection,channel?:RTCDataChannel):void {
+    this.acknowledgeStop?.();
+    this.acknowledgeStop=undefined;
+    if(channel){channel.onmessage=null;channel.close();}
+    peer?.close();
+    this.owner=undefined;
+    this.ownedCloseConfirmed=false;
+    this.ownerChanged();
+  }
+  private async finishStop(started:number,watch:CloseWatch|undefined,owner:CaltraLiveOwner|undefined,peer:RTCPeerConnection|undefined,
+    channel:RTCDataChannel|undefined,acknowledged:Promise<void>,usage:Promise<void>|undefined):Promise<void> {
+    const deadline=new AbortController();
+    const signal=deadline.signal;
+    const timeout=setTimeout(()=>deadline.abort(),Math.max(0,started+closeWaitMs-Date.now()));
+    try {
+      try {
+        if(usage)await this.waitForVideoUsage(usage.catch(()=>undefined));
+        if(owner){
+          const request=this.client.stopLiveConnection(this.sessionId,owner).then(({connection})=>{
+            if(signal.aborted||connection?.id!==owner.connectionId||connection.session_id!==this.sessionId)return;
+            if(connection.status==='ended'||connection.status==='failed'){
+              if(watch)this.confirmClose(watch);
+              this.acknowledgeStop?.();
+            }
+          });
+          // WebRTC may deliver a provider close sooner than the authenticated POST completes.
+          const handoff=peer?request.then(()=>acknowledged):request;
+          await untilAborted(Promise.race([handoff,acknowledged]),signal);
+        }
+      }catch(error){
+        if(error instanceof CaltraApiError&&![408,429,504].includes(error.status)&&!this.snapshot.error)
+          this.update({error:error.message});
+      }finally{
+        this.releaseClosingMedia(peer,channel);
+        if(watch&&this.closeWatch===watch)this.update({awaitingClose:true,elsewhere:false,closeTimedOut:watch.timedOut});
+      }
+      // A slow status request spends the same budget as the stop handshake.
+      if(!signal.aborted)await this.readCloseStatus(signal);
+      // Caltra may still be settling after the provider closes. Poll independently of SSE.
+      if(watch&&this.closeWatch===watch&&!watch.abort.signal.aborted&&!signal.aborted){
+        const waiting=AbortSignal.any([signal,watch.abort.signal]);
+        await networkDelay(closeWaitMs,waiting).catch(()=>undefined);
+      }
+    } finally {
+      clearTimeout(timeout);
+      deadline.abort();
+      const timedOut=this.snapshot.awaitingClose===true&&this.closeWatch?.timedOut===true;
+      this.stopping=undefined;
+      this.update({status:'idle',closeTimedOut:timedOut,amplitude:0,speaking:false,playbackBlocked:false});
+    }
+  }
+  private async finishRecoveryStop(recovery:WebRtcRecovery,owner:CaltraLiveOwner|undefined,peer:RTCPeerConnection|undefined,
+    channel:RTCDataChannel|undefined,usage:Promise<void>|undefined):Promise<void> {
     let timeout:ReturnType<typeof setTimeout>|undefined;
     try {
       // The last video counter sample gets a brief head start before settling the call.
       if(usage)await this.waitForVideoUsage(usage.catch(()=>undefined));
       if(owner){
-        if(recovery&&browserOffline()){
+        if(browserOffline()){
           // Give an offline handoff time to return. An explicit stop skips this wait.
           await waitForNetwork(recovery.abort.signal,15_000).catch(()=>undefined);
         }
         const request=this.client.stopLiveConnection(this.sessionId,owner).then(response=>{
           const {connection}=response;
-          if(this.owner===owner&&connection?.id===owner.connectionId)this.observeOwnedCloseStatus(connection.status);
-          if(recovery){
-            if(this.owner===owner&&connection?.id===owner.connectionId&&connection.end_code==='user_stopped'&&
-              (connection.status==='ending'||connection.status==='ended'))recovery.stop=response;
-            return;
-          }
-          // A server still in `ending` can complete on the provider channel or on a later status read.
-          if(peer)return acknowledged;
+          if(this.owner!==owner||connection?.id!==owner.connectionId||connection.session_id!==this.sessionId)return;
+          this.observeOwnedCloseStatus(connection.status);
+          if(connection.end_code==='user_stopped'&&
+            (connection.status==='ending'||connection.status==='ended'))recovery.stop=response;
         });
-        await Promise.race([request,...(recovery?[]:[acknowledged]),new Promise<never>((_resolve,reject)=>{
-          timeout=setTimeout(()=>reject(new Error('Live stop timed out.')),15000);
+        await Promise.race([request,new Promise<never>((_resolve,reject)=>{
+          timeout=setTimeout(()=>reject(new Error('Live stop timed out.')),closeWaitMs);
         })]);
       }
-    } catch(error) {
-      if(!silent&&!(peer&&(browserOffline()||webRtcRequestInterrupted(error)))&&!this.snapshot.error)
-        this.update({error:'The call is closing. Server recovery will release it if the connection was lost.'});
+    } catch {
+      // Recovery requires the authenticated receipt before attempting a replacement.
     } finally {
       clearTimeout(timeout);
-      this.acknowledgeStop?.();
-      this.acknowledgeStop=undefined;
-      if(channel){channel.onmessage=null;channel.close();}
-      peer?.close();
-      this.owner=undefined;
-      if(this.ownedCloseStatus==='ending'&&(!recovery||recovery.abort.signal.aborted))this.update({awaitingClose:true,elsewhere:false});
-      this.ownedCloseStatus=undefined;
-      this.ownerChanged();
-      if(!recovery)await this.refreshConnection(true);
+      const watch=recovery.abort.signal.aborted&&this.closeWatch?.connectionId===recovery.connectionId?this.closeWatch:undefined;
+      if(watch&&this.ownedCloseConfirmed)this.confirmClose(watch);
+      this.releaseClosingMedia(peer,channel);
+      if(watch&&this.closeWatch===watch)this.update({awaitingClose:true,elsewhere:false,closeTimedOut:watch.timedOut});
       this.stopping=undefined;
-      this.update({status:recovery?.stop?.stopped_by_request&&!recovery.abort.signal.aborted?'connecting':'idle',amplitude:0,speaking:false,playbackBlocked:false});
+      this.update({status:recovery.stop?.stopped_by_request&&!recovery.abort.signal.aborted?'connecting':'idle',amplitude:0,speaking:false,playbackBlocked:false});
     }
   }
   private async waitForVideoUsage(usage:Promise<void>):Promise<void> {
