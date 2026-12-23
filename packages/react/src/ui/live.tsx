@@ -1,14 +1,15 @@
 "use client";
-import { createContext, useCallback, useContext, useLayoutEffect, useRef, useState, useSyncExternalStore, type ComponentType } from 'react';
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ComponentType, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import type { CaltraLive, CaltraLiveSnapshot, CaltraLiveVideoError } from '@caltra/client';
 import { AudioLinesIcon, LoaderCircleIcon, Maximize2Icon } from 'lucide-react';
 import type { CaltraChatLiveOptions } from './chat.js';
-import { useThreadText } from './upstream/lib/thread-i18n.js';
+import { useThreadText, type ThreadLocale } from './upstream/lib/thread-i18n.js';
 import { TooltipIconButton } from './upstream/components/assistant-ui/elements/tooltip-icon-button.js';
 import { SelfPreview, VoiceConversation } from './upstream/components/assistant-ui/elements/voice-conversation.js';
 import { Button } from './upstream/components/ui/button.js';
 import { defaultCaltraChatLabels, type CaltraChatLabels } from './labels.js';
+import { italian } from './italian-labels.js';
 import { CallSurface } from './call_surface.js';
 import { CameraPhotoFeedback } from './camera_photo_feedback.js';
 import { PhotoLocationControl } from './photo_location_control.js';
@@ -18,6 +19,7 @@ import { ThreadPortalContainer } from './upstream/lib/portal-container.js';
 /** Keeps media state outside assistant-ui's mutually exclusive text/voice execution runtime. */
 export const CaltraLiveContext=createContext<CaltraChatLiveOptions & {
   live?:CaltraLive;Controls?:ComponentType;labels?:CaltraChatLabels;photoLocationEnabled?:boolean;
+  locale?:ThreadLocale;offlineLabel?:string;hidden?:boolean;
 }>({});
 
 const cameraLabel:Record<CaltraLiveVideoError,keyof CaltraChatLabels>={'not-found':'cameraNotFound',denied:'cameraDenied',stopped:'cameraStopped',failed:'cameraFailed','switch-failed':'cameraSwitchFailed',rejected:'cameraRejected'};
@@ -35,16 +37,45 @@ export function CaltraComposerControls() {
 function LiveButton({live,startWithVideo,decisionPhotos,photoOnFirstSilentDelegation}:{
   live:CaltraLive;startWithVideo:boolean;decisionPhotos:boolean;photoOnFirstSilentDelegation:boolean;
 }) {
-  const state=useSyncExternalStore(live.subscribe,live.getSnapshot,live.getSnapshot);
-  if(!state.enabled)return null;
-  const connecting=state.status==='connecting';
-  const ending=state.status==='ending'||state.awaitingClose===true;
-  return <TooltipIconButton type="button" data-caltra-live-trigger="" className="ms-auto me-1.5 shrink-0" tooltip={state.elsewhere?'Live is active in another tab':ending?'Ending Live call':connecting?'Cancel Live connection':'Start Live'} aria-label={ending?'Ending Live call':connecting?'Cancel Live connection':'Start Live'} aria-busy={connecting||ending}
-    disabled={state.elsewhere||state.status==='active'||ending} onClick={()=>{void (connecting?live.stop():live.start({
-      video:startWithVideo,...(decisionPhotos?{decisionPhotos:true}:{}),
-      ...(photoOnFirstSilentDelegation?{photoOnFirstSilentDelegation:true}:{}),
-    }));}} variant="ghost" size="icon">
-    {connecting||ending?<LoaderCircleIcon className="size-4 animate-spin motion-reduce:animate-none"/>:<AudioLinesIcon className="size-4"/>}
+  const { hidden } = useContext(CaltraLiveContext);
+  const t = useThreadText();
+  const state = useSyncExternalStore(live.subscribe, live.getSnapshot, live.getSnapshot);
+  const [recheck, setRecheck] = useState<AbortController | null>(null);
+  useLayoutEffect(() => {
+    if (!recheck) return;
+    const onVisibility = () => { if (document.hidden) recheck.abort(); };
+    if (hidden) recheck.abort();
+    onVisibility();
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisibility);
+      recheck.abort();
+    };
+  }, [hidden, live, recheck]);
+  if (!state.enabled) return null;
+
+  const connecting = state.status === "connecting";
+  const closeTimedOut = state.awaitingClose === true && state.closeTimedOut === true;
+  const ending = state.status === "ending" || (state.awaitingClose === true && !closeTimedOut);
+  const checking = closeTimedOut && !!recheck;
+  const busy = connecting || ending || checking;
+  const label = ending ? t("Ending Live call") : connecting ? "Cancel Live connection"
+    : checking ? t("Checking Live availability") : closeTimedOut ? t("Retry Live") : "Start Live";
+  return <TooltipIconButton type="button" data-caltra-live-trigger="" className="ms-auto me-1.5 shrink-0"
+    tooltip={state.elsewhere ? "Live is active in another tab" : label} aria-label={label} aria-busy={busy}
+    disabled={state.elsewhere || state.status === "active" || ending || checking}
+    onClick={() => {
+      if (connecting) return void live.stop();
+      const options = { video: startWithVideo, ...(decisionPhotos ? { decisionPhotos: true } : {}),
+        ...(photoOnFirstSilentDelegation ? { photoOnFirstSilentDelegation: true } : {}) };
+      if (!closeTimedOut) return void live.start(options);
+      if (hidden || document.hidden) return;
+      const controller = new AbortController();
+      setRecheck(controller);
+      void live.start(options, controller.signal).finally(() => setRecheck(current => current === controller ? null : current));
+    }} variant="ghost" size="icon">
+    {busy ? <LoaderCircleIcon aria-hidden className="size-4 animate-spin motion-reduce:animate-none" />
+      : <AudioLinesIcon aria-hidden className="size-4" />}
   </TooltipIconButton>;
 }
 
@@ -55,18 +86,47 @@ export function CaltraCallPanel() {
 
 function LivePanel({live,labels}:{live:CaltraLive;labels?:CaltraChatLabels}) {
   const state=useSyncExternalStore(live.subscribe,live.getSnapshot,live.getSnapshot);
+  const showOffline = useTemporaryNotice(state.networkNotice === "offline");
+  const showCloseTimeout = useTemporaryNotice(state.status === "idle" && state.closeTimedOut === true);
+  const inCall = state.status === 'connecting' || state.status === 'active';
+  const networkToast = <LiveToast notice={showCloseTimeout ? "close-timeout" : showOffline ? "offline" : null} />;
   return <>
+    {!inCall && networkToast}
     {state.elsewhere&&<div className="caltra-chat__connection" role="status">Live is active in another tab.</div>}
-    {state.awaitingClose&&<div className="caltra-chat__connection" role="status">The previous Live call is still closing. You can start Live in another chat.</div>}
     {state.error&&<div className="caltra-chat__connection" role="alert">{state.error}</div>}
-    {(state.status==='connecting'||state.status==='active') &&
-      <LiveCall live={live} state={state} notice={state.videoError ? cameraText(labels,state.videoError) : null}/>}
+    {inCall && <LiveCall live={live} state={state} networkToast={networkToast}
+      notice={state.videoError ? cameraText(labels,state.videoError) : null}/>}
   </>;
+}
+
+function useTemporaryNotice(active: boolean) {
+  const [visible, setVisible] = useState(false);
+  useEffect(() => {
+    setVisible(active);
+    if (!active) return;
+    const timer = setTimeout(() => setVisible(false), 4_000);
+    return () => clearTimeout(timer);
+  }, [active]);
+  return active && visible;
+}
+
+function LiveToast({ notice }: { notice: "offline" | "close-timeout" | null }) {
+  const { locale, offlineLabel } = useContext(CaltraLiveContext);
+  // Embedding apps may use the document language without configuring the chat locale.
+  const language = locale ?? (typeof document !== 'undefined' && /^it(?:-|$)/i.test(document.documentElement.lang) ? 'it' : 'en');
+  const message = notice === "close-timeout"
+    ? (language === "it" ? "Chiusura della chiamata non confermata" : "Couldn’t confirm the call ended")
+    : offlineLabel ?? (language === 'it' ? italian.liveOffline : defaultCaltraChatLabels.liveOffline);
+  return <div className="caltra-live-network-toast" aria-live="polite" aria-atomic="true" lang={language}>
+    {notice && <span>{message}</span>}
+  </div>;
 }
 
 /** Mount once per call. Choosing another initial view only affects the next call.
  * The runtime owns the media, so changing layouts never stops or reopens a device. */
-function LiveCall({live, state, notice}: {live: CaltraLive; state: CaltraLiveSnapshot; notice: string | null}) {
+function LiveCall({live, state, notice, networkToast}: {
+  live: CaltraLive; state: CaltraLiveSnapshot; notice: string | null; networkToast: ReactNode;
+}) {
   const { initialView = "expanded", expandTo, photoLocationEnabled } = useContext(CaltraLiveContext);
   const portal = useContext(ThreadPortalContainer);
   const host = portal?.closest<HTMLElement>(".caltra-chat") ?? null;
@@ -109,23 +169,27 @@ function LiveCall({live, state, notice}: {live: CaltraLive; state: CaltraLiveSna
   const stream = state.videoStream;
   const rejected = state.videoError === "rejected";
   const active = state.status === "active";
+  const reconnecting = state.status === "connecting" && state.reconnecting === true;
+  const sharingVideo = state.video === "on" || state.video === "starting";
+  const toggleVideo = sharingVideo && (active || reconnecting) ? () => live.stopVideo()
+    : active && state.video === "off" ? () => { void live.startVideo(); } : undefined;
   const showPhotoLocation = photoLocationEnabled && active && state.video === "on" && !!stream;
   const locationControl = showPhotoLocation && <PhotoLocationControl label="Include location with Live photos for this call"
     checked={state.photoLocation === true} onChange={setPhotoLocation} overVideo={view !== "embedded"} />;
   const controls = <VoiceConversation mode={active ? (state.speaking ? "speaking" : "listening") : "connecting"}
         showStatusText={false} layout="composer"
         amplitude={state.amplitude} transcript={state.transcript} muted={state.muted}
-        onToggleMute={active?()=>live.setMuted(!state.muted):undefined}
+        onToggleMute={active || reconnecting ? () => live.setMuted(!state.muted) : undefined}
         onEnd={()=>{void live.stop();}}
         // Show the camera control only when the current call can carry video.
         video={state.video==='unavailable'?undefined:state.video}
-        onToggleVideo={active?()=>{if(state.video==='off')void live.startVideo();else live.stopVideo();}:undefined}
-        videoNotice={rejected ? null : notice} videoBlocked={state.videoError==='not-found'}/>;
+        onToggleVideo={toggleVideo}
+        videoNotice={rejected ? null : notice} videoBlocked={state.video === "off" && state.videoError === "not-found"}/>;
   if (view !== "embedded") {
     const surface = <CallSurface live={live} stream={stream} notice={stream || rejected ? notice : null} muted={state.muted}
       canSwitchCamera={state.canSwitchCamera} cameraZoom={state.cameraZoom} playbackBlocked={state.playbackBlocked}
       photoCapture={state.photoCapture} claimPhotoAnimation={claimPhotoAnimation}
-      locationControl={locationControl}
+      locationControl={locationControl} networkToast={networkToast}
       host={host} view={view} fullscreenSupported={fullscreenSupported} onMinimize={minimize} onViewChange={openLargeView}>
       {!stream && controls}
     </CallSurface>;
@@ -136,6 +200,7 @@ function LiveCall({live, state, notice}: {live: CaltraLive; state: CaltraLiveSna
     onClick={() => openLargeView(expandTo ?? lastLargeView.current)}><Maximize2Icon className="size-4" /></Button>;
   return <>
     <div className="caltra-live-overlay">
+      {networkToast}
       <LivePosition video={!!stream} selected={position} onSnap={setPosition}>
         {stream && <SelfPreview stream={stream} compact
           onSwitchCamera={state.canSwitchCamera ? () => { void live.switchCamera(); } : undefined}>

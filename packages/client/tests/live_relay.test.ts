@@ -383,7 +383,7 @@ describe('camera',()=>{
 
 describe('compatibility',()=>{
  it('skips the camera when an older WebRTC runtime has video disabled',async()=>{
-  vi.stubGlobal('RTCPeerConnection',class {iceGatheringState='complete';localDescription={sdp:'offer'};createDataChannel(){return {close:vi.fn()};}addTrack(){}async createOffer(){return {};}async setLocalDescription(){}async setRemoteDescription(){}close(){}});
+  vi.stubGlobal('RTCPeerConnection',class extends EventTarget {iceGatheringState='complete';localDescription={sdp:'v=0\r\na=candidate:1 1 udp 2122260223 192.0.2.1 54321 typ host\r\n'};createDataChannel(){return {close:vi.fn()};}addTrack(){}async createOffer(){return {};}async setLocalDescription(){}async setRemoteDescription(){}close(){}});
   vi.stubGlobal('Audio',class {play=async()=>undefined;pause(){}});
   const client=transport({transport:'webrtc',video:false,model:'gpt-live-1.1'});
   const live=new CaltraLive(client,sessionId,()=>{});await live.refresh();

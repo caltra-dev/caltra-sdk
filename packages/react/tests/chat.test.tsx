@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { CaltraApiError, CaltraSessionRuntime, type CaltraSessionMessage, type CaltraLive, type CaltraLiveSnapshot } from "@caltra/client";
+import { CaltraApiError, CaltraLive, CaltraSessionRuntime, type CaltraSessionMessage, type CaltraLiveSnapshot } from "@caltra/client";
 import { createCaltraTheme } from "../src/themes/index.js";
 import { CaltraChat, CaltraComposer, CaltraConnection } from "../src/ui/chat.js";
 import { CaltraCallPanel, CaltraComposerControls, CaltraLiveContext } from "../src/ui/live.js";
@@ -498,6 +498,54 @@ it('keeps the draft and viewport visible while connecting and cancels from the L
  }
 });
 
+it.each([false, true])('respects runtime ownership of pending WebRTC connections when hidden (caller owned: %s)', async (callerOwned) => {
+  const f = fixture();
+  const client = {
+    ...f.client, getLiveConnection: async () => ({ enabled: true, connection: null, transport: 'webrtc' }),
+    startLiveConnection: vi.fn(), stopLiveConnection: vi.fn(),
+  };
+  const runtime = callerOwned ? new CaltraSessionRuntime(client as never, 'hidden-live') : undefined;
+  const source = runtime ? { runtime } : { client: client as never, sessionId: 'hidden-live' };
+  const start = vi.spyOn(CaltraLive.prototype, 'start');
+  const online = vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false);
+  const originalMedia = Object.getOwnPropertyDescriptor(navigator, 'mediaDevices');
+  const getUserMedia = vi.fn(() => new Promise<MediaStream>(() => {}));
+  Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: { getUserMedia } });
+  const view = render(<CaltraChat {...source} live={{ initialView: 'embedded' }} />);
+  try {
+    const ready = runtime?.start();
+    await f.resolve('Saved history');
+    await ready;
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Keep this draft' } });
+    fireEvent.click(await screen.findByRole('button', { name: 'Start Live' }));
+    const live = start.mock.contexts[0] as CaltraLive;
+    expect(live.getSnapshot().status).toBe('connecting');
+    view.rerender(<CaltraChat {...source} live={{ initialView: 'embedded' }} hidden />);
+    if (callerOwned) {
+      expect(live.getSnapshot().status).toBe('connecting');
+      await act(() => live.stop());
+    } else {
+      await waitFor(() => expect(live.getSnapshot().status).toBe('idle'));
+      online.mockReturnValue(true);
+      // A later connection transition, such as a reconnect, must be cancelled while still hidden.
+      await act(() => live.start());
+      await waitFor(() => expect(live.getSnapshot().status).toBe('idle'));
+    }
+    expect(getUserMedia).not.toHaveBeenCalled();
+    expect(client.startLiveConnection).not.toHaveBeenCalled();
+    view.rerender(<CaltraChat {...source} live={{ initialView: 'embedded' }} />);
+    expect(screen.getByRole<HTMLTextAreaElement>('textbox').value).toBe('Keep this draft');
+    expect(f.client.openSessionEvents).toHaveBeenCalledOnce();
+  } finally {
+    view.unmount();
+    await runtime?.stop();
+    start.mockRestore();
+    online.mockRestore();
+    if (originalMedia) Object.defineProperty(navigator, 'mediaDevices', originalMedia);
+    else Reflect.deleteProperty(navigator, 'mediaDevices');
+  }
+});
+
 it('keeps the regular transcript visible through Live without duplicating speech beside its composer',()=>{
  let snapshot:CaltraLiveSnapshot={enabled:true,status:'connecting',muted:false,elsewhere:false,error:null,playbackBlocked:false,amplitude:0,speaking:false,transcript:[{id:'speech',role:'user',text:'Recorded speech'}],
   model:'gpt-live-1.2',transport:'webrtc',video:'unavailable',videoError:null,videoStream:null,canSwitchCamera:false};
@@ -537,16 +585,93 @@ function mockModalDialogs() {
   return () => { Object.assign(HTMLDialogElement.prototype, { showModal, close }); };
 }
 
-it('keeps the Live trigger unavailable until the previous call finishes closing',()=>{
- const {live,update}=fakeLive({status:'idle',awaitingClose:true});
- render(<CaltraLiveContext.Provider value={{live:live as unknown as CaltraLive}}><CaltraCallPanel/><CaltraComposerControls/></CaltraLiveContext.Provider>);
- const trigger=screen.getByRole('button',{name:'Ending Live call'});
- expect((trigger as HTMLButtonElement).disabled).toBe(true);
- expect(screen.getByRole('status')).toBeTruthy();
- update({awaitingClose:false});
- expect(screen.queryByRole('status')).toBeNull();
- fireEvent.click(screen.getByRole('button',{name:'Start Live'}));
- expect(live.start).toHaveBeenCalledOnce();
+describe('Live network notice', () => {
+  it('announces an offline episode once, auto-dismisses and resets for another outage', () => {
+    vi.useFakeTimers();
+    const { live, update } = fakeLive({ status: 'idle', networkNotice: null });
+    const view = render(<CaltraLiveContext.Provider value={{ live: live as unknown as CaltraLive, initialView: 'embedded' }}>
+      <CaltraCallPanel />
+    </CaltraLiveContext.Provider>);
+    try {
+      update({ status: 'connecting' });
+      expect(screen.queryByText('You’re offline')).toBeNull();
+      update({ networkNotice: 'offline' });
+      expect(screen.getByText('You’re offline').parentElement?.getAttribute('aria-live')).toBe('polite');
+      expect(screen.queryByRole('alert')).toBeNull();
+      act(() => vi.advanceTimersByTime(3_000));
+      update({ amplitude: .4 });
+      act(() => vi.advanceTimersByTime(1_000));
+      expect(screen.queryByText('You’re offline')).toBeNull();
+      update({ networkNotice: null });
+      update({ networkNotice: 'offline' });
+      expect(screen.getAllByText('You’re offline')).toHaveLength(1);
+      update({ status: 'idle', networkNotice: null });
+      expect(screen.queryByText('You’re offline')).toBeNull();
+      update({ error: 'Microphone permission denied' });
+      expect(screen.getByRole('alert').textContent).toBe('Microphone permission denied');
+    } finally {
+      view.unmount();
+      vi.useRealTimers();
+    }
+  });
+
+  it('inherits the document language and renders within the fullscreen call', () => {
+    const restoreModal = mockModalDialogs();
+    const originalLanguage = document.documentElement.lang;
+    document.documentElement.lang = 'it-IT';
+    const { live, update } = fakeLive({ status: 'active', networkNotice: null });
+    const view = render(<CaltraLiveContext.Provider value={{ live: live as unknown as CaltraLive, initialView: 'fullscreen' }}>
+      <CaltraCallPanel />
+    </CaltraLiveContext.Provider>);
+    try {
+      const dialog = screen.getByRole('dialog', { name: 'Live call' });
+      const focused = document.activeElement;
+      update({ networkNotice: 'offline' });
+      const toast = within(dialog).getByText('Sei offline');
+      expect(toast.closest('[lang]')?.getAttribute('lang')).toBe('it');
+      expect(document.activeElement).toBe(focused);
+      update({ networkNotice: null });
+      expect(within(dialog).queryByText('Sei offline')).toBeNull();
+    } finally {
+      view.unmount();
+      document.documentElement.lang = originalLanguage;
+      restoreModal();
+    }
+  });
+});
+
+it('shows a busy Live trigger until close times out, then offers a recheck with one temporary notice', async () => {
+  vi.useFakeTimers();
+  const { live, update } = fakeLive({ status: 'idle', awaitingClose: true });
+  const view = render(<CaltraLiveContext.Provider value={{ live: live as unknown as CaltraLive }}>
+    <CaltraCallPanel /><CaltraComposerControls />
+  </CaltraLiveContext.Provider>);
+  try {
+    const trigger = screen.getByRole<HTMLButtonElement>('button', { name: 'Ending Live call' });
+    expect(trigger.disabled).toBe(true);
+    expect(trigger.getAttribute('aria-busy')).toBe('true');
+    expect(screen.queryByRole('status')).toBeNull();
+    expect(screen.queryByText('Couldn’t confirm the call ended')).toBeNull();
+
+    update({ closeTimedOut: true });
+    const retry = screen.getByRole<HTMLButtonElement>('button', { name: 'Retry Live' });
+    expect(retry.disabled).toBe(false);
+    expect(retry.getAttribute('aria-busy')).toBe('false');
+    expect(screen.getByText('Couldn’t confirm the call ended').parentElement?.getAttribute('aria-live')).toBe('polite');
+    expect(screen.queryByRole('alert')).toBeNull();
+    act(() => vi.advanceTimersByTime(4_000));
+    update({ closeTimedOut: true });
+    expect(screen.queryByText('Couldn’t confirm the call ended')).toBeNull();
+
+    await act(async () => { fireEvent.click(retry); });
+    expect(live.start).toHaveBeenCalledOnce();
+    expect(live.start).toHaveBeenCalledWith({ video: false }, expect.any(AbortSignal));
+    update({ awaitingClose: false, closeTimedOut: false });
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Start Live' }).disabled).toBe(false);
+  } finally {
+    view.unmount();
+    vi.useRealTimers();
+  }
 });
 
 describe('Live video',()=>{
@@ -556,6 +681,7 @@ describe('Live video',()=>{
   render(<CaltraLiveContext.Provider value={{live:live as unknown as CaltraLive,initialView:'embedded'}}><CaltraCallPanel/></CaltraLiveContext.Provider>);
   const buttons=screen.getAllByRole('button').map(button=>button.getAttribute('aria-label')).filter(label=>label!=='Expand call');
   expect(buttons).toEqual(['Turn the microphone off','Start video','End the call']);
+  expect(screen.getByRole<HTMLButtonElement>('button',{name:'Turn the microphone off'}).disabled).toBe(true);
   expect((screen.getByRole('button',{name:'Start video'}) as HTMLButtonElement).disabled).toBe(true);
   update({status:'active'});
   fireEvent.click(screen.getByRole('button',{name:'Start video'}));expect(live.startVideo).toHaveBeenCalledOnce();
@@ -600,6 +726,27 @@ describe('Live video',()=>{
 
 describe('Live presentation', () => {
   beforeAll(mockModalDialogs);
+
+  it.each(['embedded', 'expanded', 'fullscreen'] as const)('keeps media privacy controls available during %s recovery', (initialView) => {
+    const { live, update } = fakeLive({ model: 'gpt-live-1.2', transport: 'webrtc', video: 'on', videoStream: {} as MediaStream });
+    live.setMuted.mockImplementation((muted: boolean) => update({ muted }));
+    live.stopVideo.mockImplementation(() => update({ video: 'off' }));
+    render(<CaltraLiveContext.Provider value={{ live: live as unknown as CaltraLive, initialView }}>
+      <CaltraCallPanel />
+    </CaltraLiveContext.Provider>);
+
+    update({ status: 'connecting', reconnecting: true, video: 'starting', videoStream: null });
+    fireEvent.click(screen.getByRole('button', { name: 'Turn the microphone off' }));
+    expect(live.setMuted).toHaveBeenCalledWith(true);
+    expect(screen.getByRole('button', { name: 'Turn the microphone on' }).getAttribute('aria-pressed')).toBe('true');
+    fireEvent.click(screen.getByRole('button', { name: 'Stop video' }));
+    expect(live.stopVideo).toHaveBeenCalledOnce();
+
+    const startVideo = screen.getByRole<HTMLButtonElement>('button', { name: 'Start video' });
+    expect(startVideo.disabled).toBe(true);
+    fireEvent.click(startVideo);
+    expect(live.startVideo).not.toHaveBeenCalled();
+  });
 
   it.each([
     [undefined, 'expanded'],

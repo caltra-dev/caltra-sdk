@@ -27,6 +27,8 @@ export interface CaltraChatLabels {
   /** Available for custom tool renderers; upstream ToolFallback retains its own labels. */
   toolRunning: string; toolCompleted: string; toolFailed: string;
   toolArguments: string; toolResult: string; toolError: string;
+  /** Brief Live notification when the browser is offline. */
+  liveOffline?: string;
   /** Live camera problems, shown briefly on the call bar's video button while voice continues. */
   cameraNotFound?: string; cameraDenied?: string; cameraStopped?: string; cameraFailed?: string; cameraSwitchFailed?: string;
   /** Shown in the call panel when the runtime stops accepting video and the video button goes away. */
@@ -60,6 +62,7 @@ export const defaultCaltraChatLabels: CaltraChatLabels = {
   user: "You",
   toolRunning: "Running…", toolCompleted: "Completed", toolFailed: "Failed",
   toolArguments: "Arguments", toolResult: "Result", toolError: "Error",
+  liveOffline: "You’re offline",
   cameraNotFound: "No camera found", cameraDenied: "Camera access blocked", cameraStopped: "Camera stopped",
   cameraFailed: "Camera couldn't start", cameraSwitchFailed: "Couldn't switch camera", cameraRejected: "This call doesn't accept video",
 };

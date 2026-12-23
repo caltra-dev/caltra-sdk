@@ -37,6 +37,7 @@ export class CaltraLiveCamera {
 
   private get output(): MediaStream | undefined { return this.view?.output ?? this.stream; }
   get track(): MediaStreamTrack | undefined { return this.output?.getVideoTracks()[0]; }
+  get direction(): 'user' | 'environment' { return this.facing; }
 
   /** Uses the physical track to detect a paused sensor even when the viewfinder has a canvas track. */
   get photoTrack(): MediaStreamTrack | undefined {
@@ -115,11 +116,11 @@ export class CaltraLiveCamera {
   }
 
   /** Resolves false when stop() ran while the browser was still asking for permission. */
-  async start(encodeFrames: boolean, keepPhotoSource = false): Promise<boolean> {
+  async start(encodeFrames: boolean, keepPhotoSource = false, facing?: 'user' | 'environment'): Promise<boolean> {
     const generation = ++this.generation;
     this.keepPhotoSource = keepPhotoSource;
     this.mobile = typeof window !== 'undefined' && !!window.matchMedia?.(CaltraLiveCamera.mobileQuery).matches;
-    this.facing = this.mobile ? 'environment' : 'user';
+    this.facing = facing ?? (this.mobile ? 'environment' : 'user');
     if (this.mobile) {
       const rear = await CaltraLiveCamera.wideRearCamera();
       if (generation !== this.generation) return false;

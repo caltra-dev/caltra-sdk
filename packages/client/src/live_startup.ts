@@ -54,7 +54,7 @@ export class CaltraLiveStartup {
   private static readonly statsIntervalMs = 150;
   private readonly timings: CaltraLiveStartupReport["timings"] = {};
   private readonly removeListeners: (() => void)[] = [];
-  private readonly observedTransports = new WeakSet<EventTarget>();
+  private observedTransports = new WeakSet<EventTarget>();
   private grant?: StartupGrant;
   private finished = false;
   private deadline?: ReturnType<typeof setTimeout>;
@@ -106,6 +106,17 @@ export class CaltraLiveStartup {
     sample();
   }
 
+  /** A discarded local peer cannot contribute media milestones to the submitted offer. */
+  resetWebRtcAttempt(): void {
+    this.releaseListeners();
+    this.observedTransports = new WeakSet<EventTarget>();
+    delete this.timings.offerMs;
+    delete this.timings.iceMs;
+    for (const stage of Object.keys(webRtcTimings) as (keyof typeof webRtcTimings)[]) delete this.timings[stage];
+  }
+
+  resetMicrophone(): void { delete this.timings.microphoneMs; }
+
   /** Read current states as well as future events. SCTP and DTLS may only appear once SDP is applied. */
   sampleWebRtc(peer: RTCPeerConnection, channel?: RTCDataChannel): void {
     if (this.finished) return;
@@ -149,14 +160,18 @@ export class CaltraLiveStartup {
     if (this.timings.readyMs !== undefined) outcome = "ready";
     clearTimeout(this.deadline);
     clearTimeout(this.poll);
-    for (const remove of this.removeListeners.splice(0)) {
-      try { remove(); } catch { /* Listener cleanup must not interrupt call cleanup. */ }
-    }
+    this.releaseListeners();
     this.peer = undefined;
     this.timings.elapsedMs = this.elapsed();
     const grant = this.grant;
     this.grant = undefined;
     void this.publish(outcome, grant);
+  }
+
+  private releaseListeners(): void {
+    for (const remove of this.removeListeners.splice(0)) {
+      try { remove(); } catch { /* Listener cleanup must not interrupt call cleanup. */ }
+    }
   }
 
   private elapsed(): number {
