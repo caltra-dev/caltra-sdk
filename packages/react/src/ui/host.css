@@ -138,6 +138,39 @@
   background: var(--background);
   box-shadow: 0 0 0 1px var(--border), 0 3px 14px rgb(0 0 0 / 16%);
 }
+.caltra-chat .caltra-live-network-toast {
+  position: absolute;
+  z-index: 2;
+  inset-inline: max(.5rem, env(safe-area-inset-left, 0px), env(safe-area-inset-right, 0px));
+  display: flex;
+  justify-content: center;
+  pointer-events: none;
+}
+.caltra-chat .caltra-live-network-toast > span {
+  max-width: 100%;
+  border: 1px solid var(--border);
+  border-radius: 1rem;
+  padding: .375rem .75rem;
+  background: var(--popover);
+  color: var(--popover-foreground);
+  box-shadow: 0 2px 8px rgb(0 0 0 / 16%);
+  font-size: .875rem;
+  line-height: 1.3;
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+.caltra-chat .aui-thread-viewport-footer > .caltra-live-network-toast {
+  translate: 0 calc(-100% - .5rem);
+}
+.caltra-chat .caltra-live-call .caltra-live-network-toast {
+  inset-block-end: calc(100% + .5rem);
+}
+.caltra-chat .caltra-live-overlay > .caltra-live-network-toast {
+  inset-block-end: .5rem;
+}
+.caltra-chat .caltra-live-overlay:not(:has(video)) > .caltra-live-network-toast {
+  inset-block-end: 3.5rem;
+}
 .caltra-chat .caltra-live-position:has(video) {
   border-radius: 1.25rem;
   padding-block: .375rem;

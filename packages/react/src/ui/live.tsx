@@ -1,14 +1,15 @@
 "use client";
-import { createContext, useCallback, useContext, useLayoutEffect, useRef, useState, useSyncExternalStore, type ComponentType } from 'react';
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ComponentType, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import type { CaltraLive, CaltraLiveSnapshot, CaltraLiveVideoError } from '@caltra/client';
 import { AudioLinesIcon, LoaderCircleIcon, Maximize2Icon } from 'lucide-react';
 import type { CaltraChatLiveOptions } from './chat.js';
-import { useThreadText } from './upstream/lib/thread-i18n.js';
+import { useThreadText, type ThreadLocale } from './upstream/lib/thread-i18n.js';
 import { TooltipIconButton } from './upstream/components/assistant-ui/elements/tooltip-icon-button.js';
 import { SelfPreview, VoiceConversation } from './upstream/components/assistant-ui/elements/voice-conversation.js';
 import { Button } from './upstream/components/ui/button.js';
 import { defaultCaltraChatLabels, type CaltraChatLabels } from './labels.js';
+import { italian } from './italian-labels.js';
 import { CallSurface } from './call_surface.js';
 import { CameraPhotoFeedback } from './camera_photo_feedback.js';
 import { PhotoLocationControl } from './photo_location_control.js';
@@ -18,6 +19,7 @@ import { ThreadPortalContainer } from './upstream/lib/portal-container.js';
 /** Keeps media state outside assistant-ui's mutually exclusive text/voice execution runtime. */
 export const CaltraLiveContext=createContext<CaltraChatLiveOptions & {
   live?:CaltraLive;Controls?:ComponentType;labels?:CaltraChatLabels;photoLocationEnabled?:boolean;
+  locale?:ThreadLocale;offlineLabel?:string;
 }>({});
 
 const cameraLabel:Record<CaltraLiveVideoError,keyof CaltraChatLabels>={'not-found':'cameraNotFound',denied:'cameraDenied',stopped:'cameraStopped',failed:'cameraFailed','switch-failed':'cameraSwitchFailed',rejected:'cameraRejected'};
@@ -55,18 +57,41 @@ export function CaltraCallPanel() {
 
 function LivePanel({live,labels}:{live:CaltraLive;labels?:CaltraChatLabels}) {
   const state=useSyncExternalStore(live.subscribe,live.getSnapshot,live.getSnapshot);
+  const offline = state.networkNotice === 'offline';
+  const [showOffline, setShowOffline] = useState(false);
+  useEffect(() => {
+    setShowOffline(offline);
+    if (!offline) return;
+    const timer = setTimeout(() => setShowOffline(false), 4_000);
+    return () => clearTimeout(timer);
+  }, [offline]);
+  const inCall = state.status === 'connecting' || state.status === 'active';
+  const networkToast = <LiveNetworkToast visible={offline && showOffline} />;
   return <>
+    {!inCall && networkToast}
     {state.elsewhere&&<div className="caltra-chat__connection" role="status">Live is active in another tab.</div>}
     {state.awaitingClose&&<div className="caltra-chat__connection" role="status">The previous Live call is still closing. You can start Live in another chat.</div>}
     {state.error&&<div className="caltra-chat__connection" role="alert">{state.error}</div>}
-    {(state.status==='connecting'||state.status==='active') &&
-      <LiveCall live={live} state={state} notice={state.videoError ? cameraText(labels,state.videoError) : null}/>}
+    {inCall && <LiveCall live={live} state={state} networkToast={networkToast}
+      notice={state.videoError ? cameraText(labels,state.videoError) : null}/>}
   </>;
+}
+
+function LiveNetworkToast({ visible }: { visible: boolean }) {
+  const { locale, offlineLabel } = useContext(CaltraLiveContext);
+  // Embedding apps may use the document language without configuring the chat locale.
+  const language = locale ?? (typeof document !== 'undefined' && /^it(?:-|$)/i.test(document.documentElement.lang) ? 'it' : 'en');
+  const message = offlineLabel ?? (language === 'it' ? italian.liveOffline : defaultCaltraChatLabels.liveOffline);
+  return <div className="caltra-live-network-toast" aria-live="polite" aria-atomic="true" lang={language}>
+    {visible && <span>{message}</span>}
+  </div>;
 }
 
 /** Mount once per call. Choosing another initial view only affects the next call.
  * The runtime owns the media, so changing layouts never stops or reopens a device. */
-function LiveCall({live, state, notice}: {live: CaltraLive; state: CaltraLiveSnapshot; notice: string | null}) {
+function LiveCall({live, state, notice, networkToast}: {
+  live: CaltraLive; state: CaltraLiveSnapshot; notice: string | null; networkToast: ReactNode;
+}) {
   const { initialView = "expanded", expandTo, photoLocationEnabled } = useContext(CaltraLiveContext);
   const portal = useContext(ThreadPortalContainer);
   const host = portal?.closest<HTMLElement>(".caltra-chat") ?? null;
@@ -125,7 +150,7 @@ function LiveCall({live, state, notice}: {live: CaltraLive; state: CaltraLiveSna
     const surface = <CallSurface live={live} stream={stream} notice={stream || rejected ? notice : null} muted={state.muted}
       canSwitchCamera={state.canSwitchCamera} cameraZoom={state.cameraZoom} playbackBlocked={state.playbackBlocked}
       photoCapture={state.photoCapture} claimPhotoAnimation={claimPhotoAnimation}
-      locationControl={locationControl}
+      locationControl={locationControl} networkToast={networkToast}
       host={host} view={view} fullscreenSupported={fullscreenSupported} onMinimize={minimize} onViewChange={openLargeView}>
       {!stream && controls}
     </CallSurface>;
@@ -136,6 +161,7 @@ function LiveCall({live, state, notice}: {live: CaltraLive; state: CaltraLiveSna
     onClick={() => openLargeView(expandTo ?? lastLargeView.current)}><Maximize2Icon className="size-4" /></Button>;
   return <>
     <div className="caltra-live-overlay">
+      {networkToast}
       <LivePosition video={!!stream} selected={position} onSnap={setPosition}>
         {stream && <SelfPreview stream={stream} compact
           onSwitchCamera={state.canSwitchCamera ? () => { void live.switchCamera(); } : undefined}>

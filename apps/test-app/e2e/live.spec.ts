@@ -414,6 +414,98 @@ for (const { source, native, userStop } of [
   await peer.evaluate(remote => { remote.audio.pause(); remote.audio.srcObject = null; remote.pc.close(); });
 });
 
+for (const brief of [true, false]) test(`Live recovers from ${brief ? "a short offline switch without a notice" : "an offline startup with one transient notice"}`, async ({ page, context }) => {
+  test.skip(process.env.CALTRA_DEMO_MODE === "real", "Uses a loopback WebRTC peer.");
+  await page.setViewportSize({ width: 360, height: 700 });
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  const settings = { enabled: true, model: "gpt-live-1.2", transport: "webrtc", video: false, webrtc_data_channel_id: 4 };
+  let connection: {
+    id: string; session_id: string; status: string; state_revision: number; created_at: string; connected_at: string;
+    ended_at: string | null; end_code: string | null;
+  } | null = null;
+  await page.route("**/sessions/*/bootstrap?*", async route => {
+    const response = await route.fetch();
+    const bootstrap = await response.json();
+    await route.fulfill({ json: { ...bootstrap, live: { ...settings, connection } } });
+  });
+  await page.goto(session);
+  const peer = await page.evaluateHandle(() => {
+    const pc = new RTCPeerConnection();
+    const channel = pc.createDataChannel("oai-events", { negotiated: true, id: 4 });
+    channel.onopen = () => channel.send(JSON.stringify({ type: "session.started" }));
+    return pc;
+  });
+  let posts = 0;
+  await page.route("**/sessions/*/live", async route => {
+    if (route.request().method() === "GET") return route.fulfill({ json: { ...settings, connection } });
+    posts++;
+    const { connection_id, sdp_offer } = route.request().postDataJSON();
+    const answer = await peer.evaluate(async (pc, sdp: string) => {
+      await pc.setRemoteDescription({ type: "offer", sdp });
+      await pc.setLocalDescription(await pc.createAnswer());
+      if (pc.iceGatheringState !== "complete") await new Promise<void>(resolve => {
+        pc.onicegatheringstatechange = () => { if (pc.iceGatheringState === "complete") resolve(); };
+      });
+      return pc.localDescription!.sdp;
+    }, sdp_offer.replace(/a=dcmap:4 label="oai-events"\r\n$/u, ""));
+    const now = new Date().toISOString();
+    connection = { id: connection_id, session_id: session.split("=")[1]!, status: "active", state_revision: 1,
+      created_at: now, connected_at: now, ended_at: null, end_code: null };
+    await route.fulfill({ json: { ...settings, connection, sdp_answer: answer } });
+  });
+  await page.route("**/live/*/stop", route => {
+    connection = { ...connection!, status: "ended", state_revision: 2, ended_at: new Date().toISOString(), end_code: "user_stopped" };
+    return route.fulfill({ json: { ...settings, connection } });
+  });
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  await page.getByRole("combobox", { name: "Language" }).selectOption("it");
+  await page.getByRole("combobox", { name: "Color mode" }).selectOption("dark");
+  await page.getByRole("button", { name: "Close settings" }).click();
+  const start = page.getByRole("button", { name: "Start Live", exact: true });
+  await expect(start).toBeEnabled();
+  const toastAppearances = await page.evaluateHandle(() => {
+    const result: string[] = [];
+    let previous: string | null | undefined;
+    const observer = new MutationObserver(() => {
+      const message = document.querySelector(".caltra-live-network-toast > span")?.textContent;
+      if (message && message !== previous) result.push(message);
+      previous = message;
+    });
+    observer.observe(document.body, { childList: true, subtree: true });
+    return { result, observer };
+  });
+  await context.setOffline(true);
+  try {
+    await start.click();
+    const call = page.getByRole("dialog", { name: "Chiamata in diretta" });
+    const end = call.getByRole("button", { name: "Termina chiamata" });
+    const notice = call.getByText("Sei offline", { exact: true });
+    if (!brief) {
+      await expect(notice).toBeInViewport({ ratio: 1 });
+      await expect(notice).toHaveCSS("pointer-events", "none");
+      const box = await notice.boundingBox();
+      const endBox = await end.boundingBox();
+      expect(box!.y + box!.height).toBeLessThan(endBox!.y);
+      expect(posts).toBe(0);
+      await expect(notice).toBeHidden({ timeout: 6_000 });
+      await expect(call).toBeVisible();
+    }
+    await context.setOffline(false);
+    await expect(call.getByRole("button", { name: "Disattiva microfono" })).toBeEnabled({ timeout: 15_000 });
+    await expect.poll(() => peer.evaluate(pc => pc.sctp?.state)).toBe("connected");
+    expect(posts).toBe(1);
+    expect(await toastAppearances.evaluate(({ result }) => result)).toEqual(brief ? [] : ["Sei offline"]);
+    await expect(page.locator('.caltra-chat__connection[role="alert"]')).toHaveCount(0);
+    await end.click();
+    await expect(call).toBeHidden();
+    await expect(page.getByText("Sei offline", { exact: true })).toHaveCount(0);
+  } finally {
+    await context.setOffline(false);
+    await toastAppearances.evaluate(({ observer }) => observer.disconnect());
+    await peer.evaluate(pc => pc.close());
+  }
+});
+
 test("updates camera and speech settings for GPT Live in the demo", async ({ page }) => {
   test.skip(process.env.CALTRA_DEMO_MODE === "real", "Uses the local stub relay.");
   try {

@@ -31,10 +31,11 @@ function magnification(start: Pinch, span: number, min: number, max: number) {
  * the browser's top layer. The native modal is opened only for full screen. */
 export const CallSurface = memo(function CallSurface({
   live, stream, notice, muted, cameraZoom: zoom, canSwitchCamera, playbackBlocked, photoCapture, claimPhotoAnimation,
-  locationControl, host, view, fullscreenSupported, onMinimize, onViewChange, children,
+  locationControl, networkToast, host, view, fullscreenSupported, onMinimize, onViewChange, children,
 }: Pick<CaltraLiveSnapshot, "muted" | "cameraZoom" | "canSwitchCamera" | "playbackBlocked" | "photoCapture"> & {
   live: CaltraLive; stream: MediaStream | null; notice: string | null; claimPhotoAnimation: (captureId: string) => boolean;
   locationControl?: ReactNode;
+  networkToast?: ReactNode;
   host: HTMLElement | null; view: "expanded" | "fullscreen"; fullscreenSupported: boolean;
   onMinimize(): void; onViewChange(view: "expanded" | "fullscreen"): void; children: ReactNode;
 }) {
@@ -187,7 +188,8 @@ export const CallSurface = memo(function CallSurface({
           </div>
           {locationControl}
         </div>
-        <div className="flex flex-col items-center gap-4">
+        <div className="relative flex flex-col items-center gap-4">
+          {networkToast}
           {notice && <span role="alert" className="rounded-xl bg-black/75 px-4 py-2 text-center">{notice}</span>}
           {playbackBlocked && <Button type="button" className="min-h-11" onClick={() => void live.play()}>{t("Enable voice playback")}</Button>}
           {stream ? <div className="flex flex-wrap justify-center gap-3">

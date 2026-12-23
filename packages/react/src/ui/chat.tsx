@@ -217,10 +217,11 @@ function ChatSession(props: CaltraChatProps) {
   const photoOnFirstSilentDelegation=props.live?.photoOnFirstSilentDelegation===true;
   const initialView = props.live?.initialView;
   const expandTo = props.live?.expandTo;
+  const offlineLabel = props.labels?.liveOffline;
   const liveContext = useMemo(() => ({
     live: session.live, Controls: components.ComposerControls, startWithVideo, decisionPhotos, photoOnFirstSilentDelegation, initialView, expandTo,
-    labels, photoLocationEnabled,
-  }), [session.live, components.ComposerControls, startWithVideo, decisionPhotos, photoOnFirstSilentDelegation, initialView, expandTo, labels, photoLocationEnabled]);
+    labels, photoLocationEnabled, locale: props.locale, offlineLabel,
+  }), [session.live, components.ComposerControls, startWithVideo, decisionPhotos, photoOnFirstSilentDelegation, initialView, expandTo, labels, photoLocationEnabled, props.locale, offlineLabel]);
   return <CaltraLiveContext.Provider value={liveContext}><AssistantRuntimeProvider runtime={runtime}>
     <ThreadLocaleProvider value={props.locale ?? "en"}><ThreadTextOverrides.Provider value={textOverrides}>
     <ChatSlots.Provider value={slots}>

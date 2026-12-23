@@ -537,6 +537,61 @@ function mockModalDialogs() {
   return () => { Object.assign(HTMLDialogElement.prototype, { showModal, close }); };
 }
 
+describe('Live network notice', () => {
+  it('announces an offline episode once, auto-dismisses and resets for another outage', () => {
+    vi.useFakeTimers();
+    const { live, update } = fakeLive({ status: 'idle', networkNotice: null });
+    const view = render(<CaltraLiveContext.Provider value={{ live: live as unknown as CaltraLive, initialView: 'embedded' }}>
+      <CaltraCallPanel />
+    </CaltraLiveContext.Provider>);
+    try {
+      update({ status: 'connecting' });
+      expect(screen.queryByText('You’re offline')).toBeNull();
+      update({ networkNotice: 'offline' });
+      expect(screen.getByText('You’re offline').parentElement?.getAttribute('aria-live')).toBe('polite');
+      expect(screen.queryByRole('alert')).toBeNull();
+      act(() => vi.advanceTimersByTime(3_000));
+      update({ amplitude: .4 });
+      act(() => vi.advanceTimersByTime(1_000));
+      expect(screen.queryByText('You’re offline')).toBeNull();
+      update({ networkNotice: null });
+      update({ networkNotice: 'offline' });
+      expect(screen.getAllByText('You’re offline')).toHaveLength(1);
+      update({ status: 'idle', networkNotice: null });
+      expect(screen.queryByText('You’re offline')).toBeNull();
+      update({ error: 'Microphone permission denied' });
+      expect(screen.getByRole('alert').textContent).toBe('Microphone permission denied');
+    } finally {
+      view.unmount();
+      vi.useRealTimers();
+    }
+  });
+
+  it('inherits the document language and renders within the fullscreen call', () => {
+    const restoreModal = mockModalDialogs();
+    const originalLanguage = document.documentElement.lang;
+    document.documentElement.lang = 'it-IT';
+    const { live, update } = fakeLive({ status: 'active', networkNotice: null });
+    const view = render(<CaltraLiveContext.Provider value={{ live: live as unknown as CaltraLive, initialView: 'fullscreen' }}>
+      <CaltraCallPanel />
+    </CaltraLiveContext.Provider>);
+    try {
+      const dialog = screen.getByRole('dialog', { name: 'Live call' });
+      const focused = document.activeElement;
+      update({ networkNotice: 'offline' });
+      const toast = within(dialog).getByText('Sei offline');
+      expect(toast.closest('[lang]')?.getAttribute('lang')).toBe('it');
+      expect(document.activeElement).toBe(focused);
+      update({ networkNotice: null });
+      expect(within(dialog).queryByText('Sei offline')).toBeNull();
+    } finally {
+      view.unmount();
+      document.documentElement.lang = originalLanguage;
+      restoreModal();
+    }
+  });
+});
+
 it('keeps the Live trigger unavailable until the previous call finishes closing',()=>{
  const {live,update}=fakeLive({status:'idle',awaitingClose:true});
  render(<CaltraLiveContext.Provider value={{live:live as unknown as CaltraLive}}><CaltraCallPanel/><CaltraComposerControls/></CaltraLiveContext.Provider>);
