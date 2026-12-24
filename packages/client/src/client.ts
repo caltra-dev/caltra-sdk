@@ -7,7 +7,7 @@ import type { CaltraModelChoice } from "./types.js";
 import { CaltraSessionRuntime, type CaltraSessionRuntimeOptions } from "./session_runtime.js";
 import { CaltraAgentsClient } from "./agents.js";
 import { z } from "zod";
-import { CaltraApiError } from "./error.js";
+import { CaltraApiError, CaltraMessageNotSentError } from "./error.js";
 import { CaltraSessionEventConnection } from "./event_connection.js";
 import { CaltraClientTokenProvider } from "./token_provider.js";
 import { SessionHistoryCache } from "./session_history_cache.js";
@@ -446,9 +446,10 @@ export class CaltraClient {
     })) }), { method: "GET" });
   }
 
-  async sendMessage(sessionId: string, input: CaltraMessageInput): Promise<CaltraMessageSubmission> {
+  async sendMessage(sessionId: string, input: CaltraMessageInput, canDispatch?: () => boolean): Promise<CaltraMessageSubmission> {
     const { modelSelection, shouldSteer } = input;
     if (shouldSteer === true && modelSelection) throw new Error("A steering message cannot specify a model selection.");
+    let dispatched = false;
     return this.request(`/sessions/${encodeURIComponent(sessionId)}/messages`, SubmissionSchema, {
       body: JSON.stringify({
         text: input.text,
@@ -464,6 +465,9 @@ export class CaltraClient {
       }),
       headers: { accept: queuedMessageAccept, "content-type": "application/json" },
       method: "POST",
+    }, () => { dispatched = true; }, canDispatch).catch(error => {
+      if (!dispatched) throw new CaltraMessageNotSentError(error);
+      throw error;
     });
   }
 
@@ -557,9 +561,12 @@ export class CaltraClient {
     schema: z.ZodType<T>,
     init: RequestInit = {},
     onRequestSent?: () => void,
+    canDispatch?: () => boolean,
   ): Promise<T> {
     const url = typeof path === "string" ? this.url(path) : path;
     const headers = await this.headers(init.headers);
+    // Authentication can finish after the caller switched sessions or signed out.
+    if (canDispatch && !canDispatch()) throw new Error("The Caltra session changed before dispatch.");
     try { onRequestSent?.(); } catch { /* Timing observers must not interrupt the request. */ }
     const response = await this.fetchImplementation(url, { ...init, headers });
     if (!response.ok) throw await CaltraApiError.fromResponse(response);

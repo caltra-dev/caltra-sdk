@@ -24,6 +24,12 @@ function Chat({ client, sessionId }: { client: CaltraClient; sessionId: string }
 
 The caller starts and stops the Caltra runtime. Multiple adapters or chats may observe that same runtime without opening extra event streams; removing an adapter does not stop it. Each adapter owns its assistant-ui presentation state (including its composer draft), while messages and connection state come from the shared Caltra runtime. Treat a runtime identity change as a component remount boundary to discard previous assistant-ui message/composer state immediately.
 
+Composer send readiness follows the active session independently of SSE and
+`thread.isLoading`. A text message goes directly to the authenticated REST endpoint.
+Caller `initializing` and pending attachment uploads still block submission.
+A definite rejection or authentication failure before dispatch restores the draft.
+An uncertain delivery leaves the decision to the caller.
+
 Use upstream `useAui`, `useAuiState` and primitives directly inside `AssistantRuntimeProvider`. The adapter maps messages, tools, loading, send and cancellation. It does not enable unsupported server features: attachments, editing/regeneration, tool answers and branch persistence require corresponding Caltra backend support.
 
 Pass `useAssistantUiRuntime(session, { photoUpload: {} })` to normalize JPEG and HEIC/HEIF photos locally before upload. The longest edge defaults to 2,048 pixels and can be set with `photoUpload.maxLongEdge`. Photos retain their aspect ratio and smaller photos retain their dimensions. The upload, preview, and download all use the resulting JPEG. PNG, GIF, WebP and other files retain their uploaded format. The decoder loads only when the browser cannot decode HEIC/HEIF itself.

@@ -15,6 +15,7 @@ export class CaltraClientTokenProvider {
   private configuration?: CaltraTokenConfiguration;
   private session?: string;
   private pending?: Promise<CaltraTokenConfiguration>;
+  private invalidation = 0;
 
   constructor(
     private readonly apiUrl: string,
@@ -34,6 +35,11 @@ export class CaltraClientTokenProvider {
   }
 
   invalidate(): void {
+    this.invalidation++;
+    this.clearToken();
+  }
+
+  private clearToken(): void {
     this.configuration = undefined;
     this.pending = undefined;
   }
@@ -46,18 +52,21 @@ export class CaltraClientTokenProvider {
       this.syncIdentity?.();
       sessionKey = provider.getSessionKey();
     } else if (provider) {
+      // Unkeyed providers need independent identity reads. A logout racing
+      // the read must invalidate it before it can create a fresh exchange.
+      const invalidation = this.invalidation;
       try {
         sessionToken = await provider.getSessionToken();
-        sessionKey = sessionToken;
       } catch (error) {
-        this.session = undefined;
-        this.invalidate();
+        if (invalidation === this.invalidation) this.invalidate();
         throw error;
       }
+      if (invalidation !== this.invalidation) throw new Error("The Caltra session changed while signing in.");
+      sessionKey = sessionToken;
     }
     if (this.session !== (sessionKey ?? undefined)) {
       this.session = sessionKey ?? undefined;
-      this.invalidate();
+      this.clearToken();
     }
     if (sessionKey === null) throw new Error("Sign in to access this workspace.");
     if (this.configuration && Date.now() < this.configuration.refreshAfter.getTime()) {

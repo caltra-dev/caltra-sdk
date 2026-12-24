@@ -67,6 +67,7 @@ import {
   useContext,
   useLayoutEffect,
   useRef,
+  useState,
   type ComponentType,
   type ComponentProps,
   type CSSProperties,
@@ -153,6 +154,8 @@ export type ThreadProps = {
   submitMode?: "enter" | "ctrlEnter" | "none";
   components?: ThreadComponents | undefined;
   autoFocus?: boolean | undefined;
+  /** Keep the footer mounted while the transcript is pending. */
+  composeWhileLoading?: "draft" | "send";
 };
 
 const ThreadOptionsContext = createContext<Omit<ThreadProps, "components">>({});
@@ -216,7 +219,18 @@ const ThreadRoot: FC<{ isEmpty: boolean; autoFocus: boolean }> = ({
   autoFocus,
 }) => {
   const { Welcome = ThreadWelcome, Loading = ThreadHistorySkeleton, LoadEarlier = ThreadLoadEarlier, Composer: ComposerComponent = Composer } = useContext(ThreadComponentsContext);
-  const { viewportProps, rootStyle } = useContext(ThreadOptionsContext);
+  const { viewportProps, rootStyle, composeWhileLoading } = useContext(ThreadOptionsContext);
+  // A submitted turn owns the native reply anchor, even before the saved page
+  // arrives. Never put a placeholder above it that later collapses.
+  const showEarlyTurn = (s: AssistantState) =>
+    composeWhileLoading === "send" && s.thread.messages.some(message => message.role === "user");
+
+  const earlyTurn = useAuiState(s => s.thread.isLoading && showEarlyTurn(s));
+  const firstId = useAuiState(s => composeWhileLoading ? s.thread.messages[0]?.id : undefined);
+  const [submittedFirst, setSubmittedFirst] = useState<string>();
+  useLayoutEffect(() => {
+    if (earlyTurn) setSubmittedFirst(firstId);
+  }, [earlyTurn, firstId]);
 
   return (
     <ThreadPrimitive.Root
@@ -233,25 +247,30 @@ const ThreadRoot: FC<{ isEmpty: boolean; autoFocus: boolean }> = ({
       <ThreadPrimitive.Viewport
         turnAnchor="top"
         {...viewportProps}
+        {...(earlyTurn && { scrollToBottomOnInitialize: false })}
         data-slot="aui_thread-viewport"
         className={cn("relative flex flex-1 flex-col overflow-x-auto overflow-y-scroll scroll-smooth", viewportProps?.className)}
       >
         <div
           className={cn(
             "mx-auto flex w-full max-w-(--thread-max-width) flex-1 flex-col px-4 pt-4",
+            // The native anchor targets the viewport top after history is prepended.
+            (earlyTurn || (submittedFirst && submittedFirst === firstId)) && "pt-0",
             isEmpty && "justify-center",
           )}
         >
           <AuiIf condition={isNewChatView}>
             <Welcome />
           </AuiIf>
-          <AuiIf condition={isHistoryLoadingView}>
+          <AuiIf condition={(s) => isHistoryLoadingView(s) && !showEarlyTurn(s)}>
             <Loading />
           </AuiIf>
 
           <AuiIf condition={(s) => !s.thread.isLoading}>
             <LoadEarlier />
+          </AuiIf>
 
+          <AuiIf condition={(s) => !s.thread.isLoading || showEarlyTurn(s)}>
             <div
               data-slot="aui_message-group"
               className="mb-14 flex flex-col gap-y-6 empty:hidden"
@@ -260,7 +279,9 @@ const ThreadRoot: FC<{ isEmpty: boolean; autoFocus: boolean }> = ({
                 {() => <ThreadMessage />}
               </ThreadPrimitive.Messages>
             </div>
+          </AuiIf>
 
+          <AuiIf condition={(s) => !!composeWhileLoading || !s.thread.isLoading}>
             <ThreadPrimitive.ViewportFooter
               className={cn(
                 "aui-thread-viewport-footer bg-background flex flex-col gap-4 overflow-visible pb-4 md:pb-6",

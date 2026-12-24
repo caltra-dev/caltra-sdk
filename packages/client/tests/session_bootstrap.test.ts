@@ -121,6 +121,147 @@ describe("session bootstrap", () => {
     } finally { await runtime.stop(); }
   });
 
+  it("posts once through shared authentication before SSE headers, then restores the already finished reply", async () => {
+    const fixture = new SessionFixture();
+    const headers = Promise.withResolvers<void>();
+    const code = Promise.withResolvers<string>();
+    const authorize = vi.fn(() => code.promise);
+    const order: string[] = [];
+    const user = { ...message, id: olderId, role: "user", text: "Send now" };
+    fixture.bootstrap.mockResolvedValueOnce(Response.json({ ...snapshot, messages: { data: [user, message], next_cursor: null } }));
+    const client = new CaltraClient({ apiUrl: "https://api.example.test", authorizationCodeProvider: authorize, fetch: async (url, init) => {
+      if (new URL(String(url)).pathname === `${path}/events`) {
+        order.push("opening");
+        await headers.promise;
+        order.push("stream");
+      }
+      if (init?.method === "POST" && new URL(String(url)).pathname === `${path}/messages`) {
+        order.push("post");
+        expect(new Headers(init.headers).get("authorization")).toBe("Bearer token");
+      }
+      return fixture.fetch(url, init);
+    } });
+    const runtime = client.createSessionRuntime({ sessionId });
+    try {
+      const ready = runtime.start();
+      expect(runtime.getSnapshot().sendReady).toBe(true);
+      const send = runtime.send(user.text);
+      expect(authorize).toHaveBeenCalledOnce();
+      expect(fixture.send).not.toHaveBeenCalled();
+      code.resolve("code");
+      await vi.waitFor(() => expect(fixture.send).toHaveBeenCalledOnce());
+      await send;
+      expect(order).toEqual(["opening", "post"]);
+      expect(fixture.bootstrap).not.toHaveBeenCalled();
+      expect(runtime.getSnapshot().messages).toMatchObject([{ id: olderId, text: user.text }]);
+      headers.resolve();
+      await ready;
+      expect(order).toEqual(["opening", "post", "stream"]);
+      expect(runtime.getSnapshot().messages).toEqual([user, message]);
+      expect(fixture.send).toHaveBeenCalledOnce();
+      expect(authorize).toHaveBeenCalledOnce();
+    } finally { headers.resolve(); await runtime.stop(); }
+  });
+
+  it.each(["identity", "stop", "invalidation"])("drops a pending authenticated send after a %s change", async kind => {
+    const fixture = new SessionFixture();
+    let identity = "original";
+    const credential = Promise.withResolvers<string>();
+    const getToken = vi.fn(() => credential.promise);
+    const client = new CaltraClient({ apiUrl: "https://api.example.test", fetch: fixture.fetch, auth: {
+      ...(kind === "invalidation" ? {} : { getSessionKey: () => identity }),
+      getSessionToken: getToken, exchange: async () => Response.json({
+        client_token: "client", expires_at: new Date(Date.now() + 600_000).toISOString(),
+        refresh_after: new Date(Date.now() + 540_000).toISOString(),
+      }),
+    } });
+    const runtime = client.createSessionRuntime({ sessionId, retryDelay: async () => new Promise(() => {}) });
+    try {
+      const ready = runtime.start().catch(() => undefined);
+      const sending = runtime.send("Private input");
+      expect(getToken).toHaveBeenCalledTimes(kind === "invalidation" ? 2 : 1);
+      if (kind === "invalidation") await client.invalidateToken();
+      else if (kind === "stop") await runtime.stop();
+      else identity = "replacement";
+      credential.resolve("token");
+      await expect(sending).rejects.toMatchObject({ name: "CaltraMessageNotSentError" });
+      expect(fixture.send).not.toHaveBeenCalled();
+      expect(runtime.getSnapshot().messages).toEqual([]);
+      await runtime.stop();
+      await ready;
+    } finally { await runtime.stop(); }
+  });
+
+  it("accepts input on the open stream and preserves it and the new run through a stale bootstrap", async () => {
+    const fixture = new SessionFixture();
+    const bootstrap = Promise.withResolvers<Response>();
+    fixture.bootstrap.mockReturnValueOnce(bootstrap.promise);
+    fixture.send.mockResolvedValueOnce(Response.json({ message_id: olderId, turn_id: turnId }));
+    fixture.metadata.mockResolvedValueOnce(Response.json({ ...session, is_running: true }));
+    const runtime = fixture.runtime();
+    try {
+      const ready = runtime.start();
+      expect(runtime.getSnapshot().sendReady).toBe(true);
+      await vi.waitFor(() => expect(fixture.bootstrap).toHaveBeenCalledOnce());
+      expect(runtime.getSnapshot()).toMatchObject({ connection: "connecting", sendReady: true, historyLoaded: false });
+      await runtime.send("Early question");
+      expect(fixture.send).toHaveBeenCalledOnce();
+      expect(runtime.getSnapshot()).toMatchObject({ isRunning: true, messages: [{ id: olderId, text: "Early question" }] });
+      const replyId = "50000000-0000-4000-8000-000000000003";
+      fixture.push({ event: "message.delta", id: "early", data: {
+        session_id: sessionId, message_id: replyId, turn_id: turnId, delta: "Early answer",
+      } });
+      await vi.waitFor(() => expect(runtime.getSnapshot().messages.at(-1)?.text).toBe("Early answer"));
+      bootstrap.resolve(Response.json(snapshot));
+      await ready;
+      expect(runtime.getSnapshot()).toMatchObject({ connection: "connected", historyLoaded: true, isRunning: true,
+        messages: [message, { id: olderId, text: "Early question" }, { id: replyId, text: "Early answer" }] });
+      expect(fixture.send).toHaveBeenCalledOnce();
+    } finally { await runtime.stop(); }
+    expect(runtime.getSnapshot().sendReady).toBe(false);
+  });
+
+  it("reconciles an early send when a failed metadata refresh supersedes a pending legacy startup read", async () => {
+    const fixture = new SessionFixture(false);
+    const metadata = Promise.withResolvers<Response>();
+    fixture.metadata.mockReturnValueOnce(metadata.promise).mockRejectedValueOnce(new Error("Transient metadata failure"))
+      .mockResolvedValueOnce(Response.json({ ...session, has_pending_input: true }));
+    const runtime = fixture.runtime();
+    try {
+      const ready = runtime.start();
+      await vi.waitFor(() => expect(fixture.metadata).toHaveBeenCalledOnce());
+      await runtime.send("Submit before session metadata");
+      expect(fixture.send).toHaveBeenCalledOnce();
+      metadata.resolve(Response.json(session));
+      await ready;
+      expect(runtime.getSnapshot()).toMatchObject({ connection: "connected", session: { has_pending_input: true } });
+      expect(fixture.metadata).toHaveBeenCalledTimes(3);
+      expect(fixture.send).toHaveBeenCalledOnce();
+    } finally { await runtime.stop(); }
+  });
+
+  it("deduplicates confirmed history that raced an early acknowledgement", async () => {
+    const fixture = new SessionFixture();
+    const bootstrap = Promise.withResolvers<Response>();
+    const post = Promise.withResolvers<Response>();
+    fixture.bootstrap.mockReturnValueOnce(bootstrap.promise);
+    fixture.send.mockReturnValueOnce(post.promise);
+    const user = { ...message, id: olderId, role: "user", text: "Confirm once" };
+    const runtime = fixture.runtime();
+    try {
+      const ready = runtime.start();
+      await vi.waitFor(() => expect(fixture.bootstrap).toHaveBeenCalledOnce());
+      const accepted = runtime.send(user.text);
+      await vi.waitFor(() => expect(fixture.send).toHaveBeenCalledOnce());
+      bootstrap.resolve(Response.json({ ...snapshot, messages: { data: [user, message], next_cursor: null } }));
+      await ready;
+      post.resolve(Response.json({ message_id: olderId, turn_id: turnId }));
+      await accepted;
+      expect(runtime.getSnapshot().messages).toEqual([user, message]);
+      expect(fixture.send).toHaveBeenCalledOnce();
+    } finally { await runtime.stop(); }
+  });
+
   it("recovers a completed turn from a silent stream without resending the accepted message", async () => {
     vi.useFakeTimers();
     const fixture = new SessionFixture();

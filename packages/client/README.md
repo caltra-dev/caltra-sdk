@@ -73,7 +73,13 @@ Reopening a session on the same client can return a transcript synchronously fro
 The SDK retains the 20 most recently used chats in memory for up to five minutes after a successful history load.
 The cache includes confirmed messages and loaded earlier pages. It excludes drafts, optimistic messages,
 streaming text, expanded tool details, Live credentials and attachment URLs. Reloading the page clears it.
-Always call `start()` even when `restoredHistory` is true. Wait for `connection === "connected"` before sending.
+Call `start()` when opening a session, including a restored conversation. The runtime exposes
+`getSnapshot().sendReady` as soon as it starts. Text submission uses the regular authenticated
+HTTP endpoint in parallel with the event stream. The write endpoint checks session access on
+every send. The first transcript page reconciles input and replies accepted before the stream
+opened. `await runtime.start()` still waits for the initial snapshot and metadata. A preflight
+authorization failure throws `CaltraMessageNotSentError`. If `unconfirmedSend` is true, refresh
+the conversation to check delivery before sending again.
 
 Use one client per signed-in user and workspace. On logout, stop the old runtime, call
 `await client.invalidateToken()` and discard the client. Authorization-code clients rely on this boundary

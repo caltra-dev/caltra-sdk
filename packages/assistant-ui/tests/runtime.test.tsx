@@ -184,13 +184,13 @@ describe("useAssistantUiRuntime", () => {
     const secondary = renderHook(() => useAssistantUiRuntime(f.session), { wrapper: ({ children }) => <RuntimeAdapterProvider adapters={{ modelContext: { getModelContext: () => primary.result.current.thread.getModelContext() } }}>{children}</RuntimeAdapterProvider> });
     await act(() => f.session.start());
     act(() => primary.result.current.thread.append("Primary"));
-    await waitFor(() => expect(f.client.sendMessage).toHaveBeenLastCalledWith("session", { text: "Primary", modelSelection: { platformModelId: id, reasoningLevel: "low" } }));
+    await waitFor(() => expect(f.client.sendMessage).toHaveBeenLastCalledWith("session", { text: "Primary", modelSelection: { platformModelId: id, reasoningLevel: "low" } }, expect.any(Function)));
     registration.rerender({ effort: "high" });
     act(() => secondary.result.current.thread.append("Secondary"));
-    await waitFor(() => expect(f.client.sendMessage).toHaveBeenLastCalledWith("session", { text: "Secondary", modelSelection: { platformModelId: id, reasoningLevel: "high" } }));
+    await waitFor(() => expect(f.client.sendMessage).toHaveBeenLastCalledWith("session", { text: "Secondary", modelSelection: { platformModelId: id, reasoningLevel: "high" } }, expect.any(Function)));
     registration.unmount();
     act(() => primary.result.current.thread.append("Default"));
-    await waitFor(() => expect(f.client.sendMessage).toHaveBeenLastCalledWith("session", { text: "Default" }));
+    await waitFor(() => expect(f.client.sendMessage).toHaveBeenLastCalledWith("session", { text: "Default" }, expect.any(Function)));
     secondary.unmount(); primary.unmount(); await f.session.stop();
   });
   it("uses registered ModelContext for each send without changing the runtime default", async () => {
@@ -202,13 +202,13 @@ describe("useAssistantUiRuntime", () => {
     let effort = "high";
     const unregister = hook.result.current.registerModelContextProvider({ getModelContext: () => ({ config: { modelName: id, reasoningEffort: effort } }) });
     act(() => { hook.result.current.thread.append("First"); });
-    await waitFor(() => expect(f.client.sendMessage).toHaveBeenLastCalledWith("session", { text: "First", modelSelection: { platformModelId: id, reasoningLevel: "high" }, context: { page: "customer" } }));
+    await waitFor(() => expect(f.client.sendMessage).toHaveBeenLastCalledWith("session", { text: "First", modelSelection: { platformModelId: id, reasoningLevel: "high" }, context: { page: "customer" } }, expect.any(Function)));
     effort = "provider-default";
     act(() => { hook.result.current.thread.append("Second"); });
-    await waitFor(() => expect(f.client.sendMessage).toHaveBeenLastCalledWith("session", { text: "Second", modelSelection: { platformModelId: id, reasoningLevel: null }, context: { page: "customer" } }));
+    await waitFor(() => expect(f.client.sendMessage).toHaveBeenLastCalledWith("session", { text: "Second", modelSelection: { platformModelId: id, reasoningLevel: null }, context: { page: "customer" } }, expect.any(Function)));
     unregister();
     act(() => { hook.result.current.thread.append("Third"); });
-    await waitFor(() => expect(f.client.sendMessage).toHaveBeenLastCalledWith("session", { text: "Third", modelSelection: { platformModelId: id, reasoningLevel: "low" }, context: { page: "customer" } }));
+    await waitFor(() => expect(f.client.sendMessage).toHaveBeenLastCalledWith("session", { text: "Third", modelSelection: { platformModelId: id, reasoningLevel: "low" }, context: { page: "customer" } }, expect.any(Function)));
     expect(f.session.getSnapshot().modelSelection).toEqual({ platformModelId: id, reasoningLevel: "low" });
     expect(JSON.stringify(f.session.getSnapshot().messages)).not.toContain(id);
     hook.unmount(); await f.session.stop();
@@ -219,7 +219,7 @@ describe("useAssistantUiRuntime", () => {
     await act(() => f.session.start());
     hook.rerender({ id: "second" });
     act(() => { hook.result.current.thread.append("Explain this"); });
-    await waitFor(() => expect(f.client.sendMessage).toHaveBeenCalledWith("session", { text: "Explain this", context: { page: { id: "second" } } }));
+    await waitFor(() => expect(f.client.sendMessage).toHaveBeenCalledWith("session", { text: "Explain this", context: { page: { id: "second" } } }, expect.any(Function)));
     expect(f.client.openSessionEvents).toHaveBeenCalledOnce();
     expect(JSON.stringify(hook.result.current.thread.getState().messages)).not.toContain('"second"');
     hook.unmount(); await f.session.stop();
