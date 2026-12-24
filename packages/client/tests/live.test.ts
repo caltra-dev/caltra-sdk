@@ -1260,10 +1260,10 @@ it.each(['initial startup','replacement startup'])('respects camera off while ap
 const photoId='40000000-0000-4000-8000-000000000002';
 const photoAttachmentId='40000000-0000-4000-8000-000000000003';
 
-async function photoCall({share=true, countdown=0, expires=15000, geolocation, decisionPhotos, sourceId,
+async function photoCall({share=true, countdown=0, expires=15000, geolocation, decisionPhotos, sourceId, connecting=false, sessionEvents=true,
   photoOnFirstSilentDelegation, videoAvailable=true}: {
   share?:boolean; countdown?:number; expires?:number; geolocation?: Pick<Geolocation,'getCurrentPosition'>;
-  decisionPhotos?:boolean; sourceId?:string; photoOnFirstSilentDelegation?:boolean; videoAvailable?:boolean;
+  decisionPhotos?:boolean; sourceId?:string; connecting?:boolean; sessionEvents?:boolean; photoOnFirstSilentDelegation?:boolean; videoAvailable?:boolean;
 }={}) {
   const front=new CameraTrack(),back=new CameraTrack();
   const getUserMedia=vi.fn(async(constraints:MediaStreamConstraints)=>constraints.video
@@ -1283,9 +1283,10 @@ async function photoCall({share=true, countdown=0, expires=15000, geolocation, d
     uploadLivePhoto:vi.fn<CaltraClient['uploadLivePhoto']>(async()=>photoAttachmentId),
     removeAttachment:vi.fn<CaltraClient['removeAttachment']>(async()=>({id:photoAttachmentId})),
   };
-  const live=new CaltraLive(client,sessionId,()=>{});
+  const live=new CaltraLive(client,sessionId,()=>{},sessionEvents);
   if(!videoAvailable)client.getLiveConnection.mockResolvedValueOnce({enabled:true,transport:'webrtc',video:false,connection:null});
-  await live.refresh();await live.start({decisionPhotos,photoOnFirstSilentDelegation});Peer.current.event('session.started');
+  await live.refresh();await live.start({decisionPhotos,photoOnFirstSilentDelegation});
+  if(!connecting)Peer.current.event('session.started');
   if(share)await live.startVideo();
   const owner=live.owner!;
   const photo_capture={id:photoId,filename:'live-photo.jpg',countdown_seconds:countdown,expires_at:new Date(Date.now()+expires).toISOString(),
@@ -1307,104 +1308,152 @@ function sendPhotoDecision(sourceId=photoSourceId,choice='capture_photo',fields:
   });
 }
 
-it('freezes at the output decision and uses that frame only after the matching owner request',async()=>{
-  vi.useFakeTimers();
-  const getCurrentPosition=vi.fn<Geolocation['getCurrentPosition']>(success=>success({
-    coords:{latitude:46.06,longitude:13.23,accuracy:8},timestamp:1,
-  } as GeolocationPosition));
-  const {live,client,owner,jpeg,drawImage,toBlob}=await photoCall({
-    decisionPhotos:true,sourceId:photoSourceId,geolocation:{getCurrentPosition},
-  });
-  expect(client.startLiveConnection.mock.calls[0]?.[5]).toEqual({decisionPhotos:true});
-  live.setPhotoLocation(true);
-  sendPhotoSource();
-  const shutterTime=new Date().toISOString();
-  sendPhotoDecision();
-  sendPhotoDecision();
-  expect(drawImage).toHaveBeenCalledOnce();
-  expect(toBlob).not.toHaveBeenCalled();
-  expect(getCurrentPosition).not.toHaveBeenCalled();
-  expect(client.uploadLivePhoto).not.toHaveBeenCalled();
-  expect(client.completeLivePhotoCapture).not.toHaveBeenCalled();
-  expect(live.getSnapshot().photoCapture).toBeUndefined();
-  expect(Peer.current.channel.send).not.toHaveBeenCalled();
+function directPhoto({owner,response}:Awaited<ReturnType<typeof photoCall>>) {
+  return {session_id:sessionId,connection_id:owner.connectionId,photo_capture:{
+    ...response.connection!.photo_capture!,source_event_id:photoSourceId,countdown_seconds:0 as const,
+    shutter_expires_at:new Date(Date.now()+5000).toISOString(),
+  }};
+}
 
-  await vi.advanceTimersByTimeAsync(500);
+it('reports unavailable during startup and never defers the shutter until video starts',async()=>{
+  const call=await photoCall({decisionPhotos:true,connecting:true,share:false});
+  const {live,client,owner,drawImage}=call;
+  const command=directPhoto(call);
+  live.setPhotoCommandStream(owner);
+  live.requestPhoto(command);
+  expect(client.completeLivePhotoCapture).toHaveBeenCalledExactlyOnceWith(sessionId,owner,photoId,{error:'camera_unavailable'});
+  Peer.current.event('session.started');
+  await live.startVideo();
+  live.requestPhoto(command);
+  expect(drawImage).not.toHaveBeenCalled();
+  await live.stop();
+});
+
+it('never waits for a future camera frame to fulfill an immediate command',async()=>{
+  const call=await photoCall({decisionPhotos:true});
+  const {live,client,owner,drawImage,video,createElement}=call;
+  live.setPhotoCommandStream(owner);
+  createElement.mockClear();
+  video.readyState=0;
+  live.requestPhoto(directPhoto(call));
+  await vi.waitFor(()=>expect(client.completeLivePhotoCapture).toHaveBeenCalledExactlyOnceWith(sessionId,owner,photoId,{error:'capture_failed'}));
+  expect(createElement).not.toHaveBeenCalledWith('video');
+  expect(drawImage).not.toHaveBeenCalled();
+  expect(client.uploadLivePhoto).not.toHaveBeenCalled();
+  await live.stop();
+});
+
+it('takes the current frame only on the owner command and keeps consuming speech through a slow upload',async()=>{
+  const call=await photoCall({decisionPhotos:true,sourceId:photoSourceId});
+  const {live,client,owner,drawImage,toBlob,jpeg}=call;
+  const command=directPhoto(call);
+  const upload=Promise.withResolvers<string>();
+  client.uploadLivePhoto.mockReturnValueOnce(upload.promise);
+  live.setPhotoCommandStream(owner);
+  sendPhotoSource();
+  sendPhotoDecision();
   await live.refresh();
-  await vi.waitFor(()=>expect(live.getSnapshot().photoCapture?.status).toBe('saved'));
-  await live.refresh();
+  expect(drawImage).not.toHaveBeenCalled();
+  expect(client.uploadLivePhoto).not.toHaveBeenCalled();
+  const pending=Promise.withResolvers<CaltraLiveResponse>();
+  client.getLiveConnection.mockReturnValueOnce(pending.promise);
+  const initial=live.refresh();
+  live.requestPhoto(command);
   expect(drawImage).toHaveBeenCalledOnce();
   expect(toBlob).toHaveBeenCalledOnce();
-  expect(getCurrentPosition).toHaveBeenCalledOnce();
-  expect(client.uploadLivePhoto).toHaveBeenCalledExactlyOnceWith(sessionId,'live-photo.jpg',jpeg,expect.any(AbortSignal),{
-    latitude:46.06,longitude:13.23,accuracy_meters:8,captured_at:shutterTime,source:'device',
-  });
+  await vi.waitFor(()=>expect(client.uploadLivePhoto).toHaveBeenCalledOnce());
+  Peer.current.event('session.input_transcript.delta',{event_id:'user-2',delta:'Please continue'});
+  expect(live.getSnapshot().transcript.at(-1)?.text).toBe('Please continue');
+  expect(Peer.current.channel.send).not.toHaveBeenCalled();
+  const empty={enabled:true,connection:{...connection(owner),photo_capture:null}};
+  client.getLiveConnection.mockResolvedValue(empty);
+  await Promise.all(Array.from({length:75},()=>live.refresh()));
+  pending.resolve(empty);
+  await initial;
+  live.requestPhoto(command);
+  live.setPhotoCommandStream(owner);
+  live.requestPhoto(command);
+  expect(live.getSnapshot()).toMatchObject({status:'active',video:'on',photoCapture:{status:'saving'}});
+  expect(client.completeLivePhotoCapture).not.toHaveBeenCalled();
+  expect(client.uploadLivePhoto).toHaveBeenCalledExactlyOnceWith(sessionId,command.photo_capture.filename,jpeg,expect.any(AbortSignal));
+  upload.resolve(photoAttachmentId);
+  await vi.waitFor(()=>expect(live.getSnapshot().photoCapture?.status).toBe('saved'));
+  live.requestPhoto(command);
+  expect(drawImage).toHaveBeenCalledOnce();
   expect(client.completeLivePhotoCapture).toHaveBeenCalledExactlyOnceWith(sessionId,owner,photoId,{attachment_id:photoAttachmentId});
   await live.stop();
 });
 
-it('takes one fresh still when the owner request beats the decision',async()=>{
-  const {live,client,drawImage}=await photoCall({decisionPhotos:true,sourceId:photoSourceId});
-  await live.refresh();
-  await vi.waitFor(()=>expect(live.getSnapshot().photoCapture?.status).toBe('saved'));
-  sendPhotoSource();
-  sendPhotoDecision();
-  await live.refresh();
-  expect(drawImage).toHaveBeenCalledOnce();
-  expect(client.uploadLivePhoto).toHaveBeenCalledOnce();
-  expect(client.completeLivePhotoCapture).toHaveBeenCalledOnce();
+it('rejects a stale shutter, wrong owner, wrong session, replaced stream or ended call',async()=>{
+  const call=await photoCall({decisionPhotos:true});
+  const {live,owner,drawImage,client}=call;
+  const command=directPhoto(call);
+  live.requestPhoto(command);
+  live.setPhotoCommandStream({...owner});
+  live.requestPhoto(command);
+  live.setPhotoCommandStream(owner);
+  live.requestPhoto({...command,session_id:crypto.randomUUID()});
+  live.requestPhoto({...command,connection_id:crypto.randomUUID()});
+  live.requestPhoto({...command,photo_capture:{...command.photo_capture,shutter_expires_at:new Date(Date.now()-1).toISOString()}});
+  await live.stop();
+  live.requestPhoto(command);
+  expect(drawImage).not.toHaveBeenCalled();
+  expect(client.uploadLivePhoto).not.toHaveBeenCalled();
+});
+
+it.each(['disabled','hidden','camera off'] as const)('requires opt-in and visible sharing for a shutter when %s',async cause=>{
+  const call=await photoCall({decisionPhotos:cause!=='disabled',share:cause!=='camera off'});
+  const {live,owner,document,drawImage,client}=call;
+  live.setPhotoCommandStream(owner);
+  if(cause==='hidden')document.visibilityState='hidden';
+  live.requestPhoto(directPhoto(call));
+  expect(drawImage).not.toHaveBeenCalled();
+  expect(client.uploadLivePhoto).not.toHaveBeenCalled();
+  if(cause!=='disabled')expect(client.completeLivePhotoCapture).toHaveBeenCalledWith(sessionId,owner,photoId,{error:'camera_unavailable'});
   await live.stop();
 });
 
-it.each(['disabled','none','delegation','input trigger','unknown source','no sharing'] as const)(
-  'does not freeze from an output decision with %s',async condition=>{
-    const {live,client,drawImage}=await photoCall({
-      decisionPhotos:condition!=='disabled',share:condition!=='no sharing',
-    });
-    if(condition!=='unknown source')sendPhotoSource();
-    sendPhotoDecision(photoSourceId,condition==='none'?'none':'capture_photo',{
-      ...(condition==='delegation'?{delegation_id:'del-photo'}:{}),
-      ...(condition==='input trigger'?{source_event_type:'session.input_transcript.delta'}:{}),
-    });
-    expect(drawImage).not.toHaveBeenCalled();
-    expect(client.uploadLivePhoto).not.toHaveBeenCalled();
-    await live.stop();
-  },
-);
-
-it.each(['expiry','camera switch','tab hiding'] as const)(
-  'declines the owner request for a discarded frame after %s',async cause=>{
-    vi.useFakeTimers();
-    const {live,client,document,drawImage,toBlob}=await photoCall({
-      decisionPhotos:true,sourceId:photoSourceId,
-    });
-    sendPhotoSource();
-    sendPhotoDecision();
-    expect(drawImage).toHaveBeenCalledOnce();
-    if(cause==='expiry')await vi.advanceTimersByTimeAsync(5000);
+it.each(['camera off','camera switch','visibility','call end','upload failure'] as const)(
+  'settles one owner command on %s without taking a replacement frame',async cause=>{
+    const call=await photoCall({decisionPhotos:true});
+    const {live,owner,document,client,drawImage}=call;
+    const upload=Promise.withResolvers<string>();
+    client.uploadLivePhoto.mockReturnValueOnce(upload.promise);
+    const command=directPhoto(call);
+    live.setPhotoCommandStream(owner);
+    live.requestPhoto(command);
+    await vi.waitFor(()=>expect(client.uploadLivePhoto).toHaveBeenCalledOnce());
+    if(cause==='camera off')live.stopVideo();
     if(cause==='camera switch')await live.switchCamera();
-    if(cause==='tab hiding'){
+    if(cause==='visibility'){
       document.visibilityState='hidden';document.dispatchEvent(new Event('visibilitychange'));
-      document.visibilityState='visible';document.dispatchEvent(new Event('visibilitychange'));
     }
-    await live.refresh();
+    if(cause==='call end')await live.stop();
+    upload.reject(new Error('upload failed'));
+    const error=cause==='upload failure'?'upload_failed':'cancelled';
+    await vi.waitFor(()=>expect(client.completeLivePhotoCapture).toHaveBeenCalledExactlyOnceWith(sessionId,owner,photoId,{error}));
+    live.requestPhoto(command);
     expect(drawImage).toHaveBeenCalledOnce();
-    expect(toBlob).not.toHaveBeenCalled();
-    expect(client.uploadLivePhoto).not.toHaveBeenCalled();
-    expect(client.completeLivePhotoCapture).toHaveBeenCalledExactlyOnceWith(sessionId,live.owner,photoId,{error:'cancelled'});
-    await live.stop();
+    if(cause!=='call end'){
+      expect(live.getSnapshot().status).toBe('active');
+      await live.stop();
+    }
   },
 );
 
-it('takes a fresh still for an owner request with a different source',async()=>{
-  const {live,client,drawImage,toBlob}=await photoCall({decisionPhotos:true,sourceId:'other-transcript'});
+it.each([true,false])('uses an owner state request only after legacy negotiation or standalone use, session events %s',async sessionEvents=>{
+  const {live,client,drawImage,owner}=await photoCall({decisionPhotos:true,sourceId:photoSourceId,sessionEvents});
+  if(sessionEvents){
+    await live.refresh();
+    expect(drawImage).not.toHaveBeenCalled();
+    live.setPhotoCommandStream(owner,false);
+  }
   sendPhotoSource();
   sendPhotoDecision();
-  expect(drawImage).toHaveBeenCalledOnce();
+  expect(drawImage).not.toHaveBeenCalled();
   await live.refresh();
   await vi.waitFor(()=>expect(live.getSnapshot().photoCapture?.status).toBe('saved'));
-  expect(drawImage).toHaveBeenCalledTimes(2);
-  expect(toBlob).toHaveBeenCalledOnce();
+  expect(drawImage).toHaveBeenCalledOnce();
   expect(client.uploadLivePhoto).toHaveBeenCalledOnce();
   await live.stop();
 });

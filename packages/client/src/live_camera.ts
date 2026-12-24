@@ -46,7 +46,7 @@ export class CaltraLiveCamera {
   }
 
   /** Encode the current viewfinder image with a dedicated canvas, preserving mobile framing and zoom. */
-  async capturePhoto(track: MediaStreamTrack, signal: AbortSignal, onShutter: () => void): Promise<Blob> {
+  async capturePhoto(track: MediaStreamTrack, signal: AbortSignal, onShutter: () => void, shutterDeadline?: string): Promise<Blob> {
     const stream = this.output;
     if (!stream || this.photoTrack !== track) throw new Error('The Live camera changed.');
     let temporary: HTMLVideoElement | undefined;
@@ -54,6 +54,8 @@ export class CaltraLiveCamera {
       const image = this.view?.image;
       let video = this.video;
       if (!image && (!video || video.readyState < 2)) {
+        // An immediate command can use only a frame that is already playing.
+        if (shutterDeadline) throw new Error('No current Live camera frame is available.');
         temporary = document.createElement('video');
         temporary.muted = true;
         temporary.playsInline = true;
@@ -68,37 +70,24 @@ export class CaltraLiveCamera {
       const height = image?.height ?? video?.videoHeight;
       const source = image ?? video;
       if (!source || !width || !height) throw new Error('No camera frame is available.');
-      const encode = CaltraLiveCamera.copyFrame(source, width, height);
-      onShutter();
-      return await encode();
+      if (shutterDeadline && Date.parse(shutterDeadline) <= Date.now()) throw new Error('The Live shutter expired.');
+      return await CaltraLiveCamera.encodePhoto(source, width, height, onShutter);
     } finally {
       if (temporary) { temporary.pause(); temporary.srcObject = null; }
     }
   }
 
-  /** Copy only an already playing source. Encoding can wait for an authorized request. */
-  freezePhoto(track: MediaStreamTrack): (() => Promise<Blob>) | undefined {
-    if (this.photoTrack !== track) return;
-    const image = this.view?.image;
-    if (image) return CaltraLiveCamera.copyFrame(image, image.width, image.height);
-    const video = this.video;
-    if (video && video.readyState >= 2 && video.videoWidth && video.videoHeight) {
-      return CaltraLiveCamera.copyFrame(video, video.videoWidth, video.videoHeight);
-    }
-  }
-
-  private static copyFrame(source: CanvasImageSource, width: number, height: number): () => Promise<Blob> {
+  private static async encodePhoto(source: CanvasImageSource, width: number, height: number, onShutter: () => void): Promise<Blob> {
     const canvas = document.createElement('canvas');
     canvas.width = width;
     canvas.height = height;
     const context = canvas.getContext('2d', { alpha: false });
     if (!context) throw new Error('Camera frame encoding is unavailable.');
     context.drawImage(source, 0, 0, width, height);
-    return async () => {
-      const blob = await new Promise<Blob | null>(resolve => canvas.toBlob(resolve, 'image/jpeg', 0.9));
-      if (!blob?.size || blob.type !== 'image/jpeg') throw new Error('Could not encode a JPEG frame.');
-      return blob;
-    };
+    onShutter();
+    const blob = await new Promise<Blob | null>(resolve => canvas.toBlob(resolve, 'image/jpeg', 0.9));
+    if (!blob?.size || blob.type !== 'image/jpeg') throw new Error('Could not encode a JPEG frame.');
+    return blob;
   }
 
   private static async playForPhoto(video: HTMLVideoElement, signal: AbortSignal): Promise<void> {

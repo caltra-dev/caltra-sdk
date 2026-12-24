@@ -45,6 +45,7 @@ export type CaltraSessionTransport = Pick<CaltraClient,
   "listSessionMessages" | "getSessionById" | "sendMessage" | "cancelSession" | "invalidateToken"> & Partial<Pick<CaltraClient, "getSessionBootstrap" | "downloadAttachment" | "getAttachmentSettings" | "stageAttachment" | "finalizeAttachment" | "removeAttachment" | "getLiveConnection" | "startLiveConnection" | "stopLiveConnection" | "startLiveRelay" | "getLiveRelayAccess" | "reportLiveVideoUsage" | "reportLiveDisconnect" | "reportLiveStartup" | "completeLivePhotoCapture" | "uploadLivePhoto" | "listSessionToolSummaries" | "getSessionToolDetails" | "getSessionReasoning" | "openSessionReasoningEvents" | "getSessionQuestionBatch" | "submitSessionQuestionBatch" | "listOpenSessionQuestions" | "submitOpenSessionQuestions">> & {
     openSessionEvents(...args: Parameters<CaltraClient["openSessionEvents"]>): Promise<{
       readonly supportsBootstrap?: boolean;
+      readonly supportsPhotoCommands?: boolean;
       close(): Promise<void>;
     } & AsyncIterable<CaltraSessionEvent>>;
   };
@@ -141,7 +142,7 @@ export class CaltraSessionRuntime {
         uploadLivePhoto:client.uploadLivePhoto.bind(client),
         removeAttachment:client.removeAttachment.bind(client),
       }:{}),
-    },sessionId,()=>{void this.connection?.close().catch(()=>undefined);});
+    },sessionId,()=>{void this.connection?.close().catch(()=>undefined);},true);
   }
 
   /** Session-scoped handle for consumers restoring an associated viewport. */
@@ -755,13 +756,15 @@ export class CaltraSessionRuntime {
         this.watchHistoryEntry();
         if (attemptSignal.aborted) throw attemptSignal.reason;
         this.update({ connection: attempt === 0 ? "connecting" : "recovering", error: null });
-        const opening = this.client.openSessionEvents(this.sessionId, { signal: attemptSignal, liveOwner:this.live?.owner });
+        const liveOwner = this.live?.owner;
+        const opening = this.client.openSessionEvents(this.sessionId, { signal: attemptSignal, liveOwner });
         void opening.then(connection => {
           if (attemptSignal.aborted && connection !== this.connection) void connection.close().catch(() => undefined);
         }, () => undefined);
         const connection = await Promise.race([opening, interrupted]);
         if (attemptSignal.aborted) { await connection.close().catch(() => undefined); return; }
         this.connection = connection;
+        this.live?.setPhotoCommandStream(liveOwner, connection.supportsPhotoCommands === true);
         const consuming = this.consume(connection, attemptSignal);
         // A silent stream can time out while the initial snapshot is still pending.
         void consuming.catch(error => controller.abort(error));
@@ -820,6 +823,11 @@ export class CaltraSessionRuntime {
   }
 
   private async apply(event: CaltraSessionEvent, signal: AbortSignal): Promise<void> {
+    // Only an eligible owner can consume a shutter. Capture IDs survive stream reconnects.
+    if (event.event === "session.live.photo.requested") {
+      this.live?.requestPhoto(event.data);
+      return;
+    }
     if (event.id) {
       if (this.eventIds.has(event.id)) return;
       this.eventIds.add(event.id);
@@ -905,7 +913,7 @@ export class CaltraSessionRuntime {
     const pending = (async () => {
       do {
         this.refreshAgain = false;
-        void this.live?.refresh(signal);
+        if (!this.connection?.supportsPhotoCommands) void this.live?.refresh(signal);
         const metadata = this.refreshMetadata();
         this.metadataPending = metadata;
         try {

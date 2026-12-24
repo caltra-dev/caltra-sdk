@@ -97,7 +97,7 @@ In the transcript, drag the video or the animated orb to move the controls and p
 
 `live.startWithVideo` defaults to `false` in all views. Set it to ask for the camera when a video-enabled call starts. During the call, choose **Start video** to share your camera.
 
-Set `live.decisionPhotos` to `true` to let a compatible GPT Live call freeze an already shared camera frame when the assistant says it is taking a photo. The existing Live photo controls and session attachments handle the authorized photo.
+Set `live.decisionPhotos` to `true` to capture a photo when the owning tab receives an authorized request during a compatible GPT Live call. The camera must already be sharing in a visible tab. The call continues while the photo saves as a session attachment.
 
 Set `live.photoOnFirstSilentDelegation` to `true` to authorize one silent photo on a visual cue during the first GPT Live delegation while the camera is already sharing. Both photo options default to off.
 
