@@ -33,7 +33,10 @@ class SessionFixture {
       expires_at: new Date(Date.now() + 600_000).toISOString(), refresh_after: new Date(Date.now() + 540_000).toISOString() });
     if (url.pathname === `${path}/events`) return new Response(new ReadableStream<Uint8Array>({
       start: controller => { this.stream = controller; },
-    }), { headers: { "content-type": "text/event-stream", ...(this.advertised ? { "x-caltra-session-bootstrap": "1" } : {}) } });
+    }), { headers: { "content-type": "text/event-stream",
+      ...(new Headers(init?.headers).get("x-caltra-live-transports")?.includes("photo-command-v1")
+        ? { "x-caltra-live-photo-commands": "1" } : {}),
+      ...(this.advertised ? { "x-caltra-session-bootstrap": "1" } : {}) } });
     if (url.pathname === `${path}/bootstrap`) return this.bootstrap(url);
     if (url.pathname === `${path}/live`) return this.readLive();
     if (url.pathname === `${path}/attachments`) return Response.json(snapshot.attachments);
@@ -60,6 +63,45 @@ class SessionFixture {
 }
 
 describe("session bootstrap", () => {
+  it("negotiates and consumes owner commands while bootstrap is pending and skips turn-driven Live reads", async () => {
+    const fixture = new SessionFixture();
+    const pending = Promise.withResolvers<Response>();
+    fixture.bootstrap.mockReturnValueOnce(pending.promise);
+    const runtime = fixture.runtime();
+    const owner = { connectionId, controlToken: "a".repeat(64) };
+    runtime.live!.owner = owner;
+    const request = vi.spyOn(runtime.live!, "requestPhoto").mockImplementation(() => {});
+    const subscribe = vi.spyOn(runtime.live!, "setPhotoCommandStream");
+    const capture = { id: crypto.randomUUID(), filename: "still.jpg", countdown_seconds: 0 as const,
+      expires_at: new Date(Date.now() + 30_000).toISOString(), source_event_id: "event-1",
+      shutter_expires_at: new Date(Date.now() + 5000).toISOString() };
+    const data = { connection_id: connectionId, session_id: sessionId, photo_capture: capture };
+    try {
+      const ready = runtime.start();
+      await vi.waitFor(() => expect(fixture.bootstrap).toHaveBeenCalledOnce());
+      const headers = new Headers(fixture.fetch.mock.calls[1]?.[1]?.headers);
+      expect(headers.get("x-caltra-live-transports")).toContain("photo-command-v1");
+      expect(headers.get("x-caltra-live-connection-id")).toBe(connectionId);
+      expect(headers.get("x-caltra-live-control-token")).toBe(owner.controlToken);
+      expect(subscribe).toHaveBeenCalledWith(owner, true);
+      fixture.push({ event: "session.live.photo.requested", id: `photo:${capture.id}`, data });
+      await vi.waitFor(() => expect(request).toHaveBeenCalledWith(data));
+      expect(fixture.readLive).not.toHaveBeenCalled();
+      pending.resolve(Response.json(snapshot));
+      await ready;
+      await vi.waitFor(() => expect(fixture.readLive).toHaveBeenCalledOnce());
+      fixture.push({ event: "session.updated", id: "turn", data: { session_id: sessionId } });
+      await vi.waitFor(() => expect(fixture.metadata).toHaveBeenCalledOnce());
+      expect(fixture.readLive).toHaveBeenCalledOnce();
+      fixture.push({ event: "session.live.updated", id: "live:1",
+        data: { session_id: sessionId, connection_id: connectionId, state_revision: 1 } });
+      await vi.waitFor(() => expect(fixture.readLive).toHaveBeenCalledTimes(2));
+    } finally {
+      runtime.live!.owner = undefined;
+      await runtime.stop();
+    }
+  });
+
   it("keeps queued input distinct from running through bootstrap and metadata refresh", async () => {
     const fixture = new SessionFixture();
     const user = { ...message, role: "user", text: "Queued input" };
@@ -143,6 +185,7 @@ describe("session bootstrap", () => {
       expect(headers.get("accept")).toContain("application/vnd.caltra.pending-input+json");
       expect(headers.get("x-caltra-live-transports")).toBe("webrtc, relay, webrtc-dcid-4");
       const eventHeaders = new Headers(fixture.fetch.mock.calls[1]?.[1]?.headers);
+      expect(eventHeaders.has("x-caltra-live-transports")).toBe(false);
       expect(eventHeaders.get("accept")).toContain("text/event-stream");
       expect(eventHeaders.get("accept")).toContain("application/vnd.caltra.turn-activity+json");
       expect(runtime.getSnapshot()).toMatchObject({ connection: "connected", historyLoaded: true, session,

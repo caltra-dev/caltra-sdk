@@ -421,7 +421,15 @@ export class CaltraClient {
     const response = await this.fetchImplementation(this.url(
       `/sessions/${encodeURIComponent(sessionId)}/events?include_metadata=true&include_tools=true&include_reasoning_metadata=true`,
     ), {
-      headers: await this.headers({ accept: `text/event-stream, ${turnActivityAccept}`, 'x-caltra-live-state':'true', ...(options.liveOwner ? {'x-caltra-live-connection-id':options.liveOwner.connectionId,'x-caltra-live-control-token':options.liveOwner.controlToken}: {}) }),
+      headers: await this.headers({
+        accept: `text/event-stream, ${turnActivityAccept}`,
+        'x-caltra-live-state':'true',
+        ...(options.liveOwner ? {
+          [liveTransportsHeader]: `${liveTransports}, photo-command-v1`,
+          "x-caltra-live-connection-id": options.liveOwner.connectionId,
+          "x-caltra-live-control-token": options.liveOwner.controlToken,
+        } : {}),
+      }),
       method: "GET",
       signal: options.signal,
     });

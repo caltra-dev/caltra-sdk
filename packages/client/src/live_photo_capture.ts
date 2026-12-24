@@ -11,24 +11,17 @@ export const LivePhotoCaptureSchema = z.object({
   expires_at: z.iso.datetime({ offset: true }),
   source_event_id: z.string().min(1).optional(),
 });
-const photoAction = z.object({ type: z.literal('choice'), name: z.literal('photo_action'), choice: z.literal('capture_photo') });
-export const LivePhotoDecisionSchema = z.object({
-  type: z.literal('decision.event'),
-  delegation_id: z.null(),
-  trigger_id: z.string().min(1),
-  source_event_type: z.literal('session.output_transcript.delta'),
-  source_event_id: z.string().min(1),
-  event: z.object({
-    type: z.literal('decision.completed'),
-    decision: z.object({
-      answers: z.array(z.unknown()).refine(answers => answers.some(answer => photoAction.safeParse(answer).success)),
-    }),
+export const LivePhotoCommandSchema = z.object({
+  session_id: z.uuid(),
+  connection_id: z.uuid(),
+  photo_capture: LivePhotoCaptureSchema.extend({
+    source_event_id: z.string().min(1),
+    countdown_seconds: z.literal(0),
+    shutter_expires_at: z.iso.datetime({ offset: true }),
   }),
 });
-const decisionFrameLifetimeMs = 5000;
-const maxRecentDecisionSources = 64;
-
-type LivePhotoCaptureRequest = z.infer<typeof LivePhotoCaptureSchema>;
+export type LivePhotoCommand = z.infer<typeof LivePhotoCommandSchema>;
+type LivePhotoCaptureRequest = z.infer<typeof LivePhotoCaptureSchema> & { shutter_expires_at?: string };
 export type CaltraLivePhotoCaptureResult = { attachment_id: string } | {
   error: 'camera_unavailable' | 'capture_failed' | 'upload_failed' | 'cancelled';
 };
@@ -50,17 +43,6 @@ interface Capture {
   tick?: ReturnType<typeof setTimeout>;
   expiry?: ReturnType<typeof setTimeout>;
   submitting?: boolean;
-  frozen?: FrozenFrame;
-}
-
-interface FrozenFrame {
-  owner: CaltraLiveOwner;
-  sourceId: string;
-  track: MediaStreamTrack;
-  expiresAt: number;
-  shutterTime: number;
-  locationConsent?: AbortSignal;
-  encode: () => Promise<Blob>;
 }
 
 /** Executes at most one still per owned request and keeps the browser preview local. */
@@ -71,15 +53,9 @@ export class CaltraLivePhotoCapture {
   private clearPreview?: ReturnType<typeof setTimeout>;
   private locationConsent?: AbortController;
   private automaticLocation?: AbortController;
-  private readonly transcriptSources = new Map<string, { track: MediaStreamTrack; receivedAt: number }>();
-  private readonly seenDecisionSources = new Set<string>();
-  private frozen?: FrozenFrame;
-  private frozenExpiry?: ReturnType<typeof setTimeout>;
-
   constructor(private readonly handlers: {
     track: () => MediaStreamTrack | undefined;
-    read: (track: MediaStreamTrack, signal: AbortSignal, onShutter: () => void) => Promise<Blob>;
-    freeze: (track: MediaStreamTrack) => (() => Promise<Blob>) | undefined;
+    read: (track: MediaStreamTrack, signal: AbortSignal, onShutter: () => void, shutterDeadline?: string) => Promise<Blob>;
     upload: (name: string, blob: Blob, signal: AbortSignal, location?: CaltraPhotoLocation) => Promise<string>;
     discard: (attachmentId: string) => Promise<unknown>;
     report: (owner: CaltraLiveOwner, id: string, result: CaltraLivePhotoCaptureResult) => Promise<void>;
@@ -104,56 +80,9 @@ export class CaltraLivePhotoCapture {
     }
   }
 
-  observeDecisionSource(sourceId: string): void {
-    const track = this.visibleTrack();
-    if (!track || this.transcriptSources.has(sourceId) || this.seenDecisionSources.has(sourceId)) return;
-    document.addEventListener('visibilitychange', this.decisionVisibilityChanged);
-    this.transcriptSources.set(sourceId, { track, receivedAt: performance.now() });
-    if (this.transcriptSources.size > maxRecentDecisionSources) {
-      this.transcriptSources.delete(this.transcriptSources.keys().next().value!);
-    }
-  }
-
-  freezeDecisionFrame(owner: CaltraLiveOwner, sourceId: string): void {
-    const source = this.transcriptSources.get(sourceId);
-    const now = performance.now();
-    if (!source || now - source.receivedAt >= decisionFrameLifetimeMs || this.visibleTrack() !== source.track
-        || this.capture || this.frozen || this.seenDecisionSources.has(sourceId)) return;
-
-    try {
-      const encode = this.handlers.freeze(source.track);
-      if (!encode) return;
-      this.markDecisionSource(sourceId);
-      this.frozen = { owner, sourceId, track: source.track, expiresAt: now + decisionFrameLifetimeMs,
-        shutterTime: Date.now(), locationConsent: this.locationConsentSignal(), encode };
-      this.frozenExpiry = setTimeout(() => this.releaseFrozenFrame(), decisionFrameLifetimeMs);
-    } catch { /* An unreadable frame leaves the authorized capture path available. */ }
-  }
-
-  invalidateDecisionFrame(): void {
-    this.transcriptSources.clear();
-    this.releaseFrozenFrame();
-    if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', this.decisionVisibilityChanged);
-  }
-
-  private readonly decisionVisibilityChanged = (): void => {
-    if (document.visibilityState !== 'visible') this.invalidateDecisionFrame();
-  };
-
-  private markDecisionSource(sourceId: string): void {
-    this.transcriptSources.delete(sourceId);
-    this.seenDecisionSources.add(sourceId);
-    if (this.seenDecisionSources.size > maxRecentDecisionSources) {
-      this.seenDecisionSources.delete(this.seenDecisionSources.values().next().value!);
-    }
-  }
-
-  private releaseFrozenFrame(): void {
-    this.frozen = undefined;
-    clearTimeout(this.frozenExpiry);
-  }
-
   observe(owner: CaltraLiveOwner, request?: LivePhotoCaptureRequest | null): void {
+    // A state read can predate the owner's shutter, including a null or a previous countdown.
+    if (this.capture?.request.shutter_expires_at && !request?.shutter_expires_at) return;
     // Undefined is an older response without authoritative capture state.
     if (request === undefined) return;
     if (!request) {
@@ -165,15 +94,11 @@ export class CaltraLivePhotoCapture {
     const expires = Date.parse(request.expires_at);
     for (const [id, until] of this.seen) if (until <= now) this.seen.delete(id);
     if (expires <= now || this.seen.has(request.id)) return;
+    if (request.shutter_expires_at && Date.parse(request.shutter_expires_at) <= now) return;
     this.cancel(false);
     this.seen.set(request.id, expires);
 
     const track = this.visibleTrack();
-    const sourceId = request.source_event_id;
-    const seenSource = sourceId !== undefined && this.seenDecisionSources.has(sourceId);
-    const frozen = this.frozen?.sourceId === sourceId ? this.frozen : undefined;
-    if (sourceId) this.markDecisionSource(sourceId);
-    if (frozen) this.releaseFrozenFrame();
     if (!track) {
       void this.handlers.report(owner, request.id, { error: 'camera_unavailable' }).catch(() => undefined);
       return;
@@ -181,14 +106,6 @@ export class CaltraLivePhotoCapture {
 
     const capture: Capture = { owner, request, track, controller: new AbortController(),
       countdownEndsAt: now + request.countdown_seconds * 1000 };
-    if (frozen && frozen.owner === owner && frozen.track === track
-        && request.countdown_seconds === 0 && performance.now() < frozen.expiresAt) {
-      capture.frozen = frozen;
-    } else if (seenSource) {
-      // This source already froze a frame or took the command-first path. Never take a replacement still.
-      void this.handlers.report(owner, request.id, { error: 'cancelled' }).catch(() => undefined);
-      return;
-    }
     this.capture = capture;
     capture.expiry = setTimeout(() => this.cancel(false), expires - now);
     document.addEventListener('visibilitychange', this.visibilityChanged);
@@ -214,8 +131,6 @@ export class CaltraLivePhotoCapture {
     this.setLocationConsent(false);
     this.cancel();
     this.seen.clear();
-    this.seenDecisionSources.clear();
-    this.invalidateDecisionFrame();
     this.publish(null);
   }
 
@@ -269,11 +184,8 @@ export class CaltraLivePhotoCapture {
         locationSignal = AbortSignal.any([signal, consent]);
         location = LivePhotoLocation.read(new Date(shutterTime).toISOString(), budget, locationSignal);
       };
-      const frozen = capture.frozen;
-      if (frozen) startLocation(frozen.shutterTime, frozen.locationConsent);
-      const blob = frozen
-        ? await frozen.encode()
-        : await this.handlers.read(capture.track, signal, () => startLocation(Date.now(), this.locationConsentSignal()));
+      const blob = await this.handlers.read(capture.track, signal,
+        () => startLocation(Date.now(), this.locationConsentSignal()), capture.request.shutter_expires_at);
       if (!this.canContinue(capture)) return;
       previewUrl = URL.createObjectURL(blob);
       this.publish({ id, remaining: 0, previewUrl, status: 'saving' });

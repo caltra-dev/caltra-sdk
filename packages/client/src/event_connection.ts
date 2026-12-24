@@ -1,3 +1,4 @@
+import { LivePhotoCommandSchema } from "./live_photo_capture.js";
 import { createParser, type EventSourceMessage } from "eventsource-parser";
 import { z } from "zod";
 import type { CaltraSessionEvent } from "./types.js";
@@ -16,6 +17,7 @@ const SessionUpdatedDataSchema = z.object({ session_id: z.string().uuid() }).str
 export class CaltraSessionEventConnection implements AsyncIterable<CaltraSessionEvent> {
   /** The API can serve an initial chat snapshot on this stream's server version. */
   readonly supportsBootstrap: boolean;
+  readonly supportsPhotoCommands: boolean;
   private readonly events: CaltraSessionEvent[] = [];
   private readonly waiters: Array<{
     reject: (reason: unknown) => void;
@@ -28,6 +30,7 @@ export class CaltraSessionEventConnection implements AsyncIterable<CaltraSession
 
   constructor(response: Response) {
     if (!response.body) throw new Error("Caltra's event response does not contain a body.");
+    this.supportsPhotoCommands = response.headers.get("x-caltra-live-photo-commands") === "1";
     this.supportsBootstrap = response.headers.get("x-caltra-session-bootstrap") === "1";
     this.reader = response.body.getReader();
     void this.read();
@@ -107,6 +110,11 @@ export class CaltraSessionEventConnection implements AsyncIterable<CaltraSession
   private parse(message: EventSourceMessage): CaltraSessionEvent {
     const event = message.event;
     const value: unknown = JSON.parse(message.data);
+    if (event === "session.live.photo.requested") {
+      const data = LivePhotoCommandSchema.parse(value);
+      if (message.id !== `photo:${data.photo_capture.id}`) throw new Error("Invalid Live photo event ID.");
+      return { event, id: message.id, data };
+    }
     if(event==='session.live.updated') return {event,id:message.id??'',data:z.object({session_id:z.string().uuid(),connection_id:z.string().uuid(),state_revision:z.number().int().nonnegative()}).strict().parse(value)};
     if (event === "reasoning.updated") {
       return { data: EventDataSchema.extend({ status: z.enum(["streaming", "completed"]) }).strict().parse(value), event, id: message.id ?? "" };

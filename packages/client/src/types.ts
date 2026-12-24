@@ -1,3 +1,4 @@
+import type { LivePhotoCommand } from "./live_photo_capture.js";
 import type { CaltraAuthProvider } from "./auth_provider_interface.js";
 import type { CaltraQuestionAnswersPart } from "./session_questions.js";
 /** JSON-only application data captured with a user message; never projected into UI history. */
@@ -178,6 +179,7 @@ export interface CaltraReasoningMetadataEvent {
 }
 
 export type CaltraSessionEvent =
+  | { event: "session.live.photo.requested"; id: string; data: LivePhotoCommand }
   | { event:"session.live.updated"; id:string; data:{session_id:string;connection_id:string;state_revision:number} }
   | CaltraReasoningEvent
   | CaltraReasoningMetadataEvent
