@@ -32,37 +32,49 @@ function fixture() {
 }
 
 describe("CaltraChat", () => {
-  it.each(["history", "settings"])("waits for history, attachment settings and custom controls when %s resolves first", async first => {
+  it.each(["history", "settings"])("keeps the focused composer while %s resolves first and honors caller initialization", async first => {
     const f = fixture();
     let resolveSettings!: (value: { enabled: boolean }) => void;
     const client = { ...f.client, getAttachmentSettings: vi.fn(() => new Promise<{ enabled: boolean }>(resolve => { resolveSettings = resolve; })) };
     const session = new CaltraSessionRuntime(client as never, "initial-loading");
     const components = { ComposerControls: () => <button>Ready model</button> };
     const view = render(<CaltraChat runtime={session} initializing components={components} />);
+    const input = screen.getByRole<HTMLTextAreaElement>("textbox");
+    input.focus();
+    fireEvent.change(input, { target: { value: "Keep my draft" } });
+    input.setSelectionRange(2, 6);
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(screen.getByRole<HTMLButtonElement>("button", { name: "Send message" }).disabled).toBe(true);
+    expect(screen.queryByRole("button", { name: "Add Attachment" })).toBeNull();
     let ready!: Promise<void>;
     act(() => { ready = session.start(); });
     await waitFor(() => expect(client.getAttachmentSettings).toHaveBeenCalledOnce());
     const resolveMetadata = () => act(async () => { resolveSettings({ enabled: true }); });
     if (first === "history") await f.resolve("Saved history");
     else await resolveMetadata();
-    // Caller-owned controls becoming ready must not bypass pending native data.
+    // The attachment capability stays independent of text submission.
     view.rerender(<CaltraChat runtime={session} components={components} />);
     expect(screen.getByText("Loading conversation")).toBeTruthy();
-    expect(screen.queryByRole("textbox")).toBeNull();
-    expect(screen.queryByRole("button", { name: "Ready model" })).toBeNull();
+    expect(screen.getByRole("textbox")).toBe(input);
+    expect(screen.getByRole<HTMLButtonElement>("button", { name: "Send message" }).disabled).toBe(false);
+    expect(!!screen.queryByRole("button", { name: "Add Attachment" })).toBe(first === "settings");
     view.rerender(<CaltraChat runtime={session} initializing components={components} />);
     if (first === "history") await resolveMetadata();
     else await f.resolve("Saved history");
     await act(async () => { await ready; });
     expect(screen.queryByText("Saved history")).toBeNull();
-    expect(screen.queryByRole("textbox")).toBeNull();
+    expect(screen.getByRole("textbox")).toBe(input);
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(f.client.sendMessage).not.toHaveBeenCalled();
     view.rerender(<CaltraChat runtime={session} components={components} />);
-    const input = screen.getByRole("textbox");
+    expect(screen.getByRole("textbox")).toBe(input);
+    expect(document.activeElement).toBe(input);
+    expect([input.selectionStart, input.selectionEnd]).toEqual([2, 6]);
+    expect(input.value).toBe("Keep my draft");
     expect(screen.getByText("Saved history")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Add Attachment" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Ready model" })).toBeTruthy();
     expect(screen.queryByText("Loading conversation")).toBeNull();
-    fireEvent.change(input, { target: { value: "Keep my draft" } });
     let refresh!: Promise<void>;
     act(() => { refresh = session.refreshMetadata(); });
     await waitFor(() => expect(client.getAttachmentSettings).toHaveBeenCalledTimes(2));
@@ -71,6 +83,78 @@ describe("CaltraChat", () => {
     await act(async () => { await refresh; });
     expect((input as HTMLTextAreaElement).value).toBe("Keep my draft");
     await session.stop();
+  });
+
+  it.each(["Enter", "click"])("sends once via %s before history, keeping the draft through stale history", async method => {
+    const f = fixture();
+    const runtime = new CaltraSessionRuntime(f.client as never, "pending");
+    render(<CaltraChat runtime={runtime} components={{ Composer: CaltraComposer }} />);
+    const input = screen.getByRole<HTMLTextAreaElement>("textbox");
+    fireEvent.change(input, { target: { value: "First question" } });
+    const send = screen.getByRole<HTMLButtonElement>("button", { name: "Send message" });
+    fireEvent.keyDown(input, { key: "Enter" });
+    fireEvent.click(send);
+    expect(send.disabled).toBe(true);
+    expect(input.value).toBe("First question");
+    expect(f.client.sendMessage).not.toHaveBeenCalled();
+    let ready!: Promise<void>;
+    act(() => { ready = runtime.start(); });
+    await waitFor(() => expect(send.disabled).toBe(false));
+    expect(f.client.sendMessage).not.toHaveBeenCalled();
+    if (method === "Enter") fireEvent.keyDown(input, { key: "Enter" });
+    else fireEvent.click(send);
+    await waitFor(() => expect(f.client.sendMessage).toHaveBeenCalledExactlyOnceWith("pending", { text: "First question" }));
+    expect(screen.queryByText("Loading conversation")).toBeNull();
+    expect(screen.getByText("First question")).toBeTruthy();
+    fireEvent.change(input, { target: { value: "Next draft" } });
+    await f.resolve("Older reply");
+    await act(async () => { await ready; });
+    expect(screen.getAllByText("First question")).toHaveLength(1);
+    expect(screen.getByText("Older reply").compareDocumentPosition(screen.getByText("First question")) &
+      Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(input.value).toBe("Next draft");
+    expect(f.client.sendMessage).toHaveBeenCalledOnce();
+    await runtime.stop();
+  });
+
+  it("returns a rejected early message to the draft without overwriting newer edits or resending", async () => {
+    const f = fixture();
+    const post = Promise.withResolvers<{ message_id: string; turn_id: string }>();
+    f.client.sendMessage.mockReturnValueOnce(post.promise);
+    render(<CaltraChat client={f.client as never} sessionId="rejected" />);
+    const input = screen.getByRole<HTMLTextAreaElement>("textbox");
+    fireEvent.change(input, { target: { value: "Rejected input" } });
+    await waitFor(() => expect(screen.getByRole<HTMLButtonElement>("button", { name: "Send message" }).disabled).toBe(false));
+    fireEvent.keyDown(input, { key: "Enter" });
+    await waitFor(() => expect(f.client.sendMessage).toHaveBeenCalledOnce());
+    fireEvent.change(input, { target: { value: "Next draft" } });
+    await act(async () => post.reject(await CaltraApiError.fromResponse(new Response(null, { status: 422 }))));
+    await waitFor(() => expect(input.value).toBe("Rejected input\nNext draft"));
+    await f.resolve();
+    expect(input.value).toBe("Rejected input\nNext draft");
+    expect(f.client.sendMessage).toHaveBeenCalledOnce();
+  });
+
+  it("keeps a delivery warning through hydration without restoring or replaying an ambiguous send", async () => {
+    const f = fixture();
+    f.client.sendMessage.mockRejectedValueOnce(new Error("Network timeout"));
+    render(<CaltraChat client={f.client as never} sessionId="unknown" />);
+    const input = screen.getByRole<HTMLTextAreaElement>("textbox");
+    fireEvent.change(input, { target: { value: "Check delivery" } });
+    await waitFor(() => expect(screen.getByRole<HTMLButtonElement>("button", { name: "Send message" }).disabled).toBe(false));
+    fireEvent.keyDown(input, { key: "Enter" });
+    const warning = await screen.findByRole("alert");
+    expect(warning.textContent).toContain(defaultCaltraChatLabels.deliveryUnknown!);
+    await f.resolve("Saved answer");
+    expect(screen.getByRole("alert")).toBe(warning);
+    expect(input.value).toBe("");
+    fireEvent.change(input, { target: { value: "Local draft" } });
+    fireEvent.click(screen.getByRole("button", { name: "Refresh conversation" }));
+    await f.resolve("Updated answer");
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.getByRole("textbox")).toBe(input);
+    expect(input.value).toBe("Local draft");
+    expect(f.client.sendMessage).toHaveBeenCalledOnce();
   });
 
   it("uses the native action bar after the full response and copies only answer text", async () => {
@@ -181,12 +265,12 @@ describe("CaltraChat", () => {
     const f = fixture();
     const rendered = render(<CaltraChat client={f.client as never} sessionId="first" />);
     expect(screen.getByText("Loading conversation")).toBeTruthy();
-    expect(screen.queryByRole("textbox")).toBeNull();
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "Private draft" } });
     expect(screen.queryByText("How can I help you today?")).toBeNull();
     await f.resolve("Existing history");
     expect(screen.getByText("Existing history")).toBeTruthy();
     rendered.rerender(<CaltraChat client={f.client as never} sessionId="second" />);
-    expect(screen.queryByRole("textbox")).toBeNull();
+    expect(screen.getByRole<HTMLTextAreaElement>("textbox").value).toBe("");
     expect(screen.queryByText("Existing history")).toBeNull();
     expect(screen.queryByText("How can I help you today?")).toBeNull();
     await f.resolve();

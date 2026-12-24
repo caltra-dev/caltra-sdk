@@ -9,7 +9,7 @@ import { AssistantAttachmentRenderer } from "./assistant_attachment.js";
 import { CaltraReasoning, type CaltraReasoningDisplay, type CaltraReasoningProps } from "./reasoning.js";
 
 import {
-  AssistantRuntimeProvider,
+  AssistantRuntimeProvider, AuiIf,
   ComposerPrimitive, MessagePrimitive, ThreadPrimitive, makeAssistantDataUI, useAuiState, type ToolCallMessagePartProps,
 } from "@assistant-ui/react";
 import { TriangleAlert } from "lucide-react";
@@ -46,6 +46,7 @@ export interface CaltraComposerProps extends CaltraChatSlotProps {
   inputProps?: CaltraComposerInputProps;
 }
 export interface CaltraConnectionProps extends CaltraChatSlotProps {
+  unconfirmedSend?: boolean;
   connection: UseCaltraRuntimeResult["connection"];
   error: Error | null;
   historyLoaded: boolean;
@@ -220,9 +221,9 @@ function ChatSession(props: CaltraChatProps) {
     reasoningDisplay: hidden ? "hidden" as const : (props.reasoningDisplay ?? "auto"), Reasoning: components.Reasoning }),
   [labels, session, components.Tool, components.Question, components.Reasoning, hidden, props.reasoningDisplay, props.locale]);
   const viewportProps = useCachedViewportProps(session, slotProps.viewport);
-  const thread = useMemo(() => <Thread components={nativeComponents} autoFocus={props.autoFocus} rootStyle={threadStyle}
+  const thread = useMemo(() => <Thread composeWhileLoading={props.initializing ? "draft" : "send"} components={nativeComponents} autoFocus={props.autoFocus} rootStyle={threadStyle}
     viewportProps={viewportProps} composerInputProps={slotProps.composerInput} submitMode={submitMode} />,
-  [nativeComponents, props.autoFocus, viewportProps, slotProps.composerInput, submitMode]);
+  [nativeComponents, props.initializing, props.autoFocus, viewportProps, slotProps.composerInput, submitMode]);
   const Connection = components.Connection ?? CaltraConnection;
   const startWithVideo=props.live?.startWithVideo===true;
   const decisionPhotos=props.live?.decisionPhotos===true;
@@ -230,10 +231,13 @@ function ChatSession(props: CaltraChatProps) {
   const initialView = props.live?.initialView;
   const expandTo = props.live?.expandTo;
   const offlineLabel = props.labels?.liveOffline;
+  const hasSession = snapshot.historyLoaded && snapshot.session !== null;
   const liveContext = useMemo(() => ({
-    live: session.live, Controls: components.ComposerControls, startWithVideo, decisionPhotos, photoOnFirstSilentDelegation, initialView, expandTo,
+    live: hasSession ? session.live : undefined,
+    Controls: hasSession ? components.ComposerControls : undefined,
+    startWithVideo, decisionPhotos, photoOnFirstSilentDelegation, initialView, expandTo,
     labels, photoLocationEnabled, locale: props.locale, offlineLabel, hidden,
-  }), [session.live, components.ComposerControls, startWithVideo, decisionPhotos, photoOnFirstSilentDelegation, initialView, expandTo, labels, photoLocationEnabled, props.locale, offlineLabel, hidden]);
+  }), [hasSession, session.live, components.ComposerControls, startWithVideo, decisionPhotos, photoOnFirstSilentDelegation, initialView, expandTo, labels, photoLocationEnabled, props.locale, offlineLabel, hidden]);
   return <CaltraLiveContext.Provider value={liveContext}><AssistantRuntimeProvider runtime={runtime}>
     <ThreadLocaleProvider value={props.locale ?? "en"}><ThreadTextOverrides.Provider value={textOverrides}>
     <ChatSlots.Provider value={slots}>
@@ -246,7 +250,8 @@ function ChatSession(props: CaltraChatProps) {
     <ThreadPortalContainer.Provider value={content}><PopoverPortalContainer.Provider value={content}>
       <div className={`caltra-chat${dark ? " dark" : ""}${className ? ` ${className}` : ""}`} style={{ ...themeStyle(resolvedTheme), ...style }} data-theme={resolvedTheme.name} data-color-mode={colorMode} hidden={hidden} aria-label={labels.chat} lang={props.locale}>
         <div ref={setContent} className="caltra-chat__content">
-          <Connection labels={labels} connection={snapshot.connection} error={snapshot.error} historyLoaded={snapshot.historyLoaded} retry={() => session.reconnect()} />
+          <Connection labels={labels} connection={snapshot.connection} error={snapshot.error} historyLoaded={snapshot.historyLoaded}
+            unconfirmedSend={!!snapshot.unconfirmedSend} retry={() => session.reconnect()} />
           {snapshot.olderError && <div className="caltra-chat__connection" role="alert">{labels.olderFailed}</div>}
           <AttachmentSession.Provider value={session}>{thread}</AttachmentSession.Provider>
         </div>
@@ -281,7 +286,9 @@ function ComposerSlot({ autoFocus }: { autoFocus?: boolean }) {
   const CustomComposer = components.Composer;
   return <>
     <CaltraCallPanel />
-    {session && <SessionQuestionPanel key={session.sessionId} session={session} locale={locale} Question={Question} />}
+    <AuiIf condition={s => !s.thread.isLoading}>
+      {session && <SessionQuestionPanel key={session.sessionId} session={session} locale={locale} Question={Question} />}
+    </AuiIf>
     {galleryLocation && <PhotoLocationControl label="Include saved location with the next JPEG or HEIC photo"
       checked={galleryLocation.checked} onChange={galleryLocation.change} />}
     {CustomComposer ? <CustomComposer {...props} /> : <Composer autoFocus={autoFocus} allowSteering />}
@@ -423,16 +430,16 @@ export function CaltraTool(props: ToolCallMessagePartProps) {
   return <ToolFallback {...props} status={status} />;
 }
 
-export function CaltraConnection({ labels, connection, error, retry }: CaltraConnectionProps) {
+export function CaltraConnection({ labels, connection, error, unconfirmedSend, retry }: CaltraConnectionProps) {
   const [retrying, setRetrying] = useState(false);
   // Automatic connection recovery is silent; only an actionable failure needs a banner.
-  if (connection !== "failed" && !(connection === "connected" && error)) return null;
+  if (!unconfirmedSend && connection !== "failed" && !(connection === "connected" && error)) return null;
   return <div className="caltra-chat__connection" role="alert">
-    <span>{labels.connectionFailed}</span>
+    <span>{unconfirmedSend ? labels.deliveryUnknown ?? defaultCaltraChatLabels.deliveryUnknown : labels.connectionFailed}</span>
     <button type="button" disabled={retrying} onClick={() => {
       setRetrying(true);
       void retry().catch(() => undefined).finally(() => setRetrying(false));
-    }}>{labels.retry}</button>
+    }}>{unconfirmedSend ? labels.refreshConversation ?? defaultCaltraChatLabels.refreshConversation : labels.retry}</button>
   </div>;
 }
 

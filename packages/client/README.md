@@ -73,7 +73,11 @@ Reopening a session on the same client can return a transcript synchronously fro
 The SDK retains the 20 most recently used chats in memory for up to five minutes after a successful history load.
 The cache includes confirmed messages and loaded earlier pages. It excludes drafts, optimistic messages,
 streaming text, expanded tool details, Live credentials and attachment URLs. Reloading the page clears it.
-Always call `start()` even when `restoredHistory` is true. Wait for `connection === "connected"` before sending.
+Always call `start()` even when `restoredHistory` is true. Use `getSnapshot().sendReady` to enable text
+submission. It becomes true after the authenticated event stream opens on a cold load. A restored
+transcript waits for fresh access checks. The `start()` promise and `connection === "connected"` still
+indicate that the initial history and metadata reads finished. If `unconfirmedSend` is true, refresh
+the transcript before deciding whether to resend. The runtime never replays that message.
 
 Use one client per signed-in user and workspace. On logout, stop the old runtime, call
 `await client.invalidateToken()` and discard the client. Authorization-code clients rely on this boundary

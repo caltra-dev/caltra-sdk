@@ -304,11 +304,16 @@ for (const viewport of [{ width: 360, height: 800 }, { width: 1280, height: 900 
     api.releaseCreate();
     await expect(page.locator("[data-slot=aui_thread-history-skeleton]")).toBeVisible();
     await expect(page.locator(".aui-thread-welcome-root")).toHaveCount(0);
+    const input = page.getByRole("textbox", { name: "Message input", exact: true });
+    await expect(input).toBeInViewport();
+    await input.fill("Keep this draft");
+    await input.evaluate((field: HTMLTextAreaElement) => field.setSelectionRange(5, 9));
     api.releaseHistory();
     await expect(page.locator("[data-role=assistant] strong")).toHaveText("conversation");
     await expect(page.locator(".aui-thread-welcome-root")).toHaveCount(0);
-    const input = page.getByRole("textbox", { name: "Message input", exact: true });
-    await input.fill("Keep this draft");
+    await expect(input).toBeFocused();
+    expect(await input.evaluate((field: HTMLTextAreaElement) => [field.selectionStart, field.selectionEnd])).toEqual([5, 9]);
+    await input.press("End");
     await input.press("Shift+Enter");
     await page.getByRole("button", { name: "Settings", exact: true }).click();
     await page.getByLabel("Theme", { exact: true }).selectOption("brand");

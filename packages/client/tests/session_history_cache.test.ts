@@ -163,6 +163,7 @@ describe("restoring session history", () => {
     try {
       const ready = runtime.start();
       await vi.waitFor(() => expect(fixture.bootstrap).toHaveBeenCalledTimes(2));
+      expect(runtime.getSnapshot().sendReady).toBe(false);
       await runtime.loadOlder();
       expect(fixture.history).toHaveBeenCalledOnce();
       await fixture.delta("first", "duplicate");

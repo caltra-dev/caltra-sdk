@@ -7,6 +7,8 @@ export const italian = {
   placeholder: "Scrivi un messaggio…", messageInput: "Messaggio", send: "Invia messaggio",
   copy: "Copia", copied: "Copiato", scrollToBottom: "Vai in fondo", loading: "Caricamento conversazione…",
   connecting: "Connessione in corso…", recovering: "Riconnessione in corso. La conversazione è ancora qui.",
+  deliveryUnknown: "Invio non confermato. Controlla la conversazione prima di inviare di nuovo.",
+  refreshConversation: "Aggiorna conversazione",
   connectionFailed: "Impossibile connettersi alla conversazione. Riprova.", retry: "Riprova",
   messageFailed: "Non è stato possibile completare il messaggio.", assistant: "Assistente", user: "Tu",
   toolRunning: "In esecuzione…", toolCompleted: "Completato", toolFailed: "Non riuscito",

@@ -121,6 +121,76 @@ describe("session bootstrap", () => {
     } finally { await runtime.stop(); }
   });
 
+  it("accepts input on the open stream and preserves it and the new run through a stale bootstrap", async () => {
+    const fixture = new SessionFixture();
+    const bootstrap = Promise.withResolvers<Response>();
+    fixture.bootstrap.mockReturnValueOnce(bootstrap.promise);
+    fixture.send.mockResolvedValueOnce(Response.json({ message_id: olderId, turn_id: turnId }));
+    fixture.metadata.mockResolvedValueOnce(Response.json({ ...session, is_running: true }));
+    const runtime = fixture.runtime();
+    try {
+      const ready = runtime.start();
+      expect(runtime.getSnapshot().sendReady).toBe(false);
+      await vi.waitFor(() => expect(fixture.bootstrap).toHaveBeenCalledOnce());
+      expect(runtime.getSnapshot()).toMatchObject({ connection: "connecting", sendReady: true, historyLoaded: false });
+      await runtime.send("Early question");
+      expect(fixture.send).toHaveBeenCalledOnce();
+      expect(runtime.getSnapshot()).toMatchObject({ isRunning: true, messages: [{ id: olderId, text: "Early question" }] });
+      const replyId = "50000000-0000-4000-8000-000000000003";
+      fixture.push({ event: "message.delta", id: "early", data: {
+        session_id: sessionId, message_id: replyId, turn_id: turnId, delta: "Early answer",
+      } });
+      await vi.waitFor(() => expect(runtime.getSnapshot().messages.at(-1)?.text).toBe("Early answer"));
+      bootstrap.resolve(Response.json(snapshot));
+      await ready;
+      expect(runtime.getSnapshot()).toMatchObject({ connection: "connected", historyLoaded: true, isRunning: true,
+        messages: [message, { id: olderId, text: "Early question" }, { id: replyId, text: "Early answer" }] });
+      expect(fixture.send).toHaveBeenCalledOnce();
+    } finally { await runtime.stop(); }
+    expect(runtime.getSnapshot().sendReady).toBe(false);
+  });
+
+  it("reconciles an early send when a failed metadata refresh supersedes a pending legacy startup read", async () => {
+    const fixture = new SessionFixture(false);
+    const metadata = Promise.withResolvers<Response>();
+    fixture.metadata.mockReturnValueOnce(metadata.promise).mockRejectedValueOnce(new Error("Transient metadata failure"))
+      .mockResolvedValueOnce(Response.json({ ...session, has_pending_input: true }));
+    const runtime = fixture.runtime();
+    try {
+      const ready = runtime.start();
+      await vi.waitFor(() => expect(fixture.metadata).toHaveBeenCalledOnce());
+      await runtime.send("Submit before session metadata");
+      expect(fixture.send).toHaveBeenCalledOnce();
+      metadata.resolve(Response.json(session));
+      await ready;
+      expect(runtime.getSnapshot()).toMatchObject({ connection: "connected", session: { has_pending_input: true } });
+      expect(fixture.metadata).toHaveBeenCalledTimes(3);
+      expect(fixture.send).toHaveBeenCalledOnce();
+    } finally { await runtime.stop(); }
+  });
+
+  it("deduplicates confirmed history that raced an early acknowledgement", async () => {
+    const fixture = new SessionFixture();
+    const bootstrap = Promise.withResolvers<Response>();
+    const post = Promise.withResolvers<Response>();
+    fixture.bootstrap.mockReturnValueOnce(bootstrap.promise);
+    fixture.send.mockReturnValueOnce(post.promise);
+    const user = { ...message, id: olderId, role: "user", text: "Confirm once" };
+    const runtime = fixture.runtime();
+    try {
+      const ready = runtime.start();
+      await vi.waitFor(() => expect(fixture.bootstrap).toHaveBeenCalledOnce());
+      const accepted = runtime.send(user.text);
+      await vi.waitFor(() => expect(fixture.send).toHaveBeenCalledOnce());
+      bootstrap.resolve(Response.json({ ...snapshot, messages: { data: [user, message], next_cursor: null } }));
+      await ready;
+      post.resolve(Response.json({ message_id: olderId, turn_id: turnId }));
+      await accepted;
+      expect(runtime.getSnapshot().messages).toEqual([user, message]);
+      expect(fixture.send).toHaveBeenCalledOnce();
+    } finally { await runtime.stop(); }
+  });
+
   it("recovers a completed turn from a silent stream without resending the accepted message", async () => {
     vi.useFakeTimers();
     const fixture = new SessionFixture();

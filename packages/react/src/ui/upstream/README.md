@@ -11,9 +11,10 @@ theme/locale providers, connection feedback, and lazy tool/reasoning adapters.
 
 Integration adaptations to retain when refreshing source:
 
-- Initial loading shows only the history skeleton until history, session attachment
-  settings, and caller-owned controls are ready. The transcript and composer then
-  appear together; later metadata refreshes preserve the composer and its draft.
+- CaltraChat opts into a mounted footer during startup. The history skeleton
+  gives way to the submitted turn when the user sends before hydration.
+  Keep the native message group mounted while the saved transcript arrives
+  above that turn. Standalone Thread retains its original loading behavior.
 
 - Sent attachment access resolves through Caltra's current session. Raster images
   use the native preview dialog with lifecycle-managed object URLs; other files

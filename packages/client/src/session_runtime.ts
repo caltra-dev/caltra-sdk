@@ -24,6 +24,10 @@ export interface CaltraSessionSnapshot {
   /** Selection for future sends only; never changes an accepted turn. */
   modelSelection?: CaltraModelSelection;
   connection: CaltraConnectionState;
+  /** An authorized stream can accept new input before a cold transcript has loaded. */
+  sendReady: boolean;
+  /** A submission failed without a definitive server rejection. Reconcile before resending. */
+  unconfirmedSend?: boolean;
   error: Error | null;
   /** True when a previously authorized transcript is available, including an empty one. */
   historyLoaded: boolean;
@@ -95,6 +99,8 @@ export class CaltraSessionRuntime {
   private readonly emptySnapshot: CaltraSessionSnapshot = {
     session: null,
     connection: "connecting",
+    sendReady: false,
+    unconfirmedSend: false,
     error: null,
     historyLoaded: false,
     isRunning: false,
@@ -228,7 +234,7 @@ export class CaltraSessionRuntime {
     const reasoningStops = [...this.reasoningResources].map(resource => resource.stop());
     this.generation += 1;
     const generation = this.generation;
-    this.update({ messages: this.snapshot.messages.filter(message => !this.pendingSends.has(message.id)) });
+    this.update({ sendReady: false, messages: this.snapshot.messages.filter(message => !this.pendingSends.has(message.id)) });
     this.pendingSends.clear();
     this.toolDetails.clear();
     const connection = this.connection;
@@ -596,6 +602,7 @@ export class CaltraSessionRuntime {
   /** Restarts transport without throwing away a transcript already loaded for this session. */
   async reconnect(): Promise<void> {
     await this.stop();
+    this.update({ unconfirmedSend: false });
     await this.start();
   }
 
@@ -635,7 +642,9 @@ export class CaltraSessionRuntime {
     const selection = shouldSteer ? undefined : options.modelSelection ?? this.snapshot.modelSelection;
     const modelSelection = selection ? { ...selection } : undefined;
     const attachments = options.attachments?.map(attachment => ({ ...attachment }));
-    await this.start();
+    // start() still promises a fully hydrated session to callers that need it.
+    if (!this.getSnapshot().sendReady) await this.start();
+    if (!this.getSnapshot().sendReady) throw new Error("The Caltra session is no longer ready for input.");
     const generation = this.generation;
     const temporaryId = `pending-${crypto.randomUUID()}`;
     const optimistic: CaltraSessionMessage = {
@@ -647,7 +656,7 @@ export class CaltraSessionRuntime {
       ...(attachments?.length ? { attachments } : {}),
     };
     this.pendingSends.add(temporaryId);
-    this.update({ messages: [...this.snapshot.messages, optimistic] });
+    this.update({ unconfirmedSend: false, messages: [...this.snapshot.messages, optimistic] });
     try {
       const submitted = await this.client.sendMessage(this.sessionId, {
         text,
@@ -669,8 +678,9 @@ export class CaltraSessionRuntime {
     } catch (error) {
       if (generation !== this.generation) throw error;
       if (this.handleHistoryDenial(error)) throw error;
+      const rejected = error instanceof CaltraApiError && error.status >= 400 && error.status < 500 && error.status !== 408;
       this.update({
-        error: this.toError(error),
+        error: this.toError(error), unconfirmedSend: !rejected,
         messages: this.snapshot.messages.filter((message) => message.id !== temporaryId),
       });
       throw error;
@@ -678,7 +688,9 @@ export class CaltraSessionRuntime {
       if (generation === this.generation) {
         // Accepted input can be queued before the first assistant message. Reconcile
         // separately so a metadata failure never turns an accepted send into a retry.
-        if (this.snapshot.session?.is_running !== undefined) {
+        // An early send can finish before the first session read. Supersede
+        // that older snapshot so it cannot clear a queued or running reply.
+        if (this.snapshot.session === null || this.snapshot.session.is_running !== undefined) {
           await this.refreshMetadata().catch(error => {
             if (generation === this.generation) this.update({ error: this.toError(error) });
           });
@@ -728,7 +740,7 @@ export class CaltraSessionRuntime {
             photoLocationEnabled: bootstrap.attachments.photo_location_enabled });
         } else {
           // A stream invalidation can race the bootstrap and carries no authoritative
-          // run state. Let the newer reconciliation supply metadata before sending.
+          // run state. Keep the newer metadata when an event or send raced this read.
           if (history) this.update(history);
           // Wait for one metadata read, never the entire refresh loop of an active turn.
           if (this.appliedMetadataRequest < metadataRequest) await this.metadataPending;
@@ -739,6 +751,9 @@ export class CaltraSessionRuntime {
     }
     void this.live?.refresh(signal);
     await Promise.all([this.refreshHistory(), this.refreshMetadata()]);
+    // A racing send can supersede the first session read and then fail its
+    // best-effort refresh. Never report a cold fallback ready without metadata.
+    if (!signal.aborted && !this.snapshot.session) await this.refreshMetadata();
   }
 
   private async run(signal: AbortSignal): Promise<void> {
@@ -768,12 +783,16 @@ export class CaltraSessionRuntime {
         const consuming = this.consume(connection, attemptSignal);
         // A silent stream can time out while the initial snapshot is still pending.
         void consuming.catch(error => controller.abort(error));
-        await Promise.race([this.hydrate(connection.supportsBootstrap, attemptSignal), interrupted]);
+        const hydration = this.hydrate(connection.supportsBootstrap, attemptSignal);
+        // A restored transcript must first pass its existing access revalidation.
+        if (!this.snapshot.historyLoaded && !attemptSignal.aborted) this.update({ sendReady: true });
+        await Promise.race([hydration, interrupted]);
         if (attemptSignal.aborted) throw attemptSignal.reason;
+        if (!this.snapshot.session) throw new Error("Session metadata was superseded during startup.");
         this.cachedEntry ??= this.historyCache?.open(this.sessionId, this.toolHistory);
         this.watchHistoryEntry();
         if (attemptSignal.aborted) throw attemptSignal.reason;
-        this.update({ connection: "connected", error: null });
+        this.update({ connection: "connected", sendReady: true, error: null });
         if (attemptSignal.aborted) throw attemptSignal.reason;
         this.saveHistory();
         if (attemptSignal.aborted) throw attemptSignal.reason;
@@ -787,6 +806,7 @@ export class CaltraSessionRuntime {
         if (signal.aborted) return;
         this.handleHistoryDenial(error);
         controller.abort(error);
+        if (this.snapshot.sendReady) this.update({ sendReady: false });
         await this.connection?.close().catch(() => undefined);
         if (signal.aborted) return;
         this.connection = undefined;

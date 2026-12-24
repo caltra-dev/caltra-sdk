@@ -57,8 +57,8 @@ export function useAssistantUiRuntime(store: CaltraSessionRuntime, { getContext,
     try {
       await store.send(text, { context: getContext?.(), modelSelection, attachments, shouldSteer });
     } catch (error) {
-      // Restore the draft only when the server definitively rejected the steering request.
-      if (shouldSteer && error instanceof CaltraApiError && error.status >= 400 && error.status < 500 && error.status !== 408) {
+      // Only definite rejections can safely return input to the native draft.
+      if (error instanceof CaltraApiError && error.status >= 400 && error.status < 500 && error.status !== 408) {
         throw new MessageNotSentError(error.message);
       }
       throw error;
@@ -80,7 +80,7 @@ export function useAssistantUiRuntime(store: CaltraSessionRuntime, { getContext,
     hasEarlier: snapshot.hasOlderMessages,
     // Caltra owns cursors/errors; assistant-ui owns loading state and prepend anchoring.
     onLoadEarlier: () => store.loadOlder().catch(() => undefined),
-    isSendDisabled: snapshot.connection !== "connected" || uploading || initializing,
+    isSendDisabled: !(snapshot.sendReady ?? snapshot.connection === "connected") || uploading || initializing,
     adapters: { attachments: snapshot.attachmentsEnabled ? attachmentAdapter : undefined },
     messageRepository,
     onNew,

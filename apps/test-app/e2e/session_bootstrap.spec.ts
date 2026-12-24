@@ -118,3 +118,88 @@ test("loads the saved chat through bootstrap and fetches tools only on expansion
   await expect(messages).toHaveCount(40);
   expect(sessionReads).toEqual(["/events", "/bootstrap", "/messages"]);
 });
+
+for (const { width, saved } of [{ width: 390, saved: true }, { width: 1280, saved: true }, { width: 390, saved: false }, { width: 1280, saved: false }]) {
+  test(`sends from a cold composer and keeps the new turn anchored through ${saved ? "saved" : "empty"} bootstrap at ${width}px`, async ({ page }) => {
+    test.skip(process.env.CALTRA_DEMO_MODE !== "stub", "Exercises the isolated demo server.");
+    await page.setViewportSize({ width, height: 800 });
+    await page.goto(`/?session=${sessionId}`);
+    await expect(page.locator("[data-slot=aui_thread-viewport] [data-role]")).toHaveCount(20);
+    await page.getByRole("button", { name: "Chats", exact: true }).click();
+    await page.getByRole("button", { name: "New chat", exact: true }).click();
+    // Use a private chat so the shared sample always stays read-only.
+    const input = page.getByRole("textbox", { name: "Message input", exact: true });
+    const stop = page.getByRole("button", { name: "Stop generating", exact: true });
+    if (saved) {
+      await input.fill("Save previous steps");
+      await input.press("Enter");
+      await expect(stop).toBeVisible();
+      await expect(stop).toBeHidden({ timeout: 15_000 });
+    } else {
+      await expect(page.getByRole("button", { name: "Start Live", exact: true })).toBeVisible();
+    }
+    const bootstrap = Promise.withResolvers<void>();
+    const post = Promise.withResolvers<void>();
+    const requests: string[] = [];
+    // Keep an idle transcript that predates the new message.
+    await page.route("**/sessions/*/bootstrap?*", async route => {
+      const response = await route.fetch();
+      await bootstrap.promise;
+      await route.fulfill({ response });
+    }, { times: 1 });
+    await page.route("**/sessions/*/messages", async route => {
+      if (route.request().method() === "POST") {
+        requests.push(route.request().postDataJSON().text);
+        await post.promise;
+      }
+      await route.continue();
+    });
+    try {
+      await page.reload();
+      const skeleton = page.locator("[data-slot=aui_thread-history-skeleton]");
+      await expect(skeleton).toBeVisible();
+      await expect(input).toBeInViewport();
+      await input.fill("/queued");
+      await expect(page.getByRole("button", { name: "Send message", exact: true })).toBeEnabled();
+      await input.press("Enter");
+      const viewport = page.locator("[data-slot=aui_thread-viewport]");
+      const user = viewport.locator("[data-role=user]").filter({ hasText: "/queued" });
+      const offset = () => user.evaluate(element => element.getBoundingClientRect().top -
+        element.closest("[data-slot=aui_thread-viewport]")!.getBoundingClientRect().top);
+      await expect.poll(() => requests).toEqual(["/queued"]);
+      await expect(user).toHaveText("/queued");
+      await expect(skeleton).toHaveCount(0);
+      await expect(user).toBeInViewport();
+      // assistant-ui measures its reserved space on the next animation frame.
+      const settle = () => input.evaluate(() => new Promise(resolve =>
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve(0)))));
+      await settle();
+      const settled = await offset();
+      expect(Math.abs(settled)).toBeLessThan(2);
+      await input.fill("Draft for later");
+      if (!saved) post.resolve();
+      bootstrap.resolve();
+      await expect(page.getByRole("button", { name: "Start Live", exact: true })).toBeVisible();
+      if (saved) await expect(viewport.getByText("Save previous steps", { exact: true })).toHaveCount(1);
+      await expect(input).toBeFocused();
+      await expect(input).toHaveValue("Draft for later");
+      await settle();
+      expect(Math.abs(await offset() - settled)).toBeLessThan(2);
+      await input.fill("");
+      post.resolve();
+      await expect(viewport.locator("[data-slot=aui_assistant-message-indicator]").last()).toBeVisible();
+      expect(Math.abs(await offset() - settled)).toBeLessThan(2);
+      const answer = viewport.locator("[data-role=assistant]").last();
+      await expect(page.getByRole("button", { name: "Stop generating" })).toBeVisible();
+      await expect(answer).toContainText("Incoming step 1");
+      expect(Math.abs(await offset() - settled)).toBeLessThan(2);
+      await expect(page.getByRole("button", { name: "Stop generating" })).toBeHidden({ timeout: 15_000 });
+      await expect(user).toHaveCount(1);
+      expect(Math.abs(await offset() - settled)).toBeLessThan(2);
+      expect(requests).toEqual(["/queued"]);
+    } finally {
+      post.resolve();
+      bootstrap.resolve();
+    }
+  });
+}

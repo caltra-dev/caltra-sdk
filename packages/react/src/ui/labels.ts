@@ -20,6 +20,8 @@ export interface CaltraChatLabels {
   connecting: string;
   recovering: string;
   connectionFailed: string;
+  deliveryUnknown?: string;
+  refreshConversation?: string;
   retry: string;
   messageFailed: string;
   assistant: string;
@@ -55,6 +57,8 @@ export const defaultCaltraChatLabels: CaltraChatLabels = {
   olderFailed: "Older messages could not be loaded. Try again.",
   connecting: "Connecting…",
   recovering: "Reconnecting… Your conversation is still here.",
+  deliveryUnknown: "We couldn’t confirm delivery. Check the conversation before sending again.",
+  refreshConversation: "Refresh conversation",
   connectionFailed: "The conversation could not connect. Please try again.",
   retry: "Try again",
   messageFailed: "This message could not be completed.",
