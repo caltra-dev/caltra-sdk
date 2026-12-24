@@ -24,11 +24,11 @@ function Chat({ client, sessionId }: { client: CaltraClient; sessionId: string }
 
 The caller starts and stops the Caltra runtime. Multiple adapters or chats may observe that same runtime without opening extra event streams; removing an adapter does not stop it. Each adapter owns its assistant-ui presentation state (including its composer draft), while messages and connection state come from the shared Caltra runtime. Treat a runtime identity change as a component remount boundary to discard previous assistant-ui message/composer state immediately.
 
-Composer send readiness follows the runtime's authenticated stream separately from
-`thread.isLoading`. A cold draft can be submitted before saved history loads. Setting
-`initializing` or uploading a file keeps submission disabled. Restored chats wait for
-access revalidation. A definite client error returns text to the draft, while uncertain
-delivery leaves the decision to the caller.
+Composer send readiness follows the active session independently of SSE and
+`thread.isLoading`. A text message goes directly to the authenticated REST endpoint.
+Caller `initializing` and pending attachment uploads still block submission.
+A definite rejection or authentication failure before dispatch restores the draft.
+An uncertain delivery leaves the decision to the caller.
 
 Use upstream `useAui`, `useAuiState` and primitives directly inside `AssistantRuntimeProvider`. The adapter maps messages, tools, loading, send and cancellation. It does not enable unsupported server features: attachments, editing/regeneration, tool answers and branch persistence require corresponding Caltra backend support.
 

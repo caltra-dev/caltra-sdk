@@ -119,6 +119,56 @@ test("loads the saved chat through bootstrap and fetches tools only on expansion
   expect(sessionReads).toEqual(["/events", "/bootstrap", "/messages"]);
 });
 
+test("submits before event headers and restores a completed reply from the first saved page", async ({ page }) => {
+  test.skip(process.env.CALTRA_DEMO_MODE !== "stub", "Exercises only the isolated demo server.");
+  await page.goto(`/?session=${sessionId}`);
+  await page.getByRole("button", { name: "Chats", exact: true }).click();
+  await page.getByRole("button", { name: "New chat", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Start Live", exact: true })).toBeVisible();
+  const gate = Promise.withResolvers<void>();
+  let streamPending = false;
+  const posts: string[] = [];
+  await page.route("**/sessions/*/events?*", async route => {
+    streamPending = true;
+    await gate.promise;
+    await route.continue();
+  }, { times: 1 });
+  page.on("request", request => {
+    if (request.method() === "POST" && request.url().endsWith("/messages")) posts.push(request.postDataJSON().text);
+  });
+  const began = Date.now();
+  try {
+    await page.reload();
+    await expect.poll(() => streamPending).toBe(true);
+    const input = page.getByRole("textbox", { name: "Message input", exact: true });
+    const text = "/tools";
+    await input.fill(text);
+    const submitted = Date.now();
+    const response = page.waitForResponse(item => item.request().method() === "POST" && item.url().endsWith("/messages"));
+    await input.press("Enter");
+    expect((await response).status()).toBe(202);
+    console.log("Cold HTTP send in ms", { mountToAck: Date.now() - began, enterToAck: Date.now() - submitted });
+    const question = page.locator("[data-role=user]").filter({ hasText: text });
+    await expect(question).toHaveCount(1);
+    await expect(question).toBeInViewport();
+    await input.fill("Next draft");
+    const id = new URL(page.url()).searchParams.get("session");
+    const read = async () => {
+      const reply = await page.request.get(`/demo/stub/client/v1/sessions/${id}/messages`,
+        { headers: { authorization: "Bearer local-stub-token" } });
+      return (await reply.json()).data.at(-1)?.text;
+    };
+    await expect.poll(read, { timeout: 15_000 }).toBe("Three tool steps complete.");
+    expect(posts).toEqual([text]);
+    gate.resolve();
+    await expect(page.getByText("Three tool steps complete.", { exact: true })).toHaveCount(1);
+    await expect(question).toHaveCount(1);
+    await expect(input).toHaveValue("Next draft");
+    await expect(input).toBeFocused();
+    expect(posts).toEqual([text]);
+  } finally { gate.resolve(); }
+});
+
 for (const { width, saved } of [{ width: 390, saved: true }, { width: 1280, saved: true }, { width: 390, saved: false }, { width: 1280, saved: false }]) {
   test(`sends from a cold composer and keeps the new turn anchored through ${saved ? "saved" : "empty"} bootstrap at ${width}px`, async ({ page }) => {
     test.skip(process.env.CALTRA_DEMO_MODE !== "stub", "Exercises the isolated demo server.");

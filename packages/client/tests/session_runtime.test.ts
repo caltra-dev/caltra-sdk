@@ -41,12 +41,14 @@ describe("CaltraSessionRuntime", () => {
     const selection = { platformModelId: sessionId, reasoningLevel: "medium" };
     const sending = runtime.send("Explain this", { context, modelSelection: selection });
     selection.reasoningLevel = "low";
-    runtime.setModelSelection({ platformModelId: sessionId, reasoningLevel: "low" });
+    expect(() => runtime.setModelSelection({ platformModelId: sessionId, reasoningLevel: "low" })).toThrow("Wait");
     context.page.resource.id = "after-navigation";
     await vi.waitFor(() => expect(connect).toBeDefined());
-    connect(new StubEventConnection([]));
     await sending;
-    expect(client.sendMessage).toHaveBeenCalledWith(sessionId, { text: "Explain this", modelSelection: { platformModelId: sessionId, reasoningLevel: "medium" }, context: { page: { resource: { id: "before-navigation" } } } });
+    expect(client.sendMessage).toHaveBeenCalledOnce();
+    connect(new StubEventConnection([]));
+    await runtime.start();
+    expect(client.sendMessage).toHaveBeenCalledWith(sessionId, { text: "Explain this", modelSelection: { platformModelId: sessionId, reasoningLevel: "medium" }, context: { page: { resource: { id: "before-navigation" } } } }, expect.any(Function));
     expect(runtime.getSnapshot().messages).toEqual([expect.objectContaining({ text: "Explain this" })]);
     expect(JSON.stringify(runtime.getSnapshot().messages)).not.toContain("before-navigation");
     await runtime.stop();
@@ -65,10 +67,10 @@ describe("CaltraSessionRuntime", () => {
       runtime.setModelSelection(selection);
       selection.reasoningLevel = "low";
       await runtime.send("first");
-      expect(sent).toHaveBeenLastCalledWith(sessionId, { text: "first", modelSelection: { platformModelId: sessionId, reasoningLevel: "high" } });
+      expect(sent).toHaveBeenLastCalledWith(sessionId, { text: "first", modelSelection: { platformModelId: sessionId, reasoningLevel: "high" } }, expect.any(Function));
       runtime.setModelSelection(undefined);
       await runtime.send("second");
-      expect(sent).toHaveBeenLastCalledWith(sessionId, { text: "second" });
+      expect(sent).toHaveBeenLastCalledWith(sessionId, { text: "second" }, expect.any(Function));
     } finally { await runtime.stop(); }
   });
 
@@ -89,7 +91,7 @@ describe("CaltraSessionRuntime", () => {
         .rejects.toThrow("model selection");
       expect(sent).not.toHaveBeenCalled();
       await runtime.send("Use the latest estimate", { shouldSteer: true });
-      expect(sent).toHaveBeenCalledExactlyOnceWith(sessionId, { text: "Use the latest estimate", shouldSteer: true });
+      expect(sent).toHaveBeenCalledExactlyOnceWith(sessionId, { text: "Use the latest estimate", shouldSteer: true }, expect.any(Function));
       expect(runtime.getSnapshot().messages).toEqual([
         expect.objectContaining({ id: userMessageId, text: "Use the latest estimate" }),
       ]);

@@ -29,8 +29,8 @@ upstream text composer, connection recovery and retry. Enter sends; Shift+Enter 
 While a turn runs, the native Stop control calls `CaltraClient.cancelSession`, then reloads persisted history. A failed cancellation preserves the running state and exposes the existing error alert; Stop can be retried. HTTP cancellation also works while the event stream reconnects. Running-state presentation follows the persisted queued/running turn on current servers, including pauses between messages and tools. Older servers retain the legacy message-activity fallback.
 
 When Caltra summarizes earlier messages, CaltraChat shows a localized activity row with a dot. The same row becomes a divider above the reply, or a warning if summarization fails. The saved marker remains readable after reload. Consumers using their own assistant-ui Thread receive the notice's text by default.
-On a cache miss, you can type while the history skeleton is visible. Text submission becomes
-available when the authenticated session event stream opens. The first submitted turn replaces
+You can type immediately. With a session selected and the runtime started, text submission
+uses authenticated HTTP while events connect and history loads. The first submitted turn replaces
 the skeleton. Saved history loads above it. Focus and the next draft survive that update.
 Attachments and Live appear when the session reports the relevant capabilities.
 Pass `initializing` while caller-owned controls are required for sending. It keeps the input
@@ -45,8 +45,9 @@ SDK bundles its styling; consumers need no Markdown or Tailwind overrides.
 Use `submitMode="ctrlEnter"` or `"none"` to change keyboard submission.
 
 Reopening a recently viewed session on the same client shows the saved transcript and reading
-position immediately while the SDK reconnects and refreshes it. Sending stays disabled until the
-connection and any caller-owned controls are ready. Drafts reset on a session change.
+position immediately while the SDK reconnects and refreshes it. The server verifies each new
+submission against the current session, including sends from a restored conversation.
+Drafts reset on a session change.
 Only confirmed empty history displays the welcome. Keep the same client across chat switches,
 and invalidate its token and discard it at logout or a user or workspace change. See the
 [client runtime](../client/README.md#framework-neutral-session-runtime-0100) for cache lifetime and access boundaries.

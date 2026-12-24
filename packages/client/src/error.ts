@@ -42,3 +42,11 @@ export class CaltraApiError extends Error {
     }
   }
 }
+
+/** The message never reached the HTTP transport. The original draft is safe to restore. */
+export class CaltraMessageNotSentError extends Error {
+  constructor(cause: unknown) {
+    super("The message was not submitted.", { cause });
+    this.name = "CaltraMessageNotSentError";
+  }
+}

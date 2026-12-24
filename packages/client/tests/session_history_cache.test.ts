@@ -142,6 +142,53 @@ describe("restoring session history", () => {
     } finally { await active.stop(); }
   });
 
+  it.each([401, 403, 404])("honors HTTP %i during a stream retry delay", async status => {
+    const fixture = new HistoryFixture();
+    const backoff = Promise.withResolvers<void>();
+    const retryDelay = vi.fn(() => backoff.promise);
+    fixture.bootstrap.mockRejectedValueOnce(new Error("Stream offline"));
+    fixture.send.mockRejectedValueOnce(fixture.denial(status));
+    const runtime = fixture.runtime({ retryDelay });
+    try {
+      const ready = runtime.start();
+      await vi.waitFor(() => expect(retryDelay).toHaveBeenCalledOnce());
+      expect(runtime.getSnapshot()).toMatchObject({ connection: "recovering", sendReady: true });
+      await expect(runtime.send("First attempt")).rejects.toMatchObject({ status });
+      expect(runtime.getSnapshot()).toMatchObject({ sendReady: false, messages: [] });
+      backoff.resolve();
+      if (status === 401) {
+        await ready;
+        expect(fixture.invalidateToken).toHaveBeenCalledOnce();
+        expect(runtime.getSnapshot().sendReady).toBe(true);
+      } else {
+        await expect(ready).rejects.toMatchObject({ status });
+        expect(runtime.getSnapshot()).toMatchObject({ connection: "failed", sendReady: false, messages: [] });
+        expect(fixture.bootstrap).toHaveBeenCalledOnce();
+        await runtime.reconnect();
+        expect(runtime.getSnapshot().sendReady).toBe(true);
+      }
+      expect(fixture.send).toHaveBeenCalledOnce();
+    } finally { backoff.resolve(); await runtime.stop(); }
+  });
+
+  it("lets a restored draft reach the write authorization before history, purging denied sessions", async () => {
+    const fixture = new HistoryFixture();
+    await fixture.seed();
+    const bootstrap = Promise.withResolvers<ReturnType<HistoryFixture["response"]>>();
+    fixture.bootstrap.mockReturnValueOnce(bootstrap.promise);
+    fixture.send.mockRejectedValueOnce(fixture.denial(403));
+    const runtime = fixture.runtime();
+    try {
+      const ready = runtime.start();
+      await expect(runtime.send("Check permissions")).rejects.toMatchObject({ status: 403 });
+      await expect(ready).rejects.toMatchObject({ status: 403 });
+      expect(fixture.metadata).not.toHaveBeenCalled();
+      expect(fixture.send).toHaveBeenCalledOnce();
+      expect(runtime.getSnapshot()).toMatchObject({ connection: "failed", sendReady: false, messages: [] });
+      expect(fixture.runtime().restoredHistory).toBe(false);
+    } finally { bootstrap.resolve(fixture.response(["stale"], null)); await runtime.stop(); }
+  });
+
   it("restores a paginated transcript immediately, removes deleted rows, and keeps newer stream deltas", async () => {
     const fixture = new HistoryFixture();
     fixture.bootstrap.mockResolvedValueOnce(fixture.response(["first", "deleted", "latest"], "before-first", { ...session, is_running: true }));
@@ -163,7 +210,7 @@ describe("restoring session history", () => {
     try {
       const ready = runtime.start();
       await vi.waitFor(() => expect(fixture.bootstrap).toHaveBeenCalledTimes(2));
-      expect(runtime.getSnapshot().sendReady).toBe(false);
+      expect(runtime.getSnapshot().sendReady).toBe(true);
       await runtime.loadOlder();
       expect(fixture.history).toHaveBeenCalledOnce();
       await fixture.delta("first", "duplicate");

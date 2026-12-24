@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { CaltraApiError, CaltraLive, CaltraSessionRuntime, type CaltraSessionMessage, type CaltraLiveSnapshot } from "@caltra/client";
+import { CaltraApiError, CaltraClient, CaltraLive, CaltraSessionRuntime, type CaltraSessionMessage, type CaltraLiveSnapshot } from "@caltra/client";
 import { createCaltraTheme } from "../src/themes/index.js";
 import { CaltraChat, CaltraComposer, CaltraConnection } from "../src/ui/chat.js";
 import { CaltraCallPanel, CaltraComposerControls, CaltraLiveContext } from "../src/ui/live.js";
@@ -87,6 +87,9 @@ describe("CaltraChat", () => {
 
   it.each(["Enter", "click"])("sends once via %s before history, keeping the draft through stale history", async method => {
     const f = fixture();
+    const stream = Promise.withResolvers<Awaited<ReturnType<typeof f.client.openSessionEvents>>>();
+    const authorized = await f.client.openSessionEvents();
+    f.client.openSessionEvents.mockReturnValueOnce(stream.promise);
     const runtime = new CaltraSessionRuntime(f.client as never, "pending");
     render(<CaltraChat runtime={runtime} components={{ Composer: CaltraComposer }} />);
     const input = screen.getByRole<HTMLTextAreaElement>("textbox");
@@ -103,9 +106,11 @@ describe("CaltraChat", () => {
     expect(f.client.sendMessage).not.toHaveBeenCalled();
     if (method === "Enter") fireEvent.keyDown(input, { key: "Enter" });
     else fireEvent.click(send);
-    await waitFor(() => expect(f.client.sendMessage).toHaveBeenCalledExactlyOnceWith("pending", { text: "First question" }));
+    await waitFor(() => expect(f.client.sendMessage).toHaveBeenCalledExactlyOnceWith("pending", { text: "First question" }, expect.any(Function)));
     expect(screen.queryByText("Loading conversation")).toBeNull();
     expect(screen.getByText("First question")).toBeTruthy();
+    expect(f.client.listSessionMessages).not.toHaveBeenCalled();
+    await act(async () => stream.resolve(authorized));
     fireEvent.change(input, { target: { value: "Next draft" } });
     await f.resolve("Older reply");
     await act(async () => { await ready; });
@@ -115,6 +120,27 @@ describe("CaltraChat", () => {
     expect(input.value).toBe("Next draft");
     expect(f.client.sendMessage).toHaveBeenCalledOnce();
     await runtime.stop();
+  });
+
+  it("returns the draft when the shared authorization request fails before HTTP dispatch", async () => {
+    const auth = Promise.withResolvers<string>();
+    const authorize = vi.fn(() => auth.promise);
+    const fetch = vi.fn();
+    const client = new CaltraClient({ fetch, authorizationCodeProvider: authorize });
+    const session = client.createSessionRuntime({ sessionId: "authorization", retryDelay: async () => new Promise(() => {}) });
+    render(<CaltraChat runtime={session} />);
+    act(() => { void session.start().catch(() => undefined); });
+    const input = screen.getByRole<HTMLTextAreaElement>("textbox");
+    fireEvent.change(input, { target: { value: "Before login" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    await waitFor(() => expect(input.value).toBe(""));
+    fireEvent.change(input, { target: { value: "New text" } });
+    await act(async () => auth.reject(new Error("Sign in required")));
+    await waitFor(() => expect(input.value).toBe("Before login\nNew text"));
+    expect(authorize).toHaveBeenCalledOnce();
+    expect(fetch).not.toHaveBeenCalled();
+    expect(screen.queryByRole("alert")).toBeNull();
+    await session.stop();
   });
 
   it("returns a rejected early message to the draft without overwriting newer edits or resending", async () => {
@@ -368,7 +394,7 @@ it.each(["Enter", "click"])("sends from repaired completed history using %s", as
   expect(f.client.sendMessage).not.toHaveBeenCalled();
   if (method === "Enter") fireEvent.keyDown(input, { key: "Enter" });
   else fireEvent.click(screen.getByRole("button", { name: "Send message" }));
-  await waitFor(() => expect(f.client.sendMessage).toHaveBeenCalledWith("repaired", { text: "Next question" }));
+  await waitFor(() => expect(f.client.sendMessage).toHaveBeenCalledWith("repaired", { text: "Next question" }, expect.any(Function)));
 });
 
 it.each([
@@ -396,7 +422,7 @@ it.each([
   else fireEvent.click(steer);
   await waitFor(() => expect(sendMessage).toHaveBeenCalledExactlyOnceWith("running", {
     text: "Focus on the first item", shouldSteer: true,
-  }));
+  }, expect.any(Function)));
   await screen.findByRole("button", { name: "Stop generating" });
   expect(screen.queryByRole("button", { name: "Steer current turn" })).toBeNull();
   expect(cancelSession).not.toHaveBeenCalled();
@@ -489,7 +515,7 @@ it("forwards explicit composer options while keeping the native composer and ext
   fireEvent.keyDown(input, { key: "Enter" });
   expect(f.client.sendMessage).not.toHaveBeenCalled();
   fireEvent.keyDown(input, { key: "Enter", ctrlKey: true });
-  await waitFor(() => expect(f.client.sendMessage).toHaveBeenCalledWith("options", { text: "Forwarded options" }));
+  await waitFor(() => expect(f.client.sendMessage).toHaveBeenCalledWith("options", { text: "Forwarded options" }, expect.any(Function)));
   expect(onKeyDown).toHaveBeenCalledTimes(2);
   view.unmount();
 });

@@ -142,7 +142,7 @@ describe("sent attachment access", () => {
       fireEvent.click(send);
       await waitFor(() => expect(client.sendMessage).toHaveBeenCalledWith("session", {
         text: "Read this", attachmentIds: ["draft"],
-      }));
+      }, expect.any(Function)));
       expect(client.finalizeAttachment).toHaveBeenCalledExactlyOnceWith("session", "draft");
     } finally {
       await session.stop();

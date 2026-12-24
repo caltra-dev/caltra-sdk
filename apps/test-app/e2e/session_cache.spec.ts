@@ -88,9 +88,9 @@ test("switching back restores history and reading position while chat refreshes"
     await expect(viewport.getByText(questionText, { exact: true })).toHaveCount(0);
     await expect(viewport.getByText(newMessage.text, { exact: true })).toHaveCount(0);
 
-    // A nonempty draft makes the send assertion independent of the empty composer guard.
+    // The restored transcript is read-only. A new POST authorizes its own input.
     await input.fill("Wait for the refreshed chat");
-    await expect(send).toBeDisabled();
+    await expect(send).toBeEnabled();
   } finally {
     release();
   }

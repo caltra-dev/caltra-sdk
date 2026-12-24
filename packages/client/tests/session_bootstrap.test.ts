@@ -121,6 +121,77 @@ describe("session bootstrap", () => {
     } finally { await runtime.stop(); }
   });
 
+  it("posts once through shared authentication before SSE headers, then restores the already finished reply", async () => {
+    const fixture = new SessionFixture();
+    const headers = Promise.withResolvers<void>();
+    const code = Promise.withResolvers<string>();
+    const authorize = vi.fn(() => code.promise);
+    const order: string[] = [];
+    const user = { ...message, id: olderId, role: "user", text: "Send now" };
+    fixture.bootstrap.mockResolvedValueOnce(Response.json({ ...snapshot, messages: { data: [user, message], next_cursor: null } }));
+    const client = new CaltraClient({ apiUrl: "https://api.example.test", authorizationCodeProvider: authorize, fetch: async (url, init) => {
+      if (new URL(String(url)).pathname === `${path}/events`) {
+        order.push("opening");
+        await headers.promise;
+        order.push("stream");
+      }
+      if (init?.method === "POST" && new URL(String(url)).pathname === `${path}/messages`) {
+        order.push("post");
+        expect(new Headers(init.headers).get("authorization")).toBe("Bearer token");
+      }
+      return fixture.fetch(url, init);
+    } });
+    const runtime = client.createSessionRuntime({ sessionId });
+    try {
+      const ready = runtime.start();
+      expect(runtime.getSnapshot().sendReady).toBe(true);
+      const send = runtime.send(user.text);
+      expect(authorize).toHaveBeenCalledOnce();
+      expect(fixture.send).not.toHaveBeenCalled();
+      code.resolve("code");
+      await vi.waitFor(() => expect(fixture.send).toHaveBeenCalledOnce());
+      await send;
+      expect(order).toEqual(["opening", "post"]);
+      expect(fixture.bootstrap).not.toHaveBeenCalled();
+      expect(runtime.getSnapshot().messages).toMatchObject([{ id: olderId, text: user.text }]);
+      headers.resolve();
+      await ready;
+      expect(order).toEqual(["opening", "post", "stream"]);
+      expect(runtime.getSnapshot().messages).toEqual([user, message]);
+      expect(fixture.send).toHaveBeenCalledOnce();
+      expect(authorize).toHaveBeenCalledOnce();
+    } finally { headers.resolve(); await runtime.stop(); }
+  });
+
+  it.each(["identity", "stop", "invalidation"])("drops a pending authenticated send after a %s change", async kind => {
+    const fixture = new SessionFixture();
+    let identity = "original";
+    const credential = Promise.withResolvers<string>();
+    const getToken = vi.fn(() => credential.promise);
+    const client = new CaltraClient({ apiUrl: "https://api.example.test", fetch: fixture.fetch, auth: {
+      ...(kind === "invalidation" ? {} : { getSessionKey: () => identity }),
+      getSessionToken: getToken, exchange: async () => Response.json({
+        client_token: "client", expires_at: new Date(Date.now() + 600_000).toISOString(),
+        refresh_after: new Date(Date.now() + 540_000).toISOString(),
+      }),
+    } });
+    const runtime = client.createSessionRuntime({ sessionId, retryDelay: async () => new Promise(() => {}) });
+    try {
+      const ready = runtime.start().catch(() => undefined);
+      const sending = runtime.send("Private input");
+      expect(getToken).toHaveBeenCalledTimes(kind === "invalidation" ? 2 : 1);
+      if (kind === "invalidation") await client.invalidateToken();
+      else if (kind === "stop") await runtime.stop();
+      else identity = "replacement";
+      credential.resolve("token");
+      await expect(sending).rejects.toMatchObject({ name: "CaltraMessageNotSentError" });
+      expect(fixture.send).not.toHaveBeenCalled();
+      expect(runtime.getSnapshot().messages).toEqual([]);
+      await runtime.stop();
+      await ready;
+    } finally { await runtime.stop(); }
+  });
+
   it("accepts input on the open stream and preserves it and the new run through a stale bootstrap", async () => {
     const fixture = new SessionFixture();
     const bootstrap = Promise.withResolvers<Response>();
@@ -130,7 +201,7 @@ describe("session bootstrap", () => {
     const runtime = fixture.runtime();
     try {
       const ready = runtime.start();
-      expect(runtime.getSnapshot().sendReady).toBe(false);
+      expect(runtime.getSnapshot().sendReady).toBe(true);
       await vi.waitFor(() => expect(fixture.bootstrap).toHaveBeenCalledOnce());
       expect(runtime.getSnapshot()).toMatchObject({ connection: "connecting", sendReady: true, historyLoaded: false });
       await runtime.send("Early question");
