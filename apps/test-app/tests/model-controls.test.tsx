@@ -11,7 +11,7 @@ beforeAll(() => {
 });
 afterEach(cleanup);
 
-it("finishes initial loading on a model error and keeps the draft mounted during retry", async () => {
+it("allows drafting while models load and keeps the draft through an error and retry", async () => {
   let rejectChoices!: (error: Error) => void;
   let resolveChoices!: (value: { choices: [] }) => void;
   const client = {
@@ -27,12 +27,14 @@ it("finishes initial loading on a model error and keeps the draft mounted during
     {initializing => <CaltraChat runtime={runtime} initializing={initializing} components={{ ComposerControls: ModelControls }} />}
   </ModelControlsProvider>);
   expect(screen.getByText("Loading conversation")).toBeTruthy();
-  expect(screen.queryByRole("textbox")).toBeNull();
-  expect(screen.queryByText("Loading models…")).toBeNull();
-  await act(async () => { rejectChoices(new Error("Unavailable")); });
-  const input = screen.getByRole("textbox");
-  expect(screen.getByRole("alert")).toBeTruthy();
+  const input = screen.getByRole<HTMLTextAreaElement>("textbox");
   fireEvent.change(input, { target: { value: "Keep my draft" } });
+  expect(screen.getByRole<HTMLButtonElement>("button", { name: "Send message" }).disabled).toBe(true);
+  expect(screen.getByRole<HTMLButtonElement>("combobox", { name: "Model and reasoning" }).disabled).toBe(true);
+  await act(async () => { rejectChoices(new Error("Unavailable")); });
+  expect(screen.getByRole("textbox")).toBe(input);
+  expect(input.value).toBe("Keep my draft");
+  expect(screen.getByRole("alert")).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: /^Retry$/ }));
   await waitFor(() => expect(client.getSessionModelChoices).toHaveBeenCalledTimes(2));
   expect(screen.getByRole("textbox")).toBe(input);
