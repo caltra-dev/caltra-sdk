@@ -240,6 +240,7 @@ export class CaltraSessionRuntime {
     this.toolDetails.clear();
     const connection = this.connection;
     this.abortController?.abort();
+    this.attemptController?.abort();
     this.abortController = undefined;
     this.releaseHistoryWatchIfIdle();
     this.attemptController = undefined;
@@ -261,13 +262,15 @@ export class CaltraSessionRuntime {
     if (await this.refreshHistory() && generation === this.generation) this.saveHistory();
   }
 
-  private async refreshHistory(): Promise<boolean> {
+  private async refreshHistory(baseline?: CaltraPage<CaltraSessionMessage>): Promise<boolean> {
     const generation = this.generation;
     const signal = this.attemptController?.signal;
     const request = ++this.historyRequest;
     const reasoningAtRequest = this.captureReasoning();
     try {
-      const page = await this.listHistory();
+      const page = baseline && signal
+        ? await this.readStartupTail(baseline, signal)
+        : await this.listHistory(undefined, this.pageSize, signal);
       if (generation !== this.generation || signal?.aborted) return false;
       const history = this.reconcileHistory(page, request, reasoningAtRequest);
       if (!history) return false;
@@ -372,9 +375,27 @@ export class CaltraSessionRuntime {
     return await pending;
   }
 
-  private listHistory(cursor?: string) {
+  /** The API pages backwards only. Keep the bootstrap cursor and immutable
+   * prefix if the tail has a common boundary. Otherwise repair the newest
+   * window with one normal page and let older pagination cover larger gaps. */
+  private async readStartupTail(baseline: CaltraPage<CaltraSessionMessage>, signal: AbortSignal) {
+    const limit = 4;
+    const tail = await this.listHistory(undefined, limit, signal);
+    if (!tail.next_cursor || signal.aborted) return tail;
+    const boundary = baseline.data.findIndex(message => message.id === tail.data[0]?.id);
+    const prefix = baseline.data.slice(0, boundary);
+    if (boundary < 0 || prefix.some(message => message.status === "streaming" ||
+      message.compaction_status === "in_progress" || message.reasoning?.status === "streaming" ||
+      (message.turn_activity && !message.turn_activity.completed_at))) {
+      return await this.listHistory(undefined, this.pageSize, signal);
+    }
+    return { data: [...prefix, ...tail.data], next_cursor: baseline.next_cursor };
+  }
+
+  private listHistory(cursor?: string, limit = this.pageSize, signal?: AbortSignal) {
     return this.client.listSessionMessages(this.sessionId, {
-      limit: this.pageSize,
+      limit,
+      ...(signal ? { signal } : {}),
       ...(cursor ? { cursor } : {}),
       ...(this.toolHistory === "count" ? { tools: "count" as const } : {}),
     });
@@ -421,13 +442,13 @@ export class CaltraSessionRuntime {
   }
 
   private handleHistoryDenial(error: unknown): boolean {
-    if (!this.historyCache || !(error instanceof CaltraApiError) || ![401, 403, 404].includes(error.status)) return false;
+    if (!(error instanceof CaltraApiError) || ![401, 403, 404].includes(error.status)) return false;
     if (!this.attemptController?.signal.aborted) this.purgeHistory(error, true);
     return true;
   }
 
   private validateSessionAccess(session: CaltraSession): void {
-    if (!this.historyCache || (session.id === this.sessionId && session.status !== "revoked" && session.status !== "expired")) return;
+    if (session.id === this.sessionId && session.status !== "revoked" && session.status !== "expired") return;
     throw new CaltraApiError({ status: 404, code: "resource_not_found", detail: "Session unavailable.",
       retryable: false, title: "Session unavailable", type: "about:blank", request_id: "" });
   }
@@ -468,6 +489,7 @@ export class CaltraSessionRuntime {
       // Another viewer or an identity transition revoked this runtime's entry.
       // End its whole lifecycle so backoff cannot reopen under a new identity.
       this.abortController.abort(error);
+      attempt?.abort(error);
       const connection = this.connection;
       this.connection = undefined;
       void connection?.close().catch(() => undefined);
@@ -578,16 +600,20 @@ export class CaltraSessionRuntime {
   }
 
   async refreshMetadata(): Promise<void> {
+    await this.readMetadata(true);
+  }
+
+  private async readMetadata(includeAttachments: boolean): Promise<void> {
     const generation = this.generation;
     const signal = this.attemptController?.signal;
     const request = ++this.metadataRequest;
     try {
       const [session, attachments] = await Promise.all([
-        this.client.getSessionById(this.sessionId).then(session => {
+        this.client.getSessionById(this.sessionId, signal).then(session => {
           if (generation === this.generation && !signal?.aborted) this.validateSessionAccess(session);
           return session;
         }),
-        this.client.getAttachmentSettings?.(this.sessionId).catch(error => {
+        includeAttachments && this.client.getAttachmentSettings?.(this.sessionId, signal).catch(error => {
           if (error instanceof CaltraApiError && error.status === 404) return { enabled: false, photo_location_enabled: undefined };
           throw error;
         }),
@@ -648,8 +674,7 @@ export class CaltraSessionRuntime {
     const selection = shouldSteer ? undefined : options.modelSelection ?? this.snapshot.modelSelection;
     const modelSelection = selection ? { ...selection } : undefined;
     const attachments = options.attachments?.map(attachment => ({ ...attachment }));
-    // Subscribe in parallel so the normal startup snapshot closes any gap
-    // between an accepted HTTP write and the first event we can observe.
+    // The post-subscription read covers writes accepted before stream admission.
     if (!this.readyPromise) void this.start().catch(() => undefined);
     const generation = this.generation;
     const canDispatch = () => this.getSnapshot().sendReady && generation === this.generation
@@ -734,8 +759,8 @@ export class CaltraSessionRuntime {
     }
   }
 
-  private async hydrate(supportsBootstrap: boolean | undefined, signal: AbortSignal): Promise<void> {
-    if (supportsBootstrap && this.client.getSessionBootstrap) {
+  private async hydrate(signal: AbortSignal, subscribed: Promise<unknown>) {
+    if (this.client.getSessionBootstrap) {
       const historyRequest = ++this.historyRequest;
       const metadataRequest = ++this.metadataRequest;
       const reasoningAtRequest = this.captureReasoning();
@@ -743,7 +768,15 @@ export class CaltraSessionRuntime {
         if (bootstrap && !signal.aborted) this.validateSessionAccess(bootstrap.session);
         return bootstrap;
       });
-      void this.live?.hydrate(pending.then(bootstrap => bootstrap?.live), signal);
+      // An owner needs the stream's photo negotiation. A connection seen in
+      // bootstrap can also have closed before subscription, leaving no Live
+      // revision to announce. The stream announces newly active connections.
+      void this.live?.hydrate(pending.then(async bootstrap => {
+        if (!bootstrap) return;
+        if (!this.live?.owner && bootstrap.live && !bootstrap.live.connection) return bootstrap.live;
+        await subscribed;
+        return null;
+      }), signal);
       const bootstrap = await pending;
       if (signal.aborted) return;
       if (bootstrap) {
@@ -752,18 +785,22 @@ export class CaltraSessionRuntime {
           this.appliedMetadataRequest = metadataRequest;
           this.durableSession = bootstrap.session;
           this.update({ ...history, session: bootstrap.session, attachmentsEnabled: bootstrap.attachments.enabled,
-            photoLocationEnabled: bootstrap.attachments.photo_location_enabled });
+            // Revalidate positive location consent after subscription before staging photos.
+            photoLocationEnabled: bootstrap.attachments.photo_location_enabled === false ? false : undefined });
         } else {
           // A stream invalidation can race the bootstrap and carries no authoritative
           // run state. Keep the newer metadata when an event or send raced this read.
           if (history) this.update(history);
           // Wait for one metadata read, never the entire refresh loop of an active turn.
           if (this.appliedMetadataRequest < metadataRequest) await this.metadataPending;
-          if (!signal.aborted && this.appliedMetadataRequest < metadataRequest) await this.refreshMetadata();
+          // A failed invalidation is retried by the post-subscription read.
         }
-        return;
+        return { messages: bootstrap.messages, historyRequest, verifyLocation: bootstrap.attachments.photo_location_enabled === true };
       }
     }
+  }
+
+  private async hydrateLegacy(signal: AbortSignal): Promise<void> {
     void this.live?.refresh(signal);
     await Promise.all([this.refreshHistory(), this.refreshMetadata()]);
     // A racing send can supersede the first session read and then fail its
@@ -795,17 +832,33 @@ export class CaltraSessionRuntime {
         if (attemptSignal.aborted) throw attemptSignal.reason;
         const liveOwner = this.live?.owner;
         const opening = this.client.openSessionEvents(this.sessionId, { signal: attemptSignal, liveOwner });
-        void opening.then(connection => {
-          if (attemptSignal.aborted && connection !== this.connection) void connection.close().catch(() => undefined);
-        }, () => undefined);
-        const connection = await Promise.race([opening, interrupted]);
+        const subscribed = opening.then(connection => {
+          if (attemptSignal.aborted) {
+            void connection.close().catch(() => undefined);
+            throw attemptSignal.reason;
+          }
+          this.connection = connection;
+          this.live?.setPhotoCommandStream(liveOwner, connection.supportsPhotoCommands === true);
+          const metadataAtAdmission = this.metadataRequest;
+          const historyAtAdmission = this.historyRequest;
+          const consuming = this.consume(connection, attemptSignal);
+          // Keep reading even while the snapshot or post-subscription reads stall.
+          void consuming.catch(error => controller.abort(error));
+          return { consuming, metadataAtAdmission, historyAtAdmission };
+        });
+        const [{ consuming, metadataAtAdmission, historyAtAdmission }, bootstrap] = await Promise.race([
+          Promise.all([subscribed, this.hydrate(attemptSignal, subscribed)]), interrupted,
+        ]);
         if (attemptSignal.aborted) throw attemptSignal.reason;
-        this.connection = connection;
-        this.live?.setPhotoCommandStream(liveOwner, connection.supportsPhotoCommands === true);
-        const consuming = this.consume(connection, attemptSignal);
-        // A silent stream can time out while the initial snapshot is still pending.
-        void consuming.catch(error => controller.abort(error));
-        await Promise.race([this.hydrate(connection.supportsBootstrap, attemptSignal), interrupted]);
+        // Response order says nothing about snapshot order. A pre-admission
+        // send may already have superseded metadata, and a newer full refresh
+        // may have replaced the prefix we would have used for the tail.
+        const catchUp = bootstrap ? Promise.all([
+          this.appliedHistoryRequest <= historyAtAdmission &&
+            this.refreshHistory(bootstrap.historyRequest === this.appliedHistoryRequest ? bootstrap.messages : undefined),
+          this.appliedMetadataRequest <= metadataAtAdmission && this.readMetadata(bootstrap.verifyLocation),
+        ]) : this.hydrateLegacy(attemptSignal);
+        await Promise.race([catchUp, interrupted]);
         if (attemptSignal.aborted) throw attemptSignal.reason;
         if (!this.snapshot.session) throw new Error("Session metadata was superseded during startup.");
         this.cachedEntry ??= this.historyCache?.open(this.sessionId, this.toolHistory);

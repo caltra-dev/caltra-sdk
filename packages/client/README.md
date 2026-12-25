@@ -76,8 +76,8 @@ streaming text, expanded tool details, Live credentials and attachment URLs. Rel
 Call `start()` when opening a session, including a restored conversation. The runtime exposes
 `getSnapshot().sendReady` as soon as it starts. Text submission uses the regular authenticated
 HTTP endpoint in parallel with the event stream. The write endpoint checks session access on
-every send. The first transcript page reconciles input and replies accepted before the stream
-opened. `await runtime.start()` still waits for the initial snapshot and metadata. A preflight
+every send. The post-subscription check reconciles input and replies accepted before stream
+admission. `await runtime.start()` waits for the stream and the initial reconciliation. A preflight
 authorization failure throws `CaltraMessageNotSentError`. If `unconfirmedSend` is true, refresh
 the conversation to check delivery before sending again.
 
@@ -88,7 +88,9 @@ For upstream `auth` providers, reuse requires a synchronous `getSessionKey()` th
 The SDK skips cache reads once the token needs refreshing. A remote revocation can briefly leave previously
 authorized messages visible until revalidation detects the denial and clears them.
 
-After connecting to the event stream, the runtime uses the advertised session bootstrap endpoint to load session metadata, the latest 20 messages, and attachment and Live settings in one request. Older servers and custom transports can still load those resources through their separate endpoints. A Live status read that is unavailable at startup can recover independently, while chat and pagination remain usable.
+The runtime opens the event stream and requests the session bootstrap concurrently. Bootstrap publishes session metadata, the latest 20 messages, and attachment and Live settings as soon as they arrive. Consumers can render the transcript when `historyLoaded` becomes true, including while `connection` is still `"connecting"`. Authenticated HTTP sends continue to use `sendReady`.
+
+After subscription, the runtime checks the latest four messages and session state to catch writes between the snapshot and stream admission. An uncertain page boundary or an earlier streaming row triggers one full latest-page read. Older history remains available through pagination. The server exposes no change cursor. An independent edit to an already settled row outside this window requires a normal page refresh. The server persists final answers at completion, so partial text emitted before subscription becomes available with the saved answer. Custom transports without bootstrap and older servers with an unmatched bootstrap route load separate resources after subscription.
 
 Caltra sends a heartbeat comment every 15 seconds. The SDK closes a silent event stream after 45 seconds without receiving any bytes. Heartbeats and partial events both reset the timer. The session runtime reconnects and reads the saved conversation and run status without resending messages. If you use `openSessionEvents` directly, handle a timeout like any other stream error. Proxies should forward heartbeat comments immediately.
 

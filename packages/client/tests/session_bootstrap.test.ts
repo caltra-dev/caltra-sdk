@@ -107,7 +107,9 @@ describe("session bootstrap", () => {
     const user = { ...message, role: "user", text: "Queued input" };
     fixture.bootstrap.mockResolvedValueOnce(Response.json({ ...snapshot, session: { ...session, has_pending_input: true },
       messages: { data: [user], next_cursor: null } }));
-    fixture.metadata.mockResolvedValueOnce(Response.json({ ...session, has_pending_input: false }));
+    fixture.history.mockResolvedValueOnce(Response.json({ data: [user], next_cursor: null }));
+    fixture.metadata.mockResolvedValueOnce(Response.json({ ...session, has_pending_input: true }))
+      .mockResolvedValueOnce(Response.json({ ...session, has_pending_input: false }));
     const runtime = fixture.runtime();
     try {
       await runtime.start();
@@ -121,14 +123,18 @@ describe("session bootstrap", () => {
     } finally { await runtime.stop(); }
   });
 
-  it("posts once through shared authentication before SSE headers, then restores the already finished reply", async () => {
+  it("renders bootstrap and posts once with shared authentication before SSE headers, then catches up", async () => {
     const fixture = new SessionFixture();
     const headers = Promise.withResolvers<void>();
     const code = Promise.withResolvers<string>();
     const authorize = vi.fn(() => code.promise);
     const order: string[] = [];
     const user = { ...message, id: olderId, role: "user", text: "Send now" };
-    fixture.bootstrap.mockResolvedValueOnce(Response.json({ ...snapshot, messages: { data: [user, message], next_cursor: null } }));
+    fixture.bootstrap.mockResolvedValueOnce(Response.json({ ...snapshot, messages: { data: [], next_cursor: null } }));
+    const tail = Promise.withResolvers<Response>();
+    fixture.history.mockReturnValueOnce(tail.promise);
+    fixture.metadata.mockResolvedValueOnce(Response.json({ ...session, is_running: true }))
+      .mockImplementation(async () => Response.json({ ...session, is_running: false, has_pending_input: false }));
     const client = new CaltraClient({ apiUrl: "https://api.example.test", authorizationCodeProvider: authorize, fetch: async (url, init) => {
       if (new URL(String(url)).pathname === `${path}/events`) {
         order.push("opening");
@@ -152,10 +158,18 @@ describe("session bootstrap", () => {
       await vi.waitFor(() => expect(fixture.send).toHaveBeenCalledOnce());
       await send;
       expect(order).toEqual(["opening", "post"]);
-      expect(fixture.bootstrap).not.toHaveBeenCalled();
-      expect(runtime.getSnapshot().messages).toMatchObject([{ id: olderId, text: user.text }]);
+      await vi.waitFor(() => expect(runtime.getSnapshot()).toMatchObject({
+        historyLoaded: true, connection: "connecting", messages: [{ id: olderId, text: user.text }],
+      }));
+      expect(fixture.bootstrap).toHaveBeenCalledOnce();
+      expect(fixture.history).not.toHaveBeenCalled();
       headers.resolve();
+      await vi.waitFor(() => expect(fixture.history).toHaveBeenCalledOnce());
+      expect(runtime.getSnapshot()).toMatchObject({ historyLoaded: true, connection: "connecting" });
+      tail.resolve(Response.json({ data: [user, message], next_cursor: null }));
       await ready;
+      expect(fixture.metadata).toHaveBeenCalledTimes(2);
+      expect(runtime.getSnapshot().session).toMatchObject({ is_running: false, has_pending_input: false });
       expect(order).toEqual(["opening", "post", "stream"]);
       expect(runtime.getSnapshot().messages).toEqual([user, message]);
       expect(fixture.send).toHaveBeenCalledOnce();
@@ -179,7 +193,7 @@ describe("session bootstrap", () => {
     try {
       const ready = runtime.start().catch(() => undefined);
       const sending = runtime.send("Private input");
-      expect(getToken).toHaveBeenCalledTimes(kind === "invalidation" ? 2 : 1);
+      expect(getToken).toHaveBeenCalledTimes(kind === "invalidation" ? 3 : 1);
       if (kind === "invalidation") await client.invalidateToken();
       else if (kind === "stop") await runtime.stop();
       else identity = "replacement";
@@ -190,6 +204,103 @@ describe("session bootstrap", () => {
       await runtime.stop();
       await ready;
     } finally { await runtime.stop(); }
+  });
+
+  it("repairs a completed row and queued state when headers win and bootstrap finishes last", async () => {
+    const fixture = new SessionFixture();
+    const pending = Promise.withResolvers<Response>();
+    fixture.bootstrap.mockReturnValueOnce(pending.promise);
+    const runtime = fixture.runtime();
+    try {
+      const ready = runtime.start();
+      await vi.waitFor(() => expect(fixture.bootstrap).toHaveBeenCalledOnce());
+      // The subscription cannot replay the completion even if the response
+      // carrying a pre-subscription snapshot arrives after stream headers.
+      expect(fixture.history).not.toHaveBeenCalled();
+      pending.resolve(Response.json({ ...snapshot, session: { ...session, is_running: true, has_pending_input: true },
+        messages: { data: [{ ...message, status: "streaming", text: "" }], next_cursor: null } }));
+      fixture.metadata.mockResolvedValueOnce(Response.json({ ...session, is_running: false, has_pending_input: false }));
+      await ready;
+      expect(runtime.getSnapshot()).toMatchObject({ isRunning: false, session: { has_pending_input: false }, messages: [message] });
+      fixture.push({ event: "message.delta", id: "duplicate", data: {
+        session_id: sessionId, message_id: messageId, turn_id: turnId, delta: "Stale delta",
+      } });
+      await new Promise(resolve => setTimeout(resolve, 0));
+      expect(runtime.getSnapshot().messages).toEqual([message]);
+    } finally { await runtime.stop(); }
+  });
+
+  it.each(["stable", "overflow", "streaming", "compaction", "activity"])(
+    "keeps pagination and checks a %s tail boundary", async mode => {
+      const fixture = new SessionFixture();
+      const rows = Array.from({ length: 10 }, (_, index) => ({ ...message, id: crypto.randomUUID(), text: String(index) }));
+      const first = rows[0]!;
+      const baseline = [...rows];
+      if (mode === "streaming") baseline[0] = { ...first, status: "streaming", text: "" };
+      if (mode === "compaction") baseline[0] = { ...first, compaction_status: "in_progress" };
+      if (mode === "activity") baseline[0] = { ...first, turn_activity: {
+        id: turnId, started_at: now, completed_at: null, commentary: "Working",
+      } };
+      const added = Array.from({ length: mode === "overflow" ? 5 : 2 },
+        (_, index) => ({ ...message, id: crypto.randomUUID(), text: `Gap ${index}` }));
+      const current = [...rows, ...added];
+      fixture.bootstrap.mockResolvedValueOnce(Response.json({ ...snapshot, messages: { data: baseline, next_cursor: "older" } }));
+      fixture.history.mockResolvedValueOnce(Response.json({ data: current.slice(-4), next_cursor: "tail-boundary" }));
+      if (mode !== "stable") fixture.history.mockResolvedValueOnce(Response.json({ data: current, next_cursor: "older" }));
+      const runtime = fixture.runtime("count");
+      try {
+        await runtime.start();
+        expect(runtime.getSnapshot().messages).toEqual(current);
+        expect(fixture.history.mock.calls.map(([url]) => url.searchParams.get("limit")))
+          .toEqual(mode === "stable" ? ["4"] : ["4", "20"]);
+        await runtime.loadOlder();
+        expect(fixture.history.mock.calls.at(-1)?.[0].searchParams.get("cursor")).toBe("older");
+        expect(runtime.getSnapshot().messages.map(row => row.id)).toEqual([olderId, ...current.map(row => row.id)]);
+      } finally { await runtime.stop(); }
+    });
+
+  it("clears already displayed history on SSE denial without a synchronous identity key", async () => {
+    const fixture = new SessionFixture();
+    const stream = Promise.withResolvers<Response>();
+    fixture.fetch.mockImplementationOnce(async () => stream.promise);
+    const client = new CaltraClient({ apiUrl: "https://api.example.test", auth: {
+      getSessionToken: async () => "user",
+      exchange: async () => Response.json({
+        client_token: "client", expires_at: new Date(Date.now() + 600_000).toISOString(),
+        refresh_after: new Date(Date.now() + 540_000).toISOString(),
+      }),
+    }, fetch: fixture.fetch });
+    const runtime = client.createSessionRuntime({ sessionId });
+    try {
+      const ready = runtime.start();
+      await vi.waitFor(() => expect(runtime.getSnapshot().historyLoaded).toBe(true));
+      stream.resolve(Response.json({ code: "not_authorized", detail: "Session unavailable", status: 403,
+        retryable: false, title: "Session unavailable", type: "about:blank", request_id: "request" }, { status: 403 }));
+      await expect(ready).rejects.toMatchObject({ status: 403 });
+      expect(runtime.getSnapshot()).toMatchObject({
+        historyLoaded: false, messages: [], session: null, connection: "failed", sendReady: false,
+      });
+    } finally { await runtime.stop(); }
+  });
+
+  it("aborts both reconciliation reads on stop and discards late results", async () => {
+    const fixture = new SessionFixture();
+    const tail = Promise.withResolvers<Response>();
+    const metadata = Promise.withResolvers<Response>();
+    fixture.history.mockReturnValueOnce(tail.promise);
+    fixture.metadata.mockReturnValueOnce(metadata.promise);
+    const runtime = fixture.runtime();
+    const ready = expect(runtime.start()).rejects.toThrow("stopped");
+    await vi.waitFor(() => expect(fixture.history).toHaveBeenCalledOnce());
+    await runtime.stop();
+    await ready;
+    for (const route of [path, `${path}/messages`]) {
+      expect(fixture.fetch.mock.calls[fixture.paths.indexOf(route)]?.[1]?.signal?.aborted).toBe(true);
+    }
+    tail.resolve(Response.json({ data: [], next_cursor: null }));
+    metadata.resolve(Response.json({ ...session, title: "Abandoned" }));
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(runtime.getSnapshot()).toMatchObject({ messages: [message], session });
   });
 
   it("accepts input on the open stream and preserves it and the new run through a stale bootstrap", async () => {
@@ -223,6 +334,8 @@ describe("session bootstrap", () => {
 
   it("reconciles an early send when a failed metadata refresh supersedes a pending legacy startup read", async () => {
     const fixture = new SessionFixture(false);
+    fixture.bootstrap.mockImplementation(async url => Response.json({ statusCode: 404, error: "Not Found",
+      message: `Route GET:${url.pathname}${url.search} not found` }, { status: 404 }));
     const metadata = Promise.withResolvers<Response>();
     fixture.metadata.mockReturnValueOnce(metadata.promise).mockRejectedValueOnce(new Error("Transient metadata failure"))
       .mockResolvedValueOnce(Response.json({ ...session, has_pending_input: true }));
@@ -270,7 +383,9 @@ describe("session bootstrap", () => {
     fixture.bootstrap.mockResolvedValueOnce(Response.json({ ...snapshot, messages: { data: [], next_cursor: null } }))
       .mockResolvedValueOnce(Response.json({ ...snapshot, messages: { data: [user, message], next_cursor: null } }));
     fixture.send.mockResolvedValueOnce(Response.json({ message_id: olderId, turn_id: turnId }));
-    fixture.metadata.mockResolvedValueOnce(Response.json({ ...session, is_running: true }));
+    fixture.history.mockResolvedValueOnce(Response.json({ data: [], next_cursor: null }));
+    fixture.metadata.mockResolvedValueOnce(Response.json(session))
+      .mockResolvedValueOnce(Response.json({ ...session, is_running: true }));
     try {
       await runtime.start();
       await runtime.send(user.text);
@@ -309,12 +424,14 @@ describe("session bootstrap", () => {
     }
   });
 
-  it.each([undefined, "count"] as const)("loads one negotiated snapshot with tool history preference %s", async toolHistory => {
+  it.each([undefined, "count"] as const)("loads one snapshot and a bounded tail with tool history preference %s", async toolHistory => {
     const fixture = new SessionFixture();
     const runtime = fixture.runtime(toolHistory);
     try {
       await runtime.start();
-      expect(fixture.paths.slice(1)).toEqual([`${path}/events`, `${path}/bootstrap`]);
+      expect(fixture.paths.slice(1)).toEqual([`${path}/events`, `${path}/bootstrap`, `${path}/messages`, path]);
+      expect(fixture.history.mock.calls[0]?.[0].searchParams.get("limit")).toBe("4");
+      expect(fixture.history.mock.calls[0]?.[0].searchParams.get("include_tools")).toBe(toolHistory ?? "summary");
       const [input, init] = fixture.fetch.mock.calls[2]!;
       expect(new URL(String(input)).search).toBe(`?include_tools=${toolHistory ?? "summary"}`);
       const headers = new Headers(init?.headers);
@@ -334,7 +451,7 @@ describe("session bootstrap", () => {
       expect(runtime.live?.getSnapshot()).toMatchObject({ enabled: true, transport: "relay", video: "off", model: live.model });
 
       await runtime.loadOlder();
-      expect(fixture.history.mock.calls[0]?.[0].searchParams.get("cursor")).toBe("older");
+      expect(fixture.history.mock.calls[1]?.[0].searchParams.get("cursor")).toBe("older");
       expect(new Headers(fixture.fetch.mock.calls[fixture.paths.indexOf(`${path}/messages`)]?.[1]?.headers).get("accept"))
         .toContain("application/vnd.caltra.turn-activity-details+json");
       expect(runtime.getSnapshot().messages.map(item => item.id)).toEqual([olderId, messageId]);
@@ -395,7 +512,7 @@ describe("session bootstrap", () => {
       await vi.waitFor(() => expect(fixture.paths).toContain(`${path}/attachments`));
       metadata.resolve(Response.json(session));
       await ready;
-      expect(fixture.bootstrap).toHaveBeenCalledTimes(mode === "absent" ? 0 : 1);
+      expect(fixture.bootstrap).toHaveBeenCalledTimes(1);
       expect(fixture.history).toHaveBeenCalledOnce();
       expect(fixture.metadata).toHaveBeenCalledOnce();
       expect(fixture.readLive).toHaveBeenCalledOnce();
@@ -427,7 +544,7 @@ describe("session bootstrap", () => {
     try {
       await runtime.start();
       expect(runtime.getSnapshot()).toMatchObject({ connection: "connected", historyLoaded: true, messages: [message] });
-      await vi.waitFor(() => expect(fixture.paths.slice(1)).toEqual([`${path}/events`, `${path}/bootstrap`, `${path}/live`]));
+      await vi.waitFor(() => expect(fixture.readLive).toHaveBeenCalledOnce());
       await runtime.send("Chat during recovery");
       expect(fixture.send).toHaveBeenCalledOnce();
       pending.resolve(Response.json(live));
@@ -508,6 +625,7 @@ describe("session bootstrap", () => {
   it("discards responses from before a stop and reconnect", async () => {
     const fixture = new SessionFixture();
     const previous = Promise.withResolvers<Response>();
+    fixture.metadata.mockResolvedValueOnce(Response.json({ ...session, title: "Reconnected" }));
     fixture.bootstrap.mockReturnValueOnce(previous.promise).mockImplementation(async () => Response.json({ ...snapshot,
       session: { ...session, title: "Reconnected" }, live: { ...live, enabled: false } }));
     const runtime = fixture.runtime();
@@ -520,7 +638,7 @@ describe("session bootstrap", () => {
       await new Promise(resolve => setTimeout(resolve, 0));
       expect(runtime.getSnapshot().session?.title).toBe("Reconnected");
       expect(runtime.live?.getSnapshot().enabled).toBe(false);
-      expect(fixture.paths.slice(1)).toEqual([`${path}/events`, `${path}/bootstrap`, `${path}/events`, `${path}/bootstrap`]);
+      expect(fixture.paths.slice(1)).toEqual([`${path}/events`, `${path}/bootstrap`, `${path}/events`, `${path}/bootstrap`, `${path}/messages`, path]);
     } finally { await runtime.stop(); }
   });
 });

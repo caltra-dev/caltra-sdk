@@ -14,15 +14,21 @@ const session: CaltraSession = {
 class HistoryFixture {
   readonly history = vi.fn(async (_id: string, _input?: { cursor?: string }): Promise<CaltraPage<CaltraSessionMessage>> =>
     ({ data: [], next_cursor: null }));
+  private current: CaltraPage<CaltraSessionMessage> = { data: [], next_cursor: null };
   private nextEvent?: (event: CaltraSessionEvent | undefined) => void;
   readonly bootstrap = vi.fn(async () => this.response([], null));
   readonly metadata = vi.fn(async () => session);
   readonly send = vi.fn(async (): Promise<{ message_id: string }> => ({ message_id: "accepted" }));
   readonly invalidateToken = vi.fn(async () => this.cache.clear());
   readonly transport = {
-    getSessionBootstrap: this.bootstrap,
+    getSessionBootstrap: async () => {
+      const result = await this.bootstrap();
+      this.current = result.messages;
+      return result;
+    },
     getSessionById: this.metadata,
-    listSessionMessages: this.history,
+    listSessionMessages: async (id: string, input?: { limit?: number; cursor?: string }) =>
+      input?.limit === 4 ? this.current : this.history(id, input),
     listSessionToolSummaries: async () => ({ data: [] }),
     sendMessage: this.send,
     cancelSession: async () => ({ turn_id: null }),
@@ -176,6 +182,7 @@ describe("restoring session history", () => {
     await fixture.seed();
     const bootstrap = Promise.withResolvers<ReturnType<HistoryFixture["response"]>>();
     fixture.bootstrap.mockReturnValueOnce(bootstrap.promise);
+    fixture.metadata.mockClear();
     fixture.send.mockRejectedValueOnce(fixture.denial(403));
     const runtime = fixture.runtime();
     try {

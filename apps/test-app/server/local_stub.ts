@@ -71,6 +71,7 @@ export class LocalStub {
     }
     if (suffix === "/messages" && request.method === "GET") {
       return json(await this.historyPage(client, id, {
+        ...(url.searchParams.has("limit") ? { limit: Number(url.searchParams.get("limit")) } : {}),
         ...(url.searchParams.has("cursor") ? { cursor: url.searchParams.get("cursor")! } : {}),
         ...(url.searchParams.get("include_tools") === "count" ? { tools: "count" as const } : {}),
       }, request.headers.accept));
