@@ -69,6 +69,13 @@ test("switching back restores history and reading position while chat refreshes"
   await expect(viewport.getByText(questionText, { exact: true })).toBeVisible();
   await expect(anchor).toHaveCount(0);
 
+  // The tail must see the same saved row as the returning bootstrap.
+  await page.route(url => url.pathname === bootstrapPath.replace("/bootstrap", "/messages") && url.searchParams.get("limit") === "4", async route => {
+    const response = await route.fetch();
+    const tail = await response.json();
+    tail.data = [...tail.data.slice(1), newMessage];
+    await route.fulfill({ response, json: tail });
+  }, { times: 1 });
   const release = await holdBootstrap(page, async route => {
     const response = await route.fetch();
     expect(response.ok()).toBe(true);

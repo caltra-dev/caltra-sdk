@@ -198,7 +198,7 @@ export class CaltraClient {
   ): Promise<CaltraPage<CaltraSessionMessage>> {
     const list = (tools: "count" | "summary") => this.sessionRead(sessionId, () => this.getPage(
       `/sessions/${encodeURIComponent(sessionId)}/messages?include_tools=${tools}&include_reasoning_metadata=true&include_attachments=true`,
-      input, PageSchema(MessageSchema), { headers: { accept: transcriptAccept } }));
+      input, PageSchema(MessageSchema), { signal: input.signal, headers: { accept: transcriptAccept } }));
     if (input.tools !== "count" || this.countHistoryUnsupported) return await list("summary");
     try { return await list("count"); }
     catch (error) {
@@ -284,9 +284,9 @@ export class CaltraClient {
     return new CaltraSessionEventConnection(response);
   }
 
-  async getSessionById(sessionId: string): Promise<CaltraSession> {
+  async getSessionById(sessionId: string, signal?: AbortSignal): Promise<CaltraSession> {
     return await this.sessionRead(sessionId, () => this.request(`/sessions/${encodeURIComponent(sessionId)}`, SessionSchema, {
-      method: "GET", headers: { accept: `application/json, ${pendingInputAccept}` },
+      method: "GET", signal, headers: { accept: `application/json, ${pendingInputAccept}` },
     }), session => session);
   }
 
@@ -303,7 +303,7 @@ export class CaltraClient {
     }
   }
 
-  /** Loads the first transcript page and session capabilities after the event stream is established. */
+  /** Loads the first transcript page and session capabilities independently of event stream admission. */
   async getSessionBootstrap(sessionId: string, tools: "count" | "summary", signal?: AbortSignal) {
     return await this.sessionRead(sessionId, () => this.loadBootstrap(sessionId, tools, signal), data => data?.session);
   }
@@ -316,7 +316,7 @@ export class CaltraClient {
     });
     if (!response.ok) {
       if (response.status === 404) {
-        // A rolling rollback can pair an advertised stream with an older HTTP server.
+        // Startup probes bootstrap in parallel with the stream, including during server rollbacks.
         // Only Fastify's unmatched route response proves the route itself is absent.
         const unmatched = z.object({ statusCode: z.literal(404), error: z.literal("Not Found"),
           message: z.literal(`Route GET:/client/v1${path} not found`) }).strict();
@@ -487,9 +487,9 @@ export class CaltraClient {
       { method: "POST", headers: { "content-type": audio.type }, body: audio, signal });
   }
 
-  async getAttachmentSettings(sessionId: string) {
+  async getAttachmentSettings(sessionId: string, signal?: AbortSignal) {
     return this.request(`/sessions/${encodeURIComponent(sessionId)}/attachments`, AttachmentSettingsSchema, {
-      headers: { accept: `application/json, ${photoLocationAccept}` },
+      signal, headers: { accept: `application/json, ${photoLocationAccept}` },
     });
   }
 

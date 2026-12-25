@@ -69,13 +69,16 @@ test("loads the saved chat through bootstrap and fetches tools only on expansion
     if (suffix === "/tools/list" || suffix.includes("/tools/")) toolReads.push(suffix);
   });
 
-  const [events, bootstrap] = await Promise.all([
+  const [events, bootstrap, tail] = await Promise.all([
     page.waitForResponse(response => new URL(response.url()).pathname === `${sessionPath}/events`),
     page.waitForResponse(response => new URL(response.url()).pathname === `${sessionPath}/bootstrap`),
+    page.waitForResponse(response => new URL(response.url()).pathname === `${sessionPath}/messages`),
     page.goto(`/?session=${sessionId}`),
   ]);
   expect(events.headers()["x-caltra-session-bootstrap"]).toBe("1");
   expect(bootstrap.ok()).toBe(true);
+  expect(new URL(tail.url()).searchParams.get("limit")).toBe("4");
+  expect((await tail.json()).data).toHaveLength(4);
   expect(new URL(bootstrap.url()).searchParams.get("include_tools")).toBe("count");
   const payload = await bootstrap.json();
   expect(payload).toMatchObject({
@@ -93,7 +96,7 @@ test("loads the saved chat through bootstrap and fetches tools only on expansion
   const messages = page.locator("[data-slot=aui_thread-viewport] [data-role]");
   await expect(messages).toHaveCount(20);
   await expect(page.getByRole("textbox", { name: "Message input", exact: true })).toBeEnabled();
-  expect(sessionReads).toEqual(["/events", "/bootstrap"]);
+  expect(sessionReads).toEqual(["/events", "/bootstrap", "/messages", ""]);
   expect(toolReads).toEqual([]);
 
   const echo = messages.filter({ hasText: /Saved message 58\b/ });
@@ -108,7 +111,7 @@ test("loads the saved chat through bootstrap and fetches tools only on expansion
   await tool.click();
   await expect(echo.getByText(/Lazy details loaded/)).toBeVisible();
   expect(toolReads).toEqual(["/tools/list", `/messages/${echoMessageId}/tools/saved-tool-57`]);
-  expect(sessionReads).toEqual(["/events", "/bootstrap"]);
+  expect(sessionReads).toEqual(["/events", "/bootstrap", "/messages", ""]);
 
   const [earlier] = await Promise.all([
     page.waitForRequest(request => new URL(request.url()).pathname === `${sessionPath}/messages`),
@@ -116,10 +119,10 @@ test("loads the saved chat through bootstrap and fetches tools only on expansion
   ]);
   expect(new URL(earlier.url()).searchParams.get("cursor")).toBe(payload.messages.next_cursor);
   await expect(messages).toHaveCount(40);
-  expect(sessionReads).toEqual(["/events", "/bootstrap", "/messages"]);
+  expect(sessionReads).toEqual(["/events", "/bootstrap", "/messages", "", "/messages"]);
 });
 
-test("submits before event headers and restores a completed reply from the first saved page", async ({ page }) => {
+test("submits before event headers and restores a completed reply from the post-subscription tail", async ({ page }) => {
   test.skip(process.env.CALTRA_DEMO_MODE !== "stub", "Exercises only the isolated demo server.");
   await page.goto(`/?session=${sessionId}`);
   await page.getByRole("button", { name: "Chats", exact: true }).click();
@@ -140,6 +143,7 @@ test("submits before event headers and restores a completed reply from the first
   try {
     await page.reload();
     await expect.poll(() => streamPending).toBe(true);
+    await expect(page.getByRole("button", { name: "Start Live", exact: true })).toBeVisible();
     const input = page.getByRole("textbox", { name: "Message input", exact: true });
     const text = "/tools";
     await input.fill(text);
@@ -168,6 +172,46 @@ test("submits before event headers and restores a completed reply from the first
     expect(posts).toEqual([text]);
   } finally { gate.resolve(); }
 });
+
+for (const width of [390, 1280]) {
+  test(`renders a saved transcript before stream admission and keeps its position during catch-up at ${width}px`, async ({ page }) => {
+    test.skip(process.env.CALTRA_DEMO_MODE !== "stub", "Uses the local stub transcript.");
+    await page.setViewportSize({ width, height: 800 });
+    const admission = Promise.withResolvers<void>();
+    const tail = Promise.withResolvers<void>();
+    await page.route(`**/sessions/${sessionId}/events?*`, async route => {
+      await admission.promise;
+      await route.continue();
+    });
+    await page.route(`**/sessions/${sessionId}/messages?*`, async route => {
+      await tail.promise;
+      await route.continue();
+    });
+    const latestUser = page.locator("[data-role=user]").last();
+    const offset = () => latestUser.evaluate(element => element.getBoundingClientRect().top -
+      element.closest("[data-slot=aui_thread-viewport]")!.getBoundingClientRect().top);
+    try {
+      await page.goto(`/?session=${sessionId}`);
+      await expect(page.locator("[data-slot=aui_thread-viewport] [data-role]")).toHaveCount(20);
+      await expect(latestUser).toBeInViewport();
+      const input = page.getByRole("textbox", { name: "Message input", exact: true });
+      await input.fill("Keep my draft");
+      const position = await offset();
+      const checking = page.waitForRequest(request => new URL(request.url()).pathname === `${sessionPath}/messages`);
+      admission.resolve();
+      await checking;
+      await expect(latestUser).toBeInViewport();
+      expect(Math.abs(await offset() - position)).toBeLessThan(3);
+      const caughtUp = page.waitForResponse(response => new URL(response.url()).pathname === `${sessionPath}/messages`);
+      tail.resolve();
+      await caughtUp;
+      await expect(page.getByRole("button", { name: "Start Live", exact: true })).toBeVisible();
+      await expect(input).toHaveValue("Keep my draft");
+      await expect(input).toBeFocused();
+      expect(Math.abs(await offset() - position)).toBeLessThan(3);
+    } finally { admission.resolve(); tail.resolve(); }
+  });
+}
 
 for (const { width, saved } of [{ width: 390, saved: true }, { width: 1280, saved: true }, { width: 390, saved: false }, { width: 1280, saved: false }]) {
   test(`sends from a cold composer and keeps the new turn anchored through ${saved ? "saved" : "empty"} bootstrap at ${width}px`, async ({ page }) => {

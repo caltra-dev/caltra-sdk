@@ -55,6 +55,7 @@ export interface CaltraPageInput {
 }
 
 export interface CaltraSessionHistoryInput extends CaltraPageInput {
+  signal?: AbortSignal;
   tools?: "count" | "summary";
 }
 
