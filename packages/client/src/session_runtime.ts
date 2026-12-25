@@ -270,7 +270,7 @@ export class CaltraSessionRuntime {
     try {
       const page = baseline && signal
         ? await this.readStartupTail(baseline, signal)
-        : await this.listHistory(undefined, this.pageSize, signal);
+        : await this.listHistory();
       if (generation !== this.generation || signal?.aborted) return false;
       const history = this.reconcileHistory(page, request, reasoningAtRequest);
       if (!history) return false;

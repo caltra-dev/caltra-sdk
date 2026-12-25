@@ -26,7 +26,8 @@ The caller starts and stops the Caltra runtime. Multiple adapters or chats may o
 
 Composer send readiness follows the active session independently of SSE and
 `thread.isLoading`. A text message goes directly to the authenticated REST endpoint.
-Caller `initializing` and pending attachment uploads still block submission.
+Caller `initializing` and pending attachment uploads still block submission. Saved messages
+render as soon as the transcript arrives, while `initializing` defers the initial empty welcome.
 A definite rejection or authentication failure before dispatch restores the draft.
 An uncertain delivery leaves the decision to the caller.
 

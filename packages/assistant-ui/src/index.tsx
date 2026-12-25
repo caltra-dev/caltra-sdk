@@ -15,7 +15,7 @@ import { CaltraAttachmentAdapter } from "./attachment_adapter.js";
 import { defaultPhotoLongEdge, type CaltraPhotoUploadOptions } from "./photo_upload.js";
 /** Maps an already-started Caltra session runtime into assistant-ui. Never starts or stops it. */
 export interface AssistantUiRuntimeOptions {
-  /** Hold the initial conversation skeleton while caller-owned controls initialize. */
+  /** Disable submission and defer the empty welcome while caller-owned controls initialize. */
   initializing?: boolean;
   /** Surface submitted answers as a data part while the host manages open questions separately. */
   questionParts?: boolean;
@@ -75,8 +75,9 @@ export function useAssistantUiRuntime(store: CaltraSessionRuntime, { getContext,
   const messageRepository = useMemo(() => projection.repository(snapshot.messages, hasActiveReply),
     [projection, snapshot.messages, hasActiveReply]);
   const runtime = useExternalStoreRuntime<ThreadMessage>({
-    // A restored transcript can render while fresh permissions and composer controls load.
-    isLoading: !snapshot.historyLoaded || snapshot.session === null || (initializing && !store.restoredHistory),
+    // Let the viewport initialize against the transcript as soon as it arrives.
+    // Composer controls can still be loading when the first row is measured.
+    isLoading: !snapshot.historyLoaded || snapshot.session === null || (initializing && !store.restoredHistory && snapshot.messages.length === 0),
     isRunning: snapshot.isRunning,
     hasEarlier: snapshot.hasOlderMessages,
     // Caltra owns cursors/errors; assistant-ui owns loading state and prepend anchoring.

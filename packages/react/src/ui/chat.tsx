@@ -72,7 +72,7 @@ export type CaltraChatSource =
   | { runtime: CaltraSessionRuntime; client?: never; sessionId?: never };
 
 export interface CaltraChatPresentationProps {
-  /** Keep the initial transcript skeleton until caller-owned composer controls are ready. */
+  /** Block submission and defer the empty welcome while caller-owned controls initialize. */
   initializing?: boolean;
   /** Native presentation locale; explicit labels take precedence. */
   locale?: ThreadLocale;

@@ -15,10 +15,10 @@ interface ApiHarness {
   releaseHistory: () => void;
 }
 
-async function installApiHarness(page: Page, delayedHistory = false, historyCount = 1, keepEventsOpen = false, toolCalls: object[] = []): Promise<ApiHarness> {
-  if (keepEventsOpen) {
-    // A finite route.fulfill body closes SSE and intentionally triggers runtime recovery.
-    // Keep this transport open so appearance tests measure only appearance changes.
+async function installApiHarness(page: Page, delayedHistory = false, historyCount = 1, toolCalls: object[] = []): Promise<ApiHarness> {
+  if (delayedHistory) {
+    // A finite response closes the stream before the legacy history read. Keep
+    // the subscription alive through the saved transcript and appearance checks.
     await page.addInitScript(() => {
       const fetch = window.fetch.bind(window);
       window.fetch = (input, init) => {
@@ -93,6 +93,14 @@ async function installApiHarness(page: Page, delayedHistory = false, historyCoun
 
     if (request.method() === "GET" && url.pathname === `/client/v1/sessions/${sessionId}`) {
       await json(route, createdSession());
+      return;
+    }
+
+    if (request.method() === "GET" && url.pathname === `/client/v1/sessions/${sessionId}/bootstrap`) {
+      // Model an older Fastify API. Only an unmatched route permits the SDK
+      // to fall back to individual resources after stream subscription.
+      await route.fulfill({ status: 404, json: { statusCode: 404, error: "Not Found",
+        message: `Route GET:${url.pathname}${url.search} not found` } });
       return;
     }
 
@@ -350,7 +358,7 @@ for (const viewport of [{ width: 360, height: 800 }, { width: 1280, height: 900 
   test(`switches palettes and modes without resetting history, draft or scroll at ${viewport.width}px`, async ({ page }) => {
     await page.setViewportSize(viewport);
     await page.emulateMedia({ colorScheme: "dark" });
-    const api = await installApiHarness(page, true, 40, true);
+    const api = await installApiHarness(page, true, 40);
     let historyRequests = 0;
     page.on("request", request => { if (new URL(request.url()).pathname.endsWith("/messages")) historyRequests++; });
     await page.goto("/");
@@ -419,7 +427,7 @@ for (const viewport of [{ width: 360, height: 800 }, { width: 1280, height: 900 
 
 test("copy shows a checkmark for three seconds, resets on repeated copy, and copies text", async ({ page, context }) => {
   await context.grantPermissions(["clipboard-read", "clipboard-write"]);
-  const api = await installApiHarness(page, true, 1, true);
+  const api = await installApiHarness(page, true);
   await page.goto("/"); await startCreate(page); api.releaseCreate(); api.releaseHistory();
   // The native assistant-ui copy action keeps its accessible name and marks the copied state.
   const copy = page.locator("[data-role=assistant]").getByRole("button", { name: "Copy", exact: true });
@@ -440,7 +448,7 @@ test("copy shows a checkmark for three seconds, resets on repeated copy, and cop
 
 for (const width of [360, 1280]) test(`upstream tool fallback exposes arguments/results/errors without horizontal overflow at ${width}px`, async ({ page }) => {
   await page.setViewportSize({ width, height: 900 });
-  const api = await installApiHarness(page, true, 1, true, [
+  const api = await installApiHarness(page, true, 1, [
     { id: "echo", name: "demo.echo", arguments: { text: "hello" }, status: "completed", result: { text: "hello" } },
     { id: "fail", name: "demo.fail", arguments: {}, status: "failed", result: { message: "Intentional demo failure", detail: "x".repeat(500) } },
     { id: "running", name: "records.read", arguments: { recordId: "demo" }, status: "running" },
