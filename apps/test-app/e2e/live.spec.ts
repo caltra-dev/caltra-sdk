@@ -125,11 +125,12 @@ for (const view of ["embedded", "expanded", "fullscreen"] as const) test(`captur
       } }));
     };
   });
+  const attachments = { enabled: true, photo_location_enabled: true };
   await page.route("**/sessions/*/bootstrap?*", async route => {
     const response = await route.fetch();
     const bootstrap = await response.json();
     expect(route.request().headers().accept).toContain("application/vnd.caltra.photo-location.v1+json");
-    await route.fulfill({ response, json: { ...bootstrap, attachments: { enabled: true, photo_location_enabled: true } } });
+    await route.fulfill({ response, json: { ...bootstrap, attachments } });
   });
   await page.route("**/live", async route => {
     if (route.request().method() !== "GET" || !photo) return route.continue();
@@ -141,6 +142,11 @@ for (const view of ["embedded", "expanded", "fullscreen"] as const) test(`captur
     return route.fulfill({ response, json: { ...view, connection: { ...view.connection, photo_capture: pending } } });
   });
   await page.route("**/sessions/*/attachments", async route => {
+    if (route.request().method() === "GET") {
+      // Confirm location support on the same contract after stream admission.
+      expect(route.request().headers().accept).toContain("application/vnd.caltra.photo-location.v1+json");
+      return route.fulfill({ json: attachments });
+    }
     if (route.request().method() !== "POST") return route.continue();
     stages++;
     const { photo_location, ...input } = route.request().postDataJSON();

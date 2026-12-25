@@ -34,7 +34,8 @@ uses authenticated HTTP while events connect and history loads. The first submit
 the skeleton. Saved history loads above it. Focus and the next draft survive that update.
 Attachments and Live appear when the session reports the relevant capabilities.
 Pass `initializing` while caller-owned controls are required for sending. It keeps the input
-editable and blocks submission until you clear it. A blocked Enter or click leaves the text
+editable and blocks submission until you clear it. Saved messages appear as soon as the transcript arrives.
+An empty chat keeps its loading state until the controls are ready. A blocked Enter or click leaves the text
 in the composer. If delivery is uncertain, refresh the conversation before sending again.
 The native composer is centered
 for a confirmed empty conversation and docked for an existing transcript. Bootstrap integrations may render

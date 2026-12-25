@@ -62,7 +62,9 @@ describe("CaltraChat", () => {
     if (first === "history") await resolveMetadata();
     else await f.resolve("Saved history");
     await act(async () => { await ready; });
-    expect(screen.queryByText("Saved history")).toBeNull();
+    expect(screen.getByText("Saved history")).toBeTruthy();
+    expect(screen.queryByText("Loading conversation")).toBeNull();
+    expect(screen.getByRole<HTMLButtonElement>("button", { name: "Send message" }).disabled).toBe(true);
     expect(screen.getByRole("textbox")).toBe(input);
     fireEvent.keyDown(input, { key: "Enter" });
     expect(f.client.sendMessage).not.toHaveBeenCalled();
@@ -301,6 +303,18 @@ describe("CaltraChat", () => {
     expect(screen.queryByText("How can I help you today?")).toBeNull();
     await f.resolve();
     expect(screen.getByText("How can I help you today?")).toBeTruthy();
+  });
+
+  it("defers the empty welcome until composer controls are ready", async () => {
+    const f = fixture();
+    const view = render(<CaltraChat client={f.client as never} sessionId="fresh" initializing />);
+    await f.resolve();
+    expect(screen.getByText("Loading conversation")).toBeTruthy();
+    expect(screen.queryByText("How can I help you today?")).toBeNull();
+    const input = screen.getByRole("textbox");
+    view.rerender(<CaltraChat client={f.client as never} sessionId="fresh" />);
+    expect(screen.getByText("How can I help you today?")).toBeTruthy();
+    expect(screen.getByRole("textbox")).toBe(input);
   });
 
   it("preserves runtime and draft on theme, label and visibility changes", async () => {
