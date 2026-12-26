@@ -9,7 +9,8 @@ export type CaltraAgentCapability = "attachments" | "browser" | "session_questio
 
 export interface CaltraAgentLookup {
   workspaceId: string;
-  owner: { tenantUserExternalId: string };
+  owner: { tenantUserExternalId: string; agentIdentityExternalId?: never }
+    | { agentIdentityExternalId: string; tenantUserExternalId?: never };
   syncName?: string;
   instructions?: string;
   /** Synchronizes capabilities when provided; omit to preserve UI settings, or pass [] to disable all. */
@@ -23,7 +24,7 @@ export interface CaltraAgentCreateIfMissing extends CaltraAgentLookup {
 }
 export interface CaltraServerAgent { id: string; name: string }
 
-/** Resolves a user's hosted agent independently of agent_identity profiles. */
+/** Resolves hosted agents owned by a tenant user or a workspace agent identity. */
 export class CaltraAgentsClient {
   constructor(private readonly apiKey: string, private readonly apiUrl: string, private readonly fetchImplementation: typeof fetch) {}
   /** Requires agents:provision; returns eligible public models without provider credentials. */
@@ -46,10 +47,22 @@ export class CaltraAgentsClient {
   async get(input: CaltraAgentLookup): Promise<CaltraServerAgent | null>;
   async get(input: CaltraAgentLookup | CaltraAgentCreateIfMissing): Promise<CaltraServerAgent | null> {
     const createIfMissing = "createIfMissing" in input ? input.createIfMissing : undefined;
+    if (input.owner.agentIdentityExternalId !== undefined && input.owner.tenantUserExternalId !== undefined) {
+      throw new TypeError("Choose either a tenant user or an agent identity as the agent owner.");
+    }
     const response = await this.fetchImplementation(`${this.apiUrl}/server/v1/workspaces/${encodeURIComponent(input.workspaceId)}/agents/get`, {
       method: "POST", headers: { authorization: `Bearer ${this.apiKey}`, "content-type": "application/json" },
-      body: JSON.stringify({ ...(input.capabilityLoading !== undefined ? {capability_loading:input.capabilityLoading} : {}), ...(input.capabilities !== undefined ? { capabilities: input.capabilities } : {}), ...(input.externalId !== undefined ? { external_id: input.externalId } : {}), ...(input.instructions !== undefined ? { instructions: input.instructions } : {}), owner: { tenant_user_external_id: input.owner.tenantUserExternalId },
-        ...(createIfMissing ? { create_if_missing: createIfMissing } : {}), ...(input.syncName ? { sync_name: input.syncName } : {}) }),
+      body: JSON.stringify({
+        capability_loading: input.capabilityLoading,
+        capabilities: input.capabilities,
+        external_id: input.externalId,
+        instructions: input.instructions,
+        owner: input.owner.agentIdentityExternalId !== undefined
+          ? { agent_identity_external_id: input.owner.agentIdentityExternalId }
+          : { tenant_user_external_id: input.owner.tenantUserExternalId },
+        create_if_missing: createIfMissing ? { name: createIfMissing.name } : undefined,
+        ...(input.syncName ? { sync_name: input.syncName } : {}),
+      }),
     });
     if (!response.ok) {
       const error = await CaltraServerError.fromResponse(response);

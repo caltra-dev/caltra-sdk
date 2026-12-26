@@ -61,7 +61,7 @@ export interface CaltraAgentIdentityLookup {
   /** Explicitly synchronize names on every lookup, including an existing personal hosted agent. */
   syncNames?: { agentIdentity: string; hostedAgent: string };
   externalId: string;
-  owner: { tenantUserExternalId: string };
+  owner: { tenantUserExternalId: string; system?: never } | { system: true; tenantUserExternalId?: never };
   workspaceId: string;
 }
 

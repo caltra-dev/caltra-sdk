@@ -2,6 +2,94 @@
 
 The server-only Caltra SDK. Keep its API key in trusted backend code and never ship it to a browser.
 
+## Server sessions
+
+Use an environment server key with `agents:provision` for the workspace. An existing
+hosted agent owned by a workspace identity is enough to start a conversation.
+
+```ts
+import { CaltraServerClient } from "@caltra/server";
+
+const client = new CaltraServerClient({ apiKey: config.caltraApiKey });
+const session = await client.sessions.get({
+  workspaceId,
+  agentId,
+  externalId: "support:ticket-123",
+});
+const result = await session.run({ text: "Summarize the support request." });
+console.log(result.text);
+```
+
+Authorize the caller in your application before resolving a session. Choose a stable
+`externalId` for each conversation within a workspace and agent. Calling `get`
+again resolves the same session with refreshed metadata, including `id`, `workspaceId`,
+`organizationId`, `principalId` and `status`. Closed sessions support history reads.
+
+### Submit now and wait later
+
+```ts
+// Store this UUID alongside the input before sending so a network retry can reuse it.
+const input = { text: "Which question is still open?", requestId: crypto.randomUUID() };
+const turn = await session.send(input);
+const answer = await turn.wait({ timeoutMs: 60_000, pollIntervalMs: 1_000 });
+
+// In another process, resolve the same session and load the saved turn ID.
+const saved = await session.turns.get(turn.id);
+const sameAnswer = await saved.wait();
+
+const page = await session.messages.list({ limit: 25 });
+if (page.nextCursor) {
+  const older = await session.messages.list({ cursor: page.nextCursor, limit: 25 });
+}
+```
+
+`send` returns the acknowledged turn ID, session ID, message ID and request ID.
+Reusing a request UUID with the same text in the same session returns the same
+submission. Omit it to generate a fresh UUID on each call. A session accepts one new
+turn at a time. A concurrent submission raises `CaltraServerError` with code
+`turn_in_progress` (HTTP 409). Use independent sessions for concurrent runs.
+
+`wait` polls the submitted turn ID directly. A completed result contains `id`,
+`sessionId`, `status` and `text`, the visible text of the last completed assistant
+message or `null` when absent. Failed and cancelled turns throw `CaltraTurnError`
+with `turnId`, `sessionId` and `status`. Transcript pages contain `data` in chronological
+order. Use `nextCursor` for older messages until it is `null`.
+
+Both `run` and `wait` accept `timeoutMs` (default 120,000), `pollIntervalMs` (default
+1,000) and an optional `signal`. The deadline for `run` includes submission. An abort
+or a local `TimeoutError` stops waiting while the remote turn can continue. Resume
+with the saved turn ID, or retry with the same request ID if the submission response
+was lost.
+
+### Provision a workspace-owned agent
+
+To create a workspace identity, the key also needs `agent-identities:provision`.
+Use `createIfMissing` to opt into provisioning. Omit it for lookup only.
+
+```ts
+const identity = await client.agentIdentities.get({
+  workspaceId,
+  owner: { system: true },
+  externalId: "support",
+  createIfMissing: { name: "Support", instructions: "Help resolve support tickets." },
+});
+const agent = await client.agents.get({
+  workspaceId,
+  owner: { agentIdentityExternalId: identity.externalId },
+  externalId: "triage",
+  createIfMissing: { name: "Triage" },
+});
+const agentId = agent.id;
+```
+
+The [runnable smoke example](https://github.com/caltra-dev/caltra-sdk/blob/main/packages/server/examples/session.ts) provisions or reuses one test
+identity and hosted agent, opens a new session and runs two model turns. Use a
+dedicated test workspace with a configured model. After building the server
+package, supply `CALTRA_API_URL`, `CALTRA_API_KEY` and `CALTRA_WORKSPACE_ID` through your
+server environment and run `CALTRA_PROVISION_SMOKE=true node packages/server/examples/session.ts`
+from the repository root on Node 24+. The example prints only the session and turn
+IDs on success.
+
 ### Live voice settings (development preview)
 
 An environment key with `agents:provision` can configure a hosted runtime's Live model independently of its reasoning model:

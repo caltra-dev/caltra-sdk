@@ -24,3 +24,7 @@ export type { CaltraAgentModelChoice, CaltraAgentModelPolicy, CaltraAgentModelPo
 
 export { CaltraCapabilitySettingsClient } from "./capability_settings.js";
 export type { CaltraCapabilityLoadingMode, CaltraCapabilitySettingsTarget, CaltraCapabilitySettingsChange, CaltraCapabilitySettingsRead, CaltraCapabilitySettingsUpdate, CaltraCapabilitySettingsChoice } from "./capability_settings.js";
+
+export { CaltraSessionsClient, type CaltraSessionTarget } from "./sessions/client.js";
+export { CaltraServerSession, type CaltraMessageListOptions, type CaltraMessagePage, type CaltraSendInput, type CaltraSessionMetadata } from "./sessions/session.js";
+export { CaltraTurnError, type CaltraTurnResult, type CaltraTurnSnapshot, type CaltraWaitOptions } from "./sessions/turn.js";

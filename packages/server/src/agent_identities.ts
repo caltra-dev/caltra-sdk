@@ -12,7 +12,7 @@ const AgentIdentitySchema = z.object({
   name: z.string().min(1).max(160),
 }).strict();
 
-/** Resolves and provisions stable tenant-user-owned agent_identities through the server API. */
+/** Resolves and provisions identities owned by a tenant user or by the workspace. */
 export class CaltraAgentIdentitiesClient {
   constructor(
     private readonly apiKey: string,
@@ -24,6 +24,9 @@ export class CaltraAgentIdentitiesClient {
   async get(input: CaltraAgentIdentityLookup): Promise<CaltraServerAgentIdentity | null>;
   async get(input: CaltraAgentIdentityLookup | CaltraAgentIdentityCreateIfMissing): Promise<CaltraServerAgentIdentity | null> {
     const createIfMissing = "createIfMissing" in input ? input.createIfMissing : undefined;
+    if (input.owner.system !== undefined && input.owner.tenantUserExternalId !== undefined) {
+      throw new TypeError("Choose either a tenant user or the workspace as the identity owner.");
+    }
     const headers = new Headers({ "content-type": "application/json" });
     headers.set("authorization", `Bearer ${this.apiKey}`);
     const response = await this.fetchImplementation(
@@ -42,7 +45,9 @@ export class CaltraAgentIdentitiesClient {
             },
           } : {}),
           external_id: input.externalId,
-          owner: { tenant_user_external_id: input.owner.tenantUserExternalId },
+          owner: input.owner.system !== undefined
+            ? { system: input.owner.system }
+            : { tenant_user_external_id: input.owner.tenantUserExternalId },
         }),
         headers,
         method: "POST",
