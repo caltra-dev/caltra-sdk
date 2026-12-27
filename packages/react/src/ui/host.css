@@ -294,9 +294,7 @@
 /* Keep the signal's original box, so controls stay put as media resumes. */
 .caltra-chat .caltra-voice-signal[data-mode="connecting"] .caltra-voice-signal__body {
   grid-area: 1 / 1;
-  background: radial-gradient(ellipse at 32% 32%, #ffd67a, #f59e0b 58%, #b45309);
 }
-.caltra-chat .caltra-voice-signal[data-mode="connecting"] svg { visibility: hidden; }
 .caltra-chat .caltra-voice-signal[data-mode="connecting"]::before,
 .caltra-chat .caltra-camera-connection > span::before {
   content: "";
@@ -307,10 +305,11 @@
 }
 .caltra-chat .caltra-voice-signal[data-mode="connecting"]::before {
   grid-area: 1 / 1;
-  width: 80%;
-  height: 80%;
-  border-color: #fbbf245e;
-  border-top-color: #f59e0b;
+  /* Leave room around the larger reduced-motion dot even in the compact bar. */
+  width: calc(78% + .5rem);
+  height: calc(78% + .5rem);
+  border-color: rgb(65 228 194 / 25%);
+  border-top-color: #41e4c2;
 }
 .caltra-chat .caltra-voice-connection,
 .caltra-chat .caltra-camera-connection {

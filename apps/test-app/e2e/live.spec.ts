@@ -593,7 +593,12 @@ for (const camera of [false, true]) test(`shows Live ${camera ? "camera" : "voic
     return sum;
   });
   const end = page.getByRole("button", { name: "End the call" });
+  const signal = page.locator(".caltra-voice-signal");
+  const voiceDot = signal.locator(".caltra-voice-signal__body");
+  const hasRing = () => signal.evaluate(element => parseFloat(getComputedStyle(element, "::before").borderTopWidth) > 0);
+  const dotBackground = () => voiceDot.evaluate(element => getComputedStyle(element).backgroundImage);
   await expect(pending).toHaveText("Connecting…");
+  const initialBackground = camera ? undefined : await dotBackground();
   await page.getByRole("button", { name: "Turn the microphone off" }).click();
   await page.getByRole("button", { name: "Turn the microphone on" }).click();
   await expect(pending).toHaveAttribute("role", "status");
@@ -603,8 +608,9 @@ for (const camera of [false, true]) test(`shows Live ${camera ? "camera" : "voic
     await expect(pending).toHaveCSS("pointer-events", "none");
     await expect(pending).toBeInViewport({ ratio: 1 });
   } else {
-    const signal = page.locator(".caltra-voice-signal");
     await expect(signal).toHaveAttribute("data-mode", "connecting");
+    await expect(voiceDot.locator("svg")).toBeVisible();
+    expect(await hasRing()).toBe(true);
     expect(await signal.evaluate(element => getComputedStyle(element, "::before").animationName)).toBe("none");
     const [orb, caption, hangup] = await Promise.all([signal.boundingBox(), pending.boundingBox(), end.boundingBox()]);
     expect(caption!.y).toBeGreaterThanOrEqual(orb!.y + orb!.height * .9);
@@ -615,10 +621,16 @@ for (const camera of [false, true]) test(`shows Live ${camera ? "camera" : "voic
   const preview = page.getByLabel("Your camera");
   if (camera) await expect.poll(() => preview.evaluate((video: HTMLVideoElement) => video.currentTime)).toBeGreaterThan(0);
   if (!camera) {
+    expect(await dotBackground()).toBe(initialBackground);
+    expect(await hasRing()).toBe(false);
     await interrupt("disconnected");
     await expect(pending).toHaveText("Reconnecting…");
+    await expect(voiceDot.locator("svg")).toBeVisible();
+    expect(await dotBackground()).toBe(initialBackground);
+    expect(await hasRing()).toBe(true);
     await interrupt("connected");
     await expect(pending).toHaveCount(0);
+    expect(await hasRing()).toBe(false);
     expect(attempts).toBe(1);
   }
   await interrupt("disconnected");
