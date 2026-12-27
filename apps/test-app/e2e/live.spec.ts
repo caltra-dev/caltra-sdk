@@ -782,6 +782,8 @@ for (const { view, brief } of recoveryScenarios) test(`Live recovers from ${brie
     await context.setOffline(false);
     await toastAppearances.evaluate(({ observer }) => observer.disconnect());
     await peer.evaluate(pc => pc.close());
+    // Ending the call refreshes bootstrap. Let its route finish before Playwright closes the page.
+    await page.unrouteAll({ behavior: "wait" });
   }
 });
 
