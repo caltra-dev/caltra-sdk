@@ -599,7 +599,7 @@ for (const camera of [false, true]) test(`shows Live ${camera ? "camera" : "voic
   const dotBackground = () => voiceDot.evaluate(element => getComputedStyle(element).backgroundImage);
   const expectPendingDot = async () => {
     await expect(voiceDot.locator("svg")).toBeVisible();
-    await expect(voiceDot).toHaveCSS("filter", "saturate(0.28)");
+    await expect(voiceDot).toHaveCSS("filter", "grayscale(1)");
     // The ring belongs to the outer signal and keeps its full color.
     await expect(signal).toHaveCSS("filter", "none");
     expect(await hasRing()).toBe(true);
