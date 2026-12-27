@@ -31,11 +31,12 @@ function magnification(start: Pinch, span: number, min: number, max: number) {
  * the browser's top layer. The native modal is opened only for full screen. */
 export const CallSurface = memo(function CallSurface({
   live, stream, notice, muted, cameraZoom: zoom, canSwitchCamera, playbackBlocked, photoCapture, claimPhotoAnimation,
-  locationControl, networkToast, host, view, fullscreenSupported, onMinimize, onViewChange, children,
+  locationControl, networkToast, cameraConnection, host, view, fullscreenSupported, onMinimize, onViewChange, children,
 }: Pick<CaltraLiveSnapshot, "muted" | "cameraZoom" | "canSwitchCamera" | "playbackBlocked" | "photoCapture"> & {
   live: CaltraLive; stream: MediaStream | null; notice: string | null; claimPhotoAnimation: (captureId: string) => boolean;
   locationControl?: ReactNode;
   networkToast?: ReactNode;
+  cameraConnection?: ReactNode;
   host: HTMLElement | null; view: "expanded" | "fullscreen"; fullscreenSupported: boolean;
   onMinimize(): void; onViewChange(view: "expanded" | "fullscreen"): void; children: ReactNode;
 }) {
@@ -50,7 +51,7 @@ export const CallSurface = memo(function CallSurface({
   const focusFullscreenButton = useRef(false);
   const lastFocused = useRef<Element | null>(null);
   const [fillsViewport, setFillsViewport] = useState(false);
-  const hasVideo = !!stream;
+  const hasVideo = !!stream || !!cameraConnection;
   const fullscreen = view === "fullscreen";
 
   useLayoutEffect(() => {
@@ -144,7 +145,7 @@ export const CallSurface = memo(function CallSurface({
     else onMinimize();
   };
   return (
-    <dialog ref={setDialog} aria-label={stream ? t("Live camera") : t("Live call")} aria-modal={fullscreen || undefined}
+    <dialog ref={setDialog} aria-label={hasVideo ? t("Live camera") : t("Live call")} aria-modal={fullscreen || undefined}
       data-live-view={view}
       className="caltra-live-call m-0 w-full max-w-full overflow-hidden overscroll-none border-0 bg-black p-0 text-white"
       onFocusCapture={event => { lastFocused.current = event.target; }}
@@ -163,12 +164,13 @@ export const CallSurface = memo(function CallSurface({
       {stream && <video ref={video} muted playsInline autoPlay aria-label={t("Your camera")}
         className="absolute inset-0 size-full object-contain" style={{ touchAction: zoom ? "none" : "auto" }}
         onTouchStart={start} onTouchMove={move} onTouchEnd={reset} onTouchCancel={reset} />}
+      {cameraConnection}
       {stream && <CameraPhotoFeedback layout="fullscreen" capture={photoCapture}
         onCancel={() => live.cancelPhotoCapture()} claimAnimation={claimPhotoAnimation} />}
       <div className="caltra-camera-overlay">
         <div className="flex flex-col items-center gap-2">
           <div className="flex w-full flex-wrap items-center justify-between gap-2">
-            <Button ref={minimizeButton} type="button" size="icon" aria-label={stream ? t("Minimize video") : t("Minimize call")} className={control}
+            <Button ref={minimizeButton} type="button" size="icon" aria-label={hasVideo ? t("Minimize video") : t("Minimize call")} className={control}
               onClick={onMinimize}><Minimize2Icon className="size-6" /></Button>
             {zoom && (pinching || zoom.value !== 1) && <div className="relative">
               <output id={zoomId} aria-label={t("Camera zoom")} aria-live="off"
@@ -194,7 +196,7 @@ export const CallSurface = memo(function CallSurface({
           <div className="flex flex-col items-center gap-4">
             {notice && <span role="alert" className="rounded-xl bg-black/75 px-4 py-2 text-center">{notice}</span>}
             {playbackBlocked && <Button type="button" className="min-h-11" onClick={() => void live.play()}>{t("Enable voice playback")}</Button>}
-            {stream ? <div className="flex flex-wrap justify-center gap-3">
+            {hasVideo ? <div className="flex flex-wrap justify-center gap-3">
               <Button type="button" size="icon" aria-pressed={muted}
                 aria-label={muted ? t("Turn the microphone on") : t("Turn the microphone off")}
                 onClick={() => live.setMuted(!muted)} className={control + " aria-pressed:bg-white aria-pressed:text-black"}>

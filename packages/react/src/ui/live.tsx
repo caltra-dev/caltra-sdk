@@ -10,6 +10,7 @@ import { SelfPreview, VoiceConversation } from './upstream/components/assistant-
 import { Button } from './upstream/components/ui/button.js';
 import { defaultCaltraChatLabels, type CaltraChatLabels } from './labels.js';
 import { italian } from './italian-labels.js';
+import { CameraConnection } from './camera_connection.js';
 import { CallSurface } from './call_surface.js';
 import { CameraPhotoFeedback } from './camera_photo_feedback.js';
 import { PhotoLocationControl } from './photo_location_control.js';
@@ -86,7 +87,7 @@ export function CaltraCallPanel() {
 
 function LivePanel({live,labels}:{live:CaltraLive;labels?:CaltraChatLabels}) {
   const state=useSyncExternalStore(live.subscribe,live.getSnapshot,live.getSnapshot);
-  const showOffline = useTemporaryNotice(state.networkNotice === "offline");
+  const showOffline = useTemporaryNotice(state.networkNotice === "offline" && !state.reconnecting);
   const showCloseTimeout = useTemporaryNotice(state.status === "idle" && state.closeTimedOut === true);
   const inCall = state.status === 'connecting' || state.status === 'active';
   const networkToast = <LiveToast notice={showCloseTimeout ? "close-timeout" : showOffline ? "offline" : null} />;
@@ -127,7 +128,7 @@ function LiveToast({ notice }: { notice: "offline" | "close-timeout" | null }) {
 function LiveCall({live, state, notice, networkToast}: {
   live: CaltraLive; state: CaltraLiveSnapshot; notice: string | null; networkToast: ReactNode;
 }) {
-  const { initialView = "expanded", expandTo, photoLocationEnabled } = useContext(CaltraLiveContext);
+  const { initialView = "expanded", expandTo, photoLocationEnabled, labels, locale } = useContext(CaltraLiveContext);
   const portal = useContext(ThreadPortalContainer);
   const host = portal?.closest<HTMLElement>(".caltra-chat") ?? null;
   const t = useThreadText();
@@ -166,20 +167,38 @@ function LiveCall({live, state, notice, networkToast}: {
   },[]);
   // Camera problems are a brief tooltip on the video button, not a notice in the chat. Only a runtime
   // that stops accepting video removes the button, so that one case keeps a notice.
-  const stream = state.videoStream;
+  const sharingVideo = state.video === "on" || state.video === "starting";
+  const stream = sharingVideo ? state.videoStream : null;
   const rejected = state.videoError === "rejected";
   const active = state.status === "active";
-  const reconnecting = state.status === "connecting" && state.reconnecting === true;
-  const sharingVideo = state.video === "on" || state.video === "starting";
-  const toggleVideo = sharingVideo && (active || reconnecting) ? () => live.stopVideo()
-    : active && state.video === "off" ? () => { void live.startVideo(); } : undefined;
-  const showPhotoLocation = photoLocationEnabled && active && state.video === "on" && !!stream;
+  const reconnecting = state.reconnecting === true;
+  const pending = reconnecting || state.status === "connecting";
+  const text = locale === "it" ? italian : defaultCaltraChatLabels;
+  const connectionLabel = reconnecting ? labels?.liveReconnecting ?? text.liveReconnecting
+    : pending ? labels?.liveConnecting ?? text.liveConnecting : undefined;
+  const showCamera = sharingVideo && (!!stream || pending);
+  // One local frame belongs to this interruption, even when moving between layouts.
+  const frozen = useRef<HTMLCanvasElement | null>(null);
+  const freeze = pending && showCamera && !state.videoError;
+  useLayoutEffect(() => {
+    if (!freeze) return;
+    return () => {
+      if (frozen.current) frozen.current.width = 0;
+      frozen.current = null;
+    };
+  }, [freeze]);
+  const cameraConnection = showCamera && connectionLabel && <CameraConnection label={connectionLabel}
+    frozen={frozen} freeze={freeze} stream={stream} />;
+  const toggleVideo = sharingVideo ? () => live.stopVideo()
+    : active && !pending && state.video === "off" ? () => { void live.startVideo(); } : undefined;
+  const showPhotoLocation = photoLocationEnabled && active && !pending && state.video === "on" && !!stream;
   const locationControl = showPhotoLocation && <PhotoLocationControl label="Include location with Live photos for this call"
     checked={state.photoLocation === true} onChange={setPhotoLocation} overVideo={view !== "embedded"} />;
-  const controls = <VoiceConversation mode={active ? (state.speaking ? "speaking" : "listening") : "connecting"}
+  const controls = <VoiceConversation mode={pending ? "connecting" : state.speaking ? "speaking" : "listening"}
+        connectionLabel={cameraConnection ? null : connectionLabel}
         showStatusText={false} layout="composer"
         amplitude={state.amplitude} transcript={state.transcript} muted={state.muted}
-        onToggleMute={active || reconnecting ? () => live.setMuted(!state.muted) : undefined}
+        onToggleMute={() => live.setMuted(!state.muted)}
         onEnd={()=>{void live.stop();}}
         // Show the camera control only when the current call can carry video.
         video={state.video==='unavailable'?undefined:state.video}
@@ -187,28 +206,29 @@ function LiveCall({live, state, notice, networkToast}: {
         videoNotice={rejected ? null : notice} videoBlocked={state.video === "off" && state.videoError === "not-found"}/>;
   if (view !== "embedded") {
     const surface = <CallSurface live={live} stream={stream} notice={stream || rejected ? notice : null} muted={state.muted}
-      canSwitchCamera={state.canSwitchCamera} cameraZoom={state.cameraZoom} playbackBlocked={state.playbackBlocked}
+      canSwitchCamera={!pending && state.canSwitchCamera} cameraZoom={pending ? undefined : state.cameraZoom} playbackBlocked={state.playbackBlocked}
       photoCapture={state.photoCapture} claimPhotoAnimation={claimPhotoAnimation}
-      locationControl={locationControl} networkToast={networkToast}
+      locationControl={locationControl} networkToast={networkToast} cameraConnection={cameraConnection}
       host={host} view={view} fullscreenSupported={fullscreenSupported} onMinimize={minimize} onViewChange={openLargeView}>
-      {!stream && controls}
+      {!showCamera && controls}
     </CallSurface>;
     return host ? createPortal(surface, host) : surface;
   }
   const expand = <Button ref={focusExpand} type="button" variant="ghost" size="icon"
-    className="caltra-live-expand" data-live-drag="" aria-label={stream ? t("Expand video") : t("Expand call")}
+    className="caltra-live-expand" data-live-drag="" aria-label={showCamera ? t("Expand video") : t("Expand call")}
     onClick={() => openLargeView(expandTo ?? lastLargeView.current)}><Maximize2Icon className="size-4" /></Button>;
   return <>
     <div className="caltra-live-overlay">
       {networkToast}
-      <LivePosition video={!!stream} selected={position} onSnap={setPosition}>
-        {stream && <SelfPreview stream={stream} compact
-          onSwitchCamera={state.canSwitchCamera ? () => { void live.switchCamera(); } : undefined}>
+      <LivePosition video={showCamera} selected={position} onSnap={setPosition}>
+        {showCamera && <SelfPreview stream={stream} compact
+          onSwitchCamera={!pending && state.canSwitchCamera ? () => { void live.switchCamera(); } : undefined}>
+          {cameraConnection}
           {expand}
           <CameraPhotoFeedback layout="minimized" capture={state.photoCapture}
             onCancel={cancelPhoto} claimAnimation={claimPhotoAnimation}/>
         </SelfPreview>}
-        <div className="caltra-live-bar">{!stream && expand}{controls}</div>
+        <div className="caltra-live-bar">{!showCamera && expand}{controls}</div>
         {locationControl && <div data-live-photo-location="" className="max-w-56">{locationControl}</div>}
       </LivePosition>
     </div>

@@ -169,7 +169,7 @@
   inset-block-end: .5rem;
 }
 .caltra-chat .caltra-live-overlay:not(:has(video)) > .caltra-live-network-toast {
-  inset-block-end: 3.5rem;
+  inset-block-end: 5rem;
 }
 .caltra-chat .caltra-live-position:has(video) {
   border-radius: 1.25rem;
@@ -290,7 +290,96 @@
   animation: caltra-smoke-drift 7s ease-in-out infinite alternate;
 }
 .caltra-chat .caltra-voice-signal__wisp { animation-direction: alternate-reverse; animation-duration: 5s; }
-.caltra-chat .caltra-voice-signal[data-mode="connecting"],
+
+/* Keep the signal's original box, so controls stay put as media resumes. */
+.caltra-chat .caltra-voice-signal[data-mode="connecting"] .caltra-voice-signal__body {
+  grid-area: 1 / 1;
+  background: radial-gradient(ellipse at 32% 32%, #ffd67a, #f59e0b 58%, #b45309);
+}
+.caltra-chat .caltra-voice-signal[data-mode="connecting"] svg { visibility: hidden; }
+.caltra-chat .caltra-voice-signal[data-mode="connecting"]::before,
+.caltra-chat .caltra-camera-connection > span::before {
+  content: "";
+  box-sizing: border-box;
+  border: .16rem solid rgb(255 255 255 / 38%);
+  border-top-color: white;
+  border-radius: 50%;
+}
+.caltra-chat .caltra-voice-signal[data-mode="connecting"]::before {
+  grid-area: 1 / 1;
+  width: 80%;
+  height: 80%;
+  border-color: #fbbf245e;
+  border-top-color: #f59e0b;
+}
+.caltra-chat .caltra-voice-connection,
+.caltra-chat .caltra-camera-connection {
+  position: absolute;
+  pointer-events: none;
+  color: white;
+  font-size: 1rem;
+  font-weight: 500;
+  line-height: 1.3;
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+.caltra-chat .caltra-voice-connection {
+  top: 100%;
+  left: 50%;
+  translate: -50% 0;
+  width: max-content;
+  max-width: min(17rem, 80vw);
+}
+.caltra-chat .caltra-live-position:has(.caltra-voice-connection) {
+  padding-block-end: 1.5rem;
+  border-radius: 1.5rem;
+}
+.caltra-chat .caltra-live-position .caltra-voice-connection {
+  top: auto;
+  bottom: .25rem;
+  font-size: .8125rem;
+  color: var(--foreground);
+}
+.caltra-chat .caltra-camera-connection {
+  inset: 0;
+  display: grid;
+  place-items: center;
+  background: #10131a;
+}
+.caltra-chat .caltra-camera-connection canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  opacity: .42;
+}
+.caltra-chat .caltra-camera-connection > span {
+  position: relative;
+  display: grid;
+  justify-items: center;
+  gap: .75rem;
+  text-shadow: 0 1px 4px black;
+}
+.caltra-chat .caltra-camera-connection > span::before { width: 2.5rem; height: 2.5rem; }
+.caltra-chat .caltra-live-position .caltra-camera-connection > span {
+  font-size: .8125rem;
+  gap: .375rem;
+  padding-inline: .5rem;
+}
+.caltra-chat .caltra-live-position .caltra-camera-connection > span::before { width: 1.5rem; height: 1.5rem; }
+.caltra-chat .caltra-live-position:has(.caltra-camera-connection) .caltra-voice-signal { visibility: hidden; }
+@media (min-width: 48rem) {
+  .caltra-chat .caltra-live-position .caltra-camera-connection canvas { object-fit: cover; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .caltra-chat .caltra-voice-signal[data-mode="connecting"]::before,
+  .caltra-chat .caltra-camera-connection > span::before {
+    animation: caltra-live-rotate 1s linear infinite;
+  }
+}
+@keyframes caltra-live-rotate { to { transform: rotate(1turn); } }
+
 .caltra-chat .caltra-voice-signal[data-muted="true"][data-mode="listening"] { filter: saturate(.28); }
 @keyframes caltra-smoke-drift {
   from { transform: rotate(-22deg) translate(-2px, 1px); }

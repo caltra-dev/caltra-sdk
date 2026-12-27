@@ -800,12 +800,13 @@ it('shows a busy Live trigger until close times out, then offers a recheck with 
 
 describe('Live video',()=>{
  it.each([{model:'gpt-live-1.2',transport:'webrtc'},{model:'gemini-4-live',transport:'relay'}] as const)(
-  'places the video control between mute and end once a $model call is active',({model,transport})=>{
+  'keeps mute available and enables the video control when a $model call is active',({model,transport})=>{
   const {live,update}=fakeLive({status:'connecting',model,transport});
   render(<CaltraLiveContext.Provider value={{live:live as unknown as CaltraLive,initialView:'embedded'}}><CaltraCallPanel/></CaltraLiveContext.Provider>);
   const buttons=screen.getAllByRole('button').map(button=>button.getAttribute('aria-label')).filter(label=>label!=='Expand call');
   expect(buttons).toEqual(['Turn the microphone off','Start video','End the call']);
-  expect(screen.getByRole<HTMLButtonElement>('button',{name:'Turn the microphone off'}).disabled).toBe(true);
+  fireEvent.click(screen.getByRole('button',{name:'Turn the microphone off'}));
+  expect(live.setMuted).toHaveBeenCalledWith(true);
   expect((screen.getByRole('button',{name:'Start video'}) as HTMLButtonElement).disabled).toBe(true);
   update({status:'active'});
   fireEvent.click(screen.getByRole('button',{name:'Start video'}));expect(live.startVideo).toHaveBeenCalledOnce();

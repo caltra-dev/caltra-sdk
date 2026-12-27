@@ -509,6 +509,155 @@ async function expectCenteredVoiceSignal(call: Locator, end: Locator) {
   expect(orb!.y + orb!.height).toBeLessThan(button!.y);
 }
 
+for (const camera of [false, true]) test(`shows Live ${camera ? "camera" : "voice"} connection feedback through WebRTC handoff`, async ({ page }) => {
+  test.skip(process.env.CALTRA_DEMO_MODE === "real", "Uses two loopback WebRTC peers.");
+  await page.setViewportSize(camera ? { width: 390, height: 844 } : { width: 1024, height: 768 });
+  if (!camera) await page.emulateMedia({ reducedMotion: "reduce" });
+  const settings = { enabled: true, model: "gpt-live-1.2", transport: "webrtc", video: true, webrtc_data_channel_id: 4 };
+  await page.route("**/sessions/*/bootstrap?*", async route => {
+    const response = await route.fetch();
+    await route.fulfill({ json: { ...await response.json(), live: { ...settings, connection: null } } });
+  });
+  await page.goto(session);
+  // Save the actual SDK peer. Override only its reported connectivity so the browser
+  // still negotiates media tracks and renders changing frames on the real screens.
+  const loopback = await page.evaluateHandle(() => {
+    const peers: RTCPeerConnection[] = [];
+    const channels: RTCDataChannel[] = [];
+    const original = RTCPeerConnection.prototype.setLocalDescription;
+    RTCPeerConnection.prototype.setLocalDescription = function (description) {
+      if (description?.type === "offer") peers.push(this);
+      return original.call(this, description);
+    };
+    return { peers, channels };
+  });
+  let attempts = 0;
+  let revision = 0;
+  let stoppedId = "";
+  const ended = (id: string) => ({
+    id, session_id: session.split("=")[1], status: "ended", state_revision: ++revision,
+    created_at: new Date().toISOString(), connected_at: new Date().toISOString(),
+    ended_at: new Date().toISOString(), end_code: "user_stopped",
+  });
+  await page.route("**/sessions/*/live", async route => {
+    if (route.request().method() === "GET") return route.fulfill({ json: { ...settings, connection: stoppedId ? ended(stoppedId) : null } });
+    const { sdp_offer, connection_id } = route.request().postDataJSON();
+    stoppedId = "";
+    attempts++;
+    const answer = await loopback.evaluate(async ({ channels }, offer: string) => {
+      const remote = new RTCPeerConnection();
+      channels.push(remote.createDataChannel("oai-events", { negotiated: true, id: 4 }));
+      await remote.setRemoteDescription({ type: "offer", sdp: offer });
+      await remote.setLocalDescription(await remote.createAnswer());
+      if (remote.iceGatheringState !== "complete") await new Promise<void>(resolve => {
+        remote.onicegatheringstatechange = () => { if (remote.iceGatheringState === "complete") resolve(); };
+      });
+      return remote.localDescription!.sdp;
+    }, sdp_offer.replace(/a=dcmap:4 label="oai-events"\r\n$/u, ""));
+    await route.fulfill({ json: { ...settings, sdp_answer: answer, connection: {
+      ...ended(connection_id), status: "active", ended_at: null, end_code: null,
+    } } });
+  });
+  await page.route("**/live/*/stop", route => {
+    stoppedId = route.request().url().split("/").at(-2)!;
+    return route.fulfill({ json: { stopped_by_request: true, connection: ended(stoppedId) } });
+  });
+  await page.route("**/live/*/diagnostics", route => route.fulfill({ status: 204 }));
+  await page.route("**/live/*/video-usage", route => route.fulfill({ status: 204 }));
+
+  const ready = async (index: number) => {
+    await expect.poll(() => loopback.evaluate(({ channels }, i) => channels[i]?.readyState, index)).toBe("open");
+    await loopback.evaluate(({ channels }, i) => channels[i]!.send(JSON.stringify({ type: "session.started" })), index);
+  };
+  const interrupt = (state: RTCPeerConnectionState) => loopback.evaluate(({ peers }, value) => {
+    const peer = peers.at(-1)!;
+    Object.defineProperty(peer, "connectionState", { configurable: true, value });
+    peer.dispatchEvent(new Event("connectionstatechange"));
+  }, state);
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  if (camera) {
+    await page.getByLabel("Start with video").check();
+    await page.getByLabel("Initial Live view").selectOption("fullscreen");
+  }
+  await page.getByRole("button", { name: "Close settings" }).click();
+  const start = page.locator(".aui-composer-root").getByRole("button", { name: "Start Live", exact: true });
+  await start.click();
+  const pending = page.locator(".caltra-voice-connection, .caltra-camera-connection");
+  const canvas = pending.locator("canvas");
+  const frame = () => canvas.evaluate((node: HTMLCanvasElement) => {
+    const context = node.getContext("2d")!;
+    const pixels = context.getImageData(0, 0, node.width, node.height).data;
+    // A blank canvas or black video fallback is not a retained camera frame.
+    let sum = 0;
+    for (let i = 0; i < pixels.length; i += 64) sum += pixels[i]! + pixels[i + 1]! + pixels[i + 2]!;
+    return sum;
+  });
+  const end = page.getByRole("button", { name: "End the call" });
+  await expect(pending).toHaveText("Connecting…");
+  await page.getByRole("button", { name: "Turn the microphone off" }).click();
+  await page.getByRole("button", { name: "Turn the microphone on" }).click();
+  await expect(pending).toHaveAttribute("role", "status");
+  await expect(end).toBeEnabled();
+  if (camera) {
+    await expect(page.getByRole("button", { name: "Stop video" })).toBeEnabled();
+    await expect(pending).toHaveCSS("pointer-events", "none");
+    await expect(pending).toBeInViewport({ ratio: 1 });
+  } else {
+    const signal = page.locator(".caltra-voice-signal");
+    await expect(signal).toHaveAttribute("data-mode", "connecting");
+    expect(await signal.evaluate(element => getComputedStyle(element, "::before").animationName)).toBe("none");
+    const [orb, caption, hangup] = await Promise.all([signal.boundingBox(), pending.boundingBox(), end.boundingBox()]);
+    expect(caption!.y).toBeGreaterThanOrEqual(orb!.y + orb!.height * .9);
+    expect(caption!.y + caption!.height).toBeLessThan(hangup!.y);
+  }
+  await ready(0);
+  await expect(pending).toHaveCount(0);
+  const preview = page.getByLabel("Your camera");
+  if (camera) await expect.poll(() => preview.evaluate((video: HTMLVideoElement) => video.currentTime)).toBeGreaterThan(0);
+  if (!camera) {
+    await interrupt("disconnected");
+    await expect(pending).toHaveText("Reconnecting…");
+    await interrupt("connected");
+    await expect(pending).toHaveCount(0);
+    expect(attempts).toBe(1);
+  }
+  await interrupt("disconnected");
+  await expect(pending).toHaveText("Reconnecting…");
+  await expect(page.locator(".caltra-live-network-toast > span")).toHaveCount(0);
+  await page.getByRole("button", { name: "Turn the microphone off" }).click();
+  const snapshot = camera ? await frame() : 0;
+  if (camera) {
+    expect(snapshot).toBeGreaterThan(0);
+    const before = await preview.evaluate((video: HTMLVideoElement) => video.currentTime);
+    await expect.poll(() => preview.evaluate((video: HTMLVideoElement) => video.currentTime)).toBeGreaterThan(before);
+    expect(await frame()).toBe(snapshot);
+  }
+  await page.getByRole("button", { name: camera ? "Minimize video" : "Minimize call" }).click();
+  await expect(pending).toBeInViewport({ ratio: 1 });
+  if (camera) expect(await frame()).toBe(snapshot);
+  await interrupt("failed");
+  await expect.poll(() => attempts).toBe(2);
+  await expect(pending).toHaveText("Reconnecting…");
+  if (camera) expect(await frame()).toBe(snapshot);
+  await page.getByRole("button", { name: camera ? "Expand video" : "Expand call" }).click();
+  await expect(page.getByRole("button", { name: "Turn the microphone on" })).toBeEnabled();
+  await ready(1);
+  await expect(pending).toHaveCount(0);
+  if (camera) await expect.poll(() => preview.evaluate((video: HTMLVideoElement) => video.currentTime)).toBeGreaterThan(0);
+  await interrupt("disconnected");
+  await expect(pending).toHaveText("Reconnecting…");
+  if (camera) {
+    await expect(canvas).toBeVisible();
+    await page.getByRole("button", { name: "Stop video" }).click();
+    await expect(page.locator(".caltra-camera-connection, video, canvas")).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Start video" })).toBeDisabled();
+  }
+  await expect(page.locator(".caltra-voice-connection")).toHaveText("Reconnecting…");
+  await end.press("Enter");
+  await expect(pending).toHaveCount(0);
+  await expect(start).toBeEnabled();
+});
+
 const recoveryScenarios = [
   { view: "expanded", brief: true },
   { view: "expanded", brief: false },
@@ -581,6 +730,7 @@ for (const { view, brief } of recoveryScenarios) test(`Live recovers from ${brie
     await start.click();
     const call = page.getByRole("dialog", { name: "Chiamata in diretta" });
     await expect(call).toHaveAttribute("data-live-view", view);
+    await expect(call.getByText("Connessione in corso…", { exact: true })).toBeVisible();
     const signal = call.locator(".caltra-voice-signal");
     const end = call.getByRole("button", { name: "Termina chiamata" });
     const notice = call.getByText("Sei offline", { exact: true });
