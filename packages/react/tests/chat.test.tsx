@@ -1010,6 +1010,26 @@ describe('Live presentation', () => {
     expect(screen.getByRole('dialog', { name: 'Live call' }).dataset.liveView).toBe('expanded');
   });
 
+  it('flashes once per shutter when an older upload returns to the viewfinder', () => {
+    const { live, update } = fakeLive({ video: 'on', videoStream: {} as MediaStream });
+    render(<CaltraLiveContext.Provider value={{ live: live as unknown as CaltraLive }}>
+      <CaltraCallPanel/>
+    </CaltraLiveContext.Provider>);
+    const first = { id: 'first', status: 'saving' as const, remaining: 0, previewUrl: 'blob:first' };
+    const second = { ...first, id: 'second', previewUrl: 'blob:second' };
+    const flashes = () => {
+      const still = document.querySelector('.caltra-camera-photo__still')!;
+      fireEvent.load(still);
+      return still.parentElement?.hasAttribute('data-animate');
+    };
+    update({ photoCapture: first, photoCaptures: [first] });
+    expect(flashes()).toBe(true);
+    update({ photoCapture: second, photoCaptures: [first, second] });
+    expect(flashes()).toBe(true);
+    update({ photoCapture: first, photoCaptures: [first, { ...second, status: 'saved' }] });
+    expect(flashes()).toBe(false);
+  });
+
   it('keeps focus within the expanded call during camera changes and cancels a photo before minimizing', () => {
     const { live, update } = fakeLive({});
     render(<CaltraLiveContext.Provider value={{ live: live as unknown as CaltraLive }}><CaltraCallPanel/></CaltraLiveContext.Provider>);

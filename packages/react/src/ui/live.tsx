@@ -159,10 +159,15 @@ function LiveCall({live, state, notice, networkToast}: {
   }, [live, photoLocationEnabled]);
   const setPhotoLocation = useCallback((checked: boolean) => live.setPhotoLocation(checked), [live]);
   // Resizing or expanding the camera remounts the viewfinder, but the shot only flashes once.
-  const animatedPhoto=useRef<string|null>(null);
+  const animatedPhotos=useRef(new Set<string>());
+  useLayoutEffect(()=>{
+    for(const id of animatedPhotos.current){
+      if(id!==state.photoCapture?.id&&!state.photoCaptures?.some(photo=>photo.id===id))animatedPhotos.current.delete(id);
+    }
+  },[state.photoCaptures,state.photoCapture]);
   const claimPhotoAnimation=useCallback((captureId:string)=>{
-    if(animatedPhoto.current===captureId)return false;
-    animatedPhoto.current=captureId;
+    if(animatedPhotos.current.has(captureId))return false;
+    animatedPhotos.current.add(captureId);
     return true;
   },[]);
   // Camera problems are a brief tooltip on the video button, not a notice in the chat. Only a runtime

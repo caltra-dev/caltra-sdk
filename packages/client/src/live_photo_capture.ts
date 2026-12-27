@@ -48,9 +48,9 @@ interface Capture {
 /** Executes at most one still per owned request and keeps the browser preview local. */
 export class CaltraLivePhotoCapture {
   private readonly seen = new Map<string, number>();
-  private capture?: Capture;
-  private snapshot: CaltraLivePhotoCaptureSnapshot | null = null;
-  private clearPreview?: ReturnType<typeof setTimeout>;
+  private readonly active = new Map<string, Capture>();
+  private readonly previews = new Map<string, CaltraLivePhotoCaptureSnapshot>();
+  private readonly clearPreviews = new Map<string, ReturnType<typeof setTimeout>>();
   private locationConsent?: AbortController;
   private automaticLocation?: AbortController;
   constructor(private readonly handlers: {
@@ -59,7 +59,7 @@ export class CaltraLivePhotoCapture {
     upload: (name: string, blob: Blob, signal: AbortSignal, location?: CaltraPhotoLocation) => Promise<string>;
     discard: (attachmentId: string) => Promise<unknown>;
     report: (owner: CaltraLiveOwner, id: string, result: CaltraLivePhotoCaptureResult) => Promise<void>;
-    changed: (snapshot: CaltraLivePhotoCaptureSnapshot | null) => void;
+    changed: (snapshot: CaltraLivePhotoCaptureSnapshot | null, photos: readonly CaltraLivePhotoCaptureSnapshot[]) => void;
   }) {}
 
   /** Consent lasts for this call and can be withdrawn while a lookup is pending. */
@@ -81,13 +81,18 @@ export class CaltraLivePhotoCapture {
   }
 
   observe(owner: CaltraLiveOwner, request?: LivePhotoCaptureRequest | null): void {
-    // A state read can predate the owner's shutter, including a null or a previous countdown.
-    if (this.capture?.request.shutter_expires_at && !request?.shutter_expires_at) return;
-    // Undefined is an older response without authoritative capture state.
+    // A state read can predate any owner command, including a null or a previous countdown.
     if (request === undefined) return;
-    if (!request) {
-      if (this.capture && !this.capture.submitting) this.cancel(false);
-      return;
+    let legacy: Capture | undefined;
+    if (!request?.shutter_expires_at) {
+      for (const capture of this.active.values()) {
+        if (capture.request.shutter_expires_at) return;
+        if (!capture.submitting) legacy = capture;
+      }
+      if (!request) {
+        if (legacy) this.cancelOne(legacy, false);
+        return;
+      }
     }
 
     const now = Date.now();
@@ -95,33 +100,38 @@ export class CaltraLivePhotoCapture {
     for (const [id, until] of this.seen) if (until <= now) this.seen.delete(id);
     if (expires <= now || this.seen.has(request.id)) return;
     if (request.shutter_expires_at && Date.parse(request.shutter_expires_at) <= now) return;
-    this.cancel(false);
+    if (legacy) this.cancelOne(legacy, false);
     this.seen.set(request.id, expires);
 
     const track = this.visibleTrack();
     if (!track) {
+      this.showResult({ id: request.id, remaining: 0, status: 'failed' });
       void this.handlers.report(owner, request.id, { error: 'camera_unavailable' }).catch(() => undefined);
       return;
     }
 
     const capture: Capture = { owner, request, track, controller: new AbortController(),
       countdownEndsAt: now + request.countdown_seconds * 1000 };
-    this.capture = capture;
-    capture.expiry = setTimeout(() => this.cancel(false), expires - now);
+    this.active.set(request.id, capture);
+    capture.expiry = setTimeout(() => this.expire(capture), expires - now);
     document.addEventListener('visibilitychange', this.visibilityChanged);
     this.advance(capture);
   }
 
   cancelCountdown(): void {
-    if (this.snapshot?.status === 'countdown') this.cancel();
+    for (const capture of this.active.values()) {
+      if (this.previews.get(capture.request.id)?.status === 'countdown') this.cancelOne(capture, true);
+    }
   }
 
   /** Release resources immediately when the camera stops or the call closes. */
   cancel(notify = true): void {
-    const capture = this.capture;
-    if (!capture) return;
+    for (const capture of [...this.active.values()]) this.cancelOne(capture, notify);
+  }
+
+  private cancelOne(capture: Capture, notify: boolean): void {
     this.release(capture);
-    this.publish(null);
+    this.clear(capture.request.id);
     if (notify && !capture.submitting) {
       void this.handlers.report(capture.owner, capture.request.id, { error: 'cancelled' }).catch(() => undefined);
     }
@@ -131,7 +141,7 @@ export class CaltraLivePhotoCapture {
     this.setLocationConsent(false);
     this.cancel();
     this.seen.clear();
-    this.publish(null);
+    for (const id of this.previews.keys()) this.clear(id);
   }
 
   private visibleTrack(): MediaStreamTrack | undefined {
@@ -152,16 +162,17 @@ export class CaltraLivePhotoCapture {
     }
     const remaining = Math.ceil(remainingMs / 1000);
     this.publish({ id: capture.request.id, remaining, status: 'countdown' });
-    if (this.capture === capture) {
+    if (this.isActive(capture)) {
       capture.tick = setTimeout(() => this.advance(capture), remainingMs - (remaining - 1) * 1000);
     }
   }
 
   private canContinue(capture: Capture): boolean {
-    if (this.capture !== capture) return false;
+    if (!this.isActive(capture)) return false;
     const valid = Date.parse(capture.request.expires_at) > Date.now();
     if (valid && this.visibleTrack() === capture.track) return true;
-    this.cancel(valid);
+    if (valid) this.cancelOne(capture, true);
+    else this.expire(capture);
     return false;
   }
 
@@ -195,7 +206,7 @@ export class CaltraLivePhotoCapture {
       signal.throwIfAborted();
       attachmentId = await this.handlers.upload(filename, blob, signal, locationSignal?.aborted ? undefined : photoLocation);
     } catch {
-      if (this.capture === capture) {
+      if (this.isActive(capture)) {
         void this.handlers.report(capture.owner, id, { error }).catch(() => undefined);
         this.finish(capture, { id, remaining: 0, status: 'failed' });
       }
@@ -211,7 +222,7 @@ export class CaltraLivePhotoCapture {
     clearTimeout(capture.expiry);
     const status = await this.acknowledge(capture, attachmentId);
     if (status === 'failed') void this.handlers.discard(attachmentId).catch(() => undefined);
-    if (this.capture === capture) {
+    if (this.isActive(capture)) {
       this.finish(capture, { id, remaining: 0, status, ...(status === 'failed' ? {} : { previewUrl }) });
     }
   }
@@ -231,7 +242,7 @@ export class CaltraLivePhotoCapture {
 
     // A timeout, connection loss or gateway failure can follow publication. Repeating the same
     // attachment acknowledgement is idempotent. Any other result could conflict with it.
-    if (this.capture !== capture) return 'unconfirmed';
+    if (!this.isActive(capture)) return 'unconfirmed';
     try {
       await report();
       return 'saved';
@@ -240,25 +251,54 @@ export class CaltraLivePhotoCapture {
     }
   }
 
+  private expire(capture: Capture): void {
+    this.finish(capture, { id: capture.request.id, remaining: 0, status: 'failed' });
+  }
+
   private finish(capture: Capture, snapshot: CaltraLivePhotoCaptureSnapshot): void {
     this.release(capture);
+    this.showResult(snapshot);
+  }
+
+  private showResult(snapshot: CaltraLivePhotoCaptureSnapshot): void {
+    this.clearPreviews.set(snapshot.id, setTimeout(() => this.clear(snapshot.id), 3000));
     this.publish(snapshot);
-    if (this.snapshot === snapshot) this.clearPreview = setTimeout(() => this.publish(null), 3000);
+  }
+
+  private isActive(capture: Capture): boolean {
+    return this.active.get(capture.request.id) === capture;
   }
 
   private release(capture: Capture): void {
-    this.capture = undefined;
+    this.active.delete(capture.request.id);
     clearTimeout(capture.tick);
     clearTimeout(capture.expiry);
-    document.removeEventListener('visibilitychange', this.visibilityChanged);
+    if (!this.active.size) document.removeEventListener('visibilitychange', this.visibilityChanged);
     capture.controller.abort();
   }
 
-  private publish(snapshot: CaltraLivePhotoCaptureSnapshot | null): void {
-    clearTimeout(this.clearPreview);
-    const previous = this.snapshot;
-    if (previous?.previewUrl && previous.previewUrl !== snapshot?.previewUrl) URL.revokeObjectURL(previous.previewUrl);
-    this.snapshot = snapshot;
-    if (previous || snapshot) this.handlers.changed(snapshot);
+  private clear(id: string): void {
+    clearTimeout(this.clearPreviews.get(id));
+    this.clearPreviews.delete(id);
+    const previous = this.previews.get(id);
+    if (previous?.previewUrl) URL.revokeObjectURL(previous.previewUrl);
+    if (this.previews.delete(id)) this.changed();
+  }
+
+  private publish(snapshot: CaltraLivePhotoCaptureSnapshot): void {
+    const previous = this.previews.get(snapshot.id);
+    if (previous?.previewUrl && previous.previewUrl !== snapshot.previewUrl) URL.revokeObjectURL(previous.previewUrl);
+    this.previews.set(snapshot.id, snapshot);
+    this.changed();
+  }
+
+  private changed(): void {
+    const photos = [...this.previews.values()];
+    // Keep the existing cancel control reachable and surface a failure even if a sibling succeeds.
+    const selected = photos.find(photo => photo.status === 'countdown')
+      ?? photos.find(photo => photo.status === 'failed' || photo.status === 'unconfirmed')
+      ?? photos.findLast(photo => photo.status === 'saving')
+      ?? photos.at(-1) ?? null;
+    this.handlers.changed(selected, photos);
   }
 }

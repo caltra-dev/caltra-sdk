@@ -430,14 +430,17 @@ describe('compatibility',()=>{
   await client.startLiveRelay(sessionId,{connectionId:'c',controlToken:'t'.repeat(64)});
   await client.startLiveConnection(sessionId,{connectionId:'c',controlToken:'t'.repeat(64)},'offer');
   await client.startLiveConnection(sessionId,{connectionId:'c',controlToken:'t'.repeat(64)},'offer',undefined,undefined,{decisionPhotos:true});
+  await client.startLiveConnection(sessionId,{connectionId:'c',controlToken:'t'.repeat(64)},'offer',undefined,undefined,{decisionPhotos:true,parallelPhotoCommands:true});
   await client.startLiveConnection(sessionId,{connectionId:'c',controlToken:'t'.repeat(64)},'offer',undefined,undefined,{photoOnFirstSilentDelegation:true});
   expect(headers.map(header=>header.get('x-caltra-live-transports'))).toEqual([
    'webrtc, relay','webrtc, relay, photo-capture-v1','webrtc, relay, photo-capture-v1',
    'webrtc, relay, photo-capture-v1, photo-decision-v1',
+   'webrtc, relay, photo-capture-v1, photo-decision-v1, photo-command-v2',
    'webrtc, relay, photo-capture-v1',
   ]);
   expect(bodies).toEqual([
    {connection_id:'c',transport:'relay'},
+   {connection_id:'c',sdp_offer:'offer'},
    {connection_id:'c',sdp_offer:'offer'},
    {connection_id:'c',sdp_offer:'offer'},
    {connection_id:'c',sdp_offer:'offer',photo_on_first_silent_delegation:true},

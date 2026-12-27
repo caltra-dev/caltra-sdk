@@ -40,6 +40,7 @@ const photoLocationAccept = "application/vnd.caltra.photo-location.v1+json";
 // the preflight of every Live request, so the API must be deployed before this SDK is released.
 const liveTransportsHeader = "x-caltra-live-transports";
 const liveTransports = "webrtc, relay";
+const parallelPhotoCommands = "photo-command-v2";
 const liveStartCapabilities = `${liveTransports}, photo-capture-v1`;
 const PageSchema = <T extends z.ZodType>(item: T) => z.object({
   data: z.array(item),
@@ -344,8 +345,10 @@ export class CaltraClient {
     });
   }
   async startLiveConnection(sessionId: string, owner: CaltraLiveOwner, sdp: string, signal?: AbortSignal, onRequestSent?: () => void,
-    options?: Pick<CaltraLiveStartOptions, "decisionPhotos" | "photoOnFirstSilentDelegation">) {
-    const capabilities = options?.decisionPhotos === true ? `${liveStartCapabilities}, photo-decision-v1` : liveStartCapabilities;
+    options?: Pick<CaltraLiveStartOptions, "decisionPhotos" | "photoOnFirstSilentDelegation"> & { parallelPhotoCommands?: boolean }) {
+    const capabilities = options?.decisionPhotos === true
+      ? `${liveStartCapabilities}, photo-decision-v1${options.parallelPhotoCommands ? `, ${parallelPhotoCommands}` : ""}`
+      : liveStartCapabilities;
     const body = JSON.stringify({ connection_id: owner.connectionId, sdp_offer: sdp,
       ...(options?.photoOnFirstSilentDelegation === true ? { photo_on_first_silent_delegation: true } : {}) });
     return this.request(`/sessions/${encodeURIComponent(sessionId)}/live`,LiveResponseSchema,{method:'POST',signal:signal?AbortSignal.any([signal,AbortSignal.timeout(25000)]):AbortSignal.timeout(25000),
@@ -425,7 +428,7 @@ export class CaltraClient {
         accept: `text/event-stream, ${turnActivityAccept}`,
         'x-caltra-live-state':'true',
         ...(options.liveOwner ? {
-          [liveTransportsHeader]: `${liveTransports}, photo-command-v1`,
+          [liveTransportsHeader]: `${liveTransports}, photo-command-v1, ${parallelPhotoCommands}`,
           "x-caltra-live-connection-id": options.liveOwner.connectionId,
           "x-caltra-live-control-token": options.liveOwner.controlToken,
         } : {}),
