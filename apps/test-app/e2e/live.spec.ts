@@ -597,6 +597,13 @@ for (const camera of [false, true]) test(`shows Live ${camera ? "camera" : "voic
   const voiceDot = signal.locator(".caltra-voice-signal__body");
   const hasRing = () => signal.evaluate(element => parseFloat(getComputedStyle(element, "::before").borderTopWidth) > 0);
   const dotBackground = () => voiceDot.evaluate(element => getComputedStyle(element).backgroundImage);
+  const expectPendingDot = async () => {
+    await expect(voiceDot.locator("svg")).toBeVisible();
+    await expect(voiceDot).toHaveCSS("filter", "saturate(0.28)");
+    // The ring belongs to the outer signal and keeps its full color.
+    await expect(signal).toHaveCSS("filter", "none");
+    expect(await hasRing()).toBe(true);
+  };
   await expect(pending).toHaveText("Connecting…");
   const initialBackground = camera ? undefined : await dotBackground();
   await page.getByRole("button", { name: "Turn the microphone off" }).click();
@@ -609,8 +616,7 @@ for (const camera of [false, true]) test(`shows Live ${camera ? "camera" : "voic
     await expect(pending).toBeInViewport({ ratio: 1 });
   } else {
     await expect(signal).toHaveAttribute("data-mode", "connecting");
-    await expect(voiceDot.locator("svg")).toBeVisible();
-    expect(await hasRing()).toBe(true);
+    await expectPendingDot();
     expect(await signal.evaluate(element => getComputedStyle(element, "::before").animationName)).toBe("none");
     const [orb, caption, hangup] = await Promise.all([signal.boundingBox(), pending.boundingBox(), end.boundingBox()]);
     expect(caption!.y).toBeGreaterThanOrEqual(orb!.y + orb!.height * .9);
@@ -622,14 +628,15 @@ for (const camera of [false, true]) test(`shows Live ${camera ? "camera" : "voic
   if (camera) await expect.poll(() => preview.evaluate((video: HTMLVideoElement) => video.currentTime)).toBeGreaterThan(0);
   if (!camera) {
     expect(await dotBackground()).toBe(initialBackground);
+    await expect(voiceDot).toHaveCSS("filter", "none");
     expect(await hasRing()).toBe(false);
     await interrupt("disconnected");
     await expect(pending).toHaveText("Reconnecting…");
-    await expect(voiceDot.locator("svg")).toBeVisible();
+    await expectPendingDot();
     expect(await dotBackground()).toBe(initialBackground);
-    expect(await hasRing()).toBe(true);
     await interrupt("connected");
     await expect(pending).toHaveCount(0);
+    await expect(voiceDot).toHaveCSS("filter", "none");
     expect(await hasRing()).toBe(false);
     expect(attempts).toBe(1);
   }

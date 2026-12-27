@@ -294,6 +294,7 @@
 /* Keep the signal's original box, so controls stay put as media resumes. */
 .caltra-chat .caltra-voice-signal[data-mode="connecting"] .caltra-voice-signal__body {
   grid-area: 1 / 1;
+  filter: saturate(.28);
 }
 .caltra-chat .caltra-voice-signal[data-mode="connecting"]::before,
 .caltra-chat .caltra-camera-connection > span::before {
