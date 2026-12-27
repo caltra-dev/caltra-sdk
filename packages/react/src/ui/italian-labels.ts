@@ -13,6 +13,7 @@ export const italian = {
   messageFailed: "Non è stato possibile completare il messaggio.", assistant: "Assistente", user: "Tu",
   toolRunning: "In esecuzione…", toolCompleted: "Completato", toolFailed: "Non riuscito",
   toolArguments: "Argomenti", toolResult: "Risultato", toolError: "Errore",
+  liveConnecting: "Connessione in corso…", liveReconnecting: "Riconnessione in corso…",
   liveOffline: "Sei offline",
   cameraNotFound: "Nessuna fotocamera trovata", cameraDenied: "Accesso alla fotocamera bloccato", cameraStopped: "Fotocamera interrotta",
   cameraFailed: "Impossibile avviare la fotocamera", cameraSwitchFailed: "Impossibile cambiare fotocamera", cameraRejected: "Questa chiamata non accetta video",

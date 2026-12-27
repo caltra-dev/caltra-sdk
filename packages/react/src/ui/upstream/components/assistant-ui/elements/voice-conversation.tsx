@@ -46,6 +46,7 @@ export function VoiceConversation({
   videoNotice,
   videoBlocked = false,
   showStatusText = true,
+  connectionLabel,
   layout = "card",
   className,
   ...props
@@ -84,6 +85,8 @@ export function VoiceConversation({
   videoBlocked?: boolean;
   /** Keep the status accessible while allowing a dot-only visual presentation. */
   showStatusText?: boolean;
+  /** Compact calls show the pending status beneath the signal. A camera overlay can own it instead. */
+  connectionLabel?: string | null;
   /** The compact composer layout shares the existing chat transcript. */
   layout?: "card" | "composer";
 }) {
@@ -109,8 +112,8 @@ export function VoiceConversation({
     >
       {videoStream && <SelfPreview stream={videoStream} compact={compact} onSwitchCamera={onSwitchCamera}>{previewOverlay}</SelfPreview>}
       {compact ? (
-        <span className="caltra-voice-signal" data-mode={mode} data-muted={muted || undefined} aria-hidden="true">
-          <span className="caltra-voice-signal__body" style={{ transform: `scale(${0.63 + (active ? Math.sqrt(level) * 0.37 : 0)})` }}>
+        <span className="caltra-voice-signal" data-mode={mode} data-muted={muted || undefined} aria-hidden={!connectionLabel || undefined}>
+          <span className="caltra-voice-signal__body" aria-hidden="true" style={{ transform: `scale(${0.63 + (active ? Math.sqrt(level) * 0.37 : 0)})` }}>
             <svg viewBox="0 0 64 64" focusable="false">
               <defs>
                 <filter id={smokeFilter} x="-25%" y="-25%" width="150%" height="150%">
@@ -131,6 +134,7 @@ export function VoiceConversation({
               </g>
             </svg>
           </span>
+          {connectionLabel && <span className="caltra-voice-connection" role="status">{connectionLabel}</span>}
         </span>
       ) : (
         <button
@@ -186,12 +190,12 @@ export function VoiceConversation({
       </button>
       )}
 
-      <div className={showStatusText ? "flex flex-col items-center gap-1" : "sr-only"} role="status">
+      {connectionLabel === undefined && <div className={showStatusText ? "flex flex-col items-center gap-1" : "sr-only"} role="status">
         <span className="text-[13.5px] font-medium">{!showStatusText && muted ? "Microphone muted" : CAPTION[mode]}</span>
         {showStatusText && <span className={cn(mono, "text-muted-foreground")}>
           {muted ? "Mic off" : canInterrupt ? "Tap to interrupt" : HINT[mode]}
         </span>}
-      </div>
+      </div>}
 
       {!compact && <div className="flex min-h-[4.5rem] w-full flex-col gap-1.5">
         {transcript.map((turn) => (
@@ -377,7 +381,7 @@ function VideoButton({ video, compact, onToggle, notice, blocked }: {
 
 /** Small muted self-view of the shared camera; the stream itself is owned by the Live call. */
 export function SelfPreview({ stream, compact, onSwitchCamera, children }: {
-  stream: MediaStream; compact: boolean; onSwitchCamera?: () => void; children?: ReactNode;
+  stream: MediaStream | null; compact: boolean; onSwitchCamera?: () => void; children?: ReactNode;
 }) {
   const t = useThreadText();
   const video = useRef<HTMLVideoElement>(null);

@@ -68,9 +68,11 @@ export class CaltraLivePcmAudio {
 
   /** Resumes a context the browser suspended for autoplay. Returns whether playback can be heard. */
   async resume(): Promise<boolean> {
-    if (!this.context) return true;
-    try { await this.context.resume(); } catch { /* The state check below reports the outcome. */ }
-    return this.context.state === 'running';
+    const context = this.context;
+    if (!context) return true;
+    try { await context.resume(); } catch { /* The state check below reports the outcome. */ }
+    // Hangup can close and release the context while the browser is resuming it.
+    return this.context === context && context.state === 'running';
   }
 
   /** Queues one 24 kHz PCM16 little-endian chunk directly after the previous one. */

@@ -261,6 +261,24 @@ describe('relay transport',()=>{
 });
 
 describe('camera',()=>{
+ it('publishes requested video while waiting for microphone access and honors cancellation',async()=>{
+  const client=transport(),live=new CaltraLive(client,sessionId,()=>{});
+  const grant=Promise.withResolvers<ReturnType<typeof makeStream>>();
+  getUserMedia.mockReturnValueOnce(grant.promise);
+  await live.refresh();
+  const start=live.start({video:true});
+  expect(live.getSnapshot()).toMatchObject({status:'connecting',video:'starting',videoStream:null});
+  live.stopVideo();
+  live.setMuted(true);
+  grant.resolve(makeStream(microphone));
+  await start;
+  await vi.waitFor(()=>expect(Socket.all).toHaveLength(1));
+  Socket.last.open();Socket.last.text({type:'ready',video:'available',resumed:false});
+  expect(getUserMedia).toHaveBeenCalledOnce();
+  expect(live.getSnapshot()).toMatchObject({video:'off',muted:true});
+  expect(microphone.enabled).toBe(false);
+  await live.stop();
+ });
  it('keeps voice running when the camera is refused',async()=>{
   cameraAnswer=async()=>{throw new DOMException('denied','NotAllowedError');};
   const {live,socket}=await call(undefined,{video:true});
