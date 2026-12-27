@@ -81,6 +81,7 @@ describe("session bootstrap", () => {
       await vi.waitFor(() => expect(fixture.bootstrap).toHaveBeenCalledOnce());
       const headers = new Headers(fixture.fetch.mock.calls[1]?.[1]?.headers);
       expect(headers.get("x-caltra-live-transports")).toContain("photo-command-v1");
+      expect(headers.get("x-caltra-live-transports")).toContain("photo-command-v2");
       expect(headers.get("x-caltra-live-connection-id")).toBe(connectionId);
       expect(headers.get("x-caltra-live-control-token")).toBe(owner.controlToken);
       expect(subscribe).toHaveBeenCalledWith(owner, true);

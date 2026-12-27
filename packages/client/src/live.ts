@@ -60,6 +60,8 @@ export interface CaltraLiveSnapshot {
   cameraZoom?:CameraZoom;
   /** Countdown and temporary confirmation for a still from the currently shared camera. */
   photoCapture?:CaltraLivePhotoCaptureSnapshot|null;
+  /** All active and recently settled photos, in shutter request order. */
+  photoCaptures?:readonly CaltraLivePhotoCaptureSnapshot[];
   photoLocation?:boolean;
 }
 type Transport=Pick<CaltraClient,'getLiveConnection'|'startLiveConnection'|'stopLiveConnection'>
@@ -151,7 +153,7 @@ export class CaltraLive {
           : uploadLivePhoto.call(client, sessionId, name, blob, signal),
         discard: id => removeAttachment.call(client, sessionId, id),
         report: (owner, id, result) => completeLivePhotoCapture.call(client, sessionId, owner, id, result),
-        changed: photoCapture => this.update({ photoCapture }),
+        changed: (photoCapture, photoCaptures) => this.update({ photoCapture, photoCaptures }),
       });
     }
   }
@@ -349,6 +351,7 @@ export class CaltraLive {
       const silentPhotoAllowed=Boolean(videoTransceiver&&this.photoCapture&&photoOnFirstSilentDelegation===true);
       const photoOptions=this.decisionPhotos||silentPhotoAllowed?{
           ...(this.decisionPhotos?{decisionPhotos:true}:{}),
+          ...(this.decisionPhotos&&this.usesSessionEvents?{parallelPhotoCommands:true}:{}),
           ...(silentPhotoAllowed?{photoOnFirstSilentDelegation:true}:{}),
         }:undefined;
       const submit=()=>this.client.startLiveConnection(this.sessionId,owner,sdpOffer,abort.signal,()=>startup.record('fetchMs'),photoOptions);

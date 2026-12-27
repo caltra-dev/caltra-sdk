@@ -1,6 +1,8 @@
 import {afterEach,beforeEach,expect,it,vi} from 'vitest';
 import {CaltraLive,LiveResponseSchema,type CaltraLiveOwner,type CaltraLiveResponse} from '../src/live.js';
 import {CaltraClient} from '../src/client.js';
+import {CaltraSessionRuntime} from '../src/session_runtime.js';
+import {CaltraSessionEventConnection} from '../src/event_connection.js';
 import {CaltraApiError} from '../src/error.js';
 import {CaltraLiveDisconnectSchema} from '../src/live_disconnect.js';
 import {LiveDiagnosticReportSchema} from '../src/live_diagnostics.js';
@@ -1503,11 +1505,7 @@ it.each(['initial startup','replacement startup'])('respects camera off while ap
 const photoId='40000000-0000-4000-8000-000000000002';
 const photoAttachmentId='40000000-0000-4000-8000-000000000003';
 
-async function photoCall({share=true, countdown=0, expires=15000, geolocation, decisionPhotos, sourceId, connecting=false, sessionEvents=true,
-  photoOnFirstSilentDelegation, videoAvailable=true}: {
-  share?:boolean; countdown?:number; expires?:number; geolocation?: Pick<Geolocation,'getCurrentPosition'>;
-  decisionPhotos?:boolean; sourceId?:string; connecting?:boolean; sessionEvents?:boolean; photoOnFirstSilentDelegation?:boolean; videoAvailable?:boolean;
-}={}) {
+function photoDevice(videoAvailable=true, geolocation?:Pick<Geolocation,'getCurrentPosition'>) {
   const front=new CameraTrack(),back=new CameraTrack();
   const getUserMedia=vi.fn(async(constraints:MediaStreamConstraints)=>constraints.video
     ? (typeof constraints.video==='object'&&typeof constraints.video.facingMode==='object'?back:front).stream
@@ -1526,6 +1524,16 @@ async function photoCall({share=true, countdown=0, expires=15000, geolocation, d
     uploadLivePhoto:vi.fn<CaltraClient['uploadLivePhoto']>(async()=>photoAttachmentId),
     removeAttachment:vi.fn<CaltraClient['removeAttachment']>(async()=>({id:photoAttachmentId})),
   };
+  return {client,document,video,jpeg,createElement,drawImage,toBlob,getUserMedia,front};
+}
+
+async function photoCall({share=true, countdown=0, expires=15000, geolocation, decisionPhotos, sourceId, connecting=false, sessionEvents=true,
+  photoOnFirstSilentDelegation, videoAvailable=true}: {
+  share?:boolean; countdown?:number; expires?:number; geolocation?: Pick<Geolocation,'getCurrentPosition'>;
+  decisionPhotos?:boolean; sourceId?:string; connecting?:boolean; sessionEvents?:boolean; photoOnFirstSilentDelegation?:boolean; videoAvailable?:boolean;
+}={}) {
+  const device=photoDevice(videoAvailable,geolocation);
+  const {client,document}=device;
   const live=new CaltraLive(client,sessionId,()=>{},sessionEvents);
   if(!videoAvailable)client.getLiveConnection.mockResolvedValueOnce({enabled:true,transport:'webrtc',video:false,connection:null});
   await live.refresh();await live.start({decisionPhotos,photoOnFirstSilentDelegation});
@@ -1536,7 +1544,7 @@ async function photoCall({share=true, countdown=0, expires=15000, geolocation, d
     ...(sourceId?{source_event_id:sourceId}:{})};
   const response:CaltraLiveResponse={enabled:true,connection:{...connection(owner),photo_capture}};
   client.getLiveConnection.mockResolvedValue(response);
-  return {live,client,owner,response,document,video,jpeg,createElement,drawImage,toBlob,getUserMedia,front};
+  return {live,owner,response,...device};
 }
 
 const photoSourceId='photo-transcript-1';
@@ -1641,6 +1649,124 @@ it('takes the current frame only on the owner command and keeps consuming speech
   await live.stop();
 });
 
+it('copies both owner frames over SSE while the first upload is stalled and handles replay after reconnect',async()=>{
+  const {client,drawImage,jpeg}=photoDevice();
+  let stream!:ReadableStreamDefaultController<Uint8Array>;
+  const openSessionEvents=vi.fn(async()=>new CaltraSessionEventConnection(new Response(
+    new ReadableStream<Uint8Array>({start:controller=>{stream=controller;}}),
+    {headers:{'x-caltra-live-photo-commands':'1'}},
+  )));
+  const runtime=new CaltraSessionRuntime({
+    ...client,openSessionEvents,sendMessage:vi.fn(),cancelSession:vi.fn(),invalidateToken:vi.fn(),
+    listSessionMessages:async()=>({data:[],next_cursor:null}),
+    getSessionById:async()=>({id:sessionId,agent:{id:sessionId,name:'Agent'},agentIdentity:null,auto_name:false,
+      title:null,title_source:null,title_updated_at:null,created_at:'now',updated_at:'now',external_id:null,status:'active'}),
+  },sessionId,{retryDelay:async()=>{}});
+  const live=runtime.live!;
+  const first=Promise.withResolvers<string>();
+  const secondId=crypto.randomUUID(),secondAttachment=crypto.randomUUID();
+  client.uploadLivePhoto.mockReturnValueOnce(first.promise).mockResolvedValueOnce(secondAttachment);
+  try {
+    await live.refresh();
+    await live.start({decisionPhotos:true});
+    expect(client.startLiveConnection.mock.calls[0]![5]).toMatchObject({decisionPhotos:true,parallelPhotoCommands:true});
+    Peer.current.event('session.started');
+    await live.startVideo();
+    const owner=live.owner!;
+    client.getLiveConnection.mockResolvedValue({enabled:true,connection:{...connection(owner),photo_capture:null}});
+    await runtime.start();
+    const send=(id:string,filename:string)=>{
+      const data={session_id:sessionId,connection_id:owner.connectionId,photo_capture:{id,filename,
+        countdown_seconds:0,source_event_id:id,expires_at:new Date(Date.now()+15000).toISOString(),
+        shutter_expires_at:new Date(Date.now()+5000).toISOString()}};
+      stream.enqueue(new TextEncoder().encode(`event: session.live.photo.requested\nid: photo:${id}\ndata: ${JSON.stringify(data)}\n\n`));
+    };
+    send(photoId,'photo-1.jpg');
+    await vi.waitFor(()=>expect(client.uploadLivePhoto).toHaveBeenCalledOnce());
+    const firstSignal=client.uploadLivePhoto.mock.calls[0]![3];
+    client.getLiveConnection.mockResolvedValueOnce({enabled:true,connection:{...connection(owner),photo_capture:{
+      id:crypto.randomUUID(),filename:'stale.jpg',countdown_seconds:0,expires_at:new Date(Date.now()+15000).toISOString(),
+    }}});
+    await live.refresh();
+    send(secondId,'photo-2.jpg');
+    await vi.waitFor(()=>expect(client.completeLivePhotoCapture).toHaveBeenCalledExactlyOnceWith(
+      sessionId,owner,secondId,{attachment_id:secondAttachment}));
+    expect(firstSignal.aborted).toBe(false);
+    expect(client.uploadLivePhoto.mock.calls.map(call=>call.slice(0,3))).toEqual([
+      [sessionId,'photo-1.jpg',jpeg],[sessionId,'photo-2.jpg',jpeg],
+    ]);
+    expect(live.getSnapshot().photoCaptures).toMatchObject([{id:photoId,status:'saving'},{id:secondId,status:'saved'}]);
+    stream.close();
+    await vi.waitFor(()=>expect(openSessionEvents).toHaveBeenCalledTimes(2));
+    send(photoId,'photo-1.jpg');
+    send(secondId,'photo-2.jpg');
+    first.resolve(photoAttachmentId);
+    await vi.waitFor(()=>expect(live.getSnapshot().photoCaptures?.map(photo=>photo.status)).toEqual(['saved','saved']));
+    expect(client.completeLivePhotoCapture).toHaveBeenLastCalledWith(sessionId,owner,photoId,{attachment_id:photoAttachmentId});
+    expect(client.completeLivePhotoCapture).toHaveBeenCalledTimes(2);
+    expect(client.removeAttachment).not.toHaveBeenCalled();
+    expect(drawImage).toHaveBeenCalledTimes(2);
+    expect(live.getSnapshot().photoCapture?.id).toBe(secondId);
+  } finally {
+    await runtime.stop();
+  }
+});
+
+it('keeps a failed upload visible through another success and expires each preview independently',async()=>{
+  vi.useFakeTimers();
+  const call=await photoCall({decisionPhotos:true});
+  const {live,client,owner,drawImage}=call;
+  const first=directPhoto(call);
+  const second={...first,photo_capture:{...first.photo_capture,id:crypto.randomUUID(),filename:'photo-2.jpg'}};
+  const success=Promise.withResolvers<string>();
+  client.uploadLivePhoto.mockRejectedValueOnce(new Error('upload failed')).mockReturnValueOnce(success.promise);
+  live.setPhotoCommandStream(owner);
+  live.requestPhoto(first);
+  live.requestPhoto(second);
+  expect(drawImage).toHaveBeenCalledTimes(2);
+  await vi.advanceTimersByTimeAsync(1000);
+  success.resolve(photoAttachmentId);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(live.getSnapshot().photoCaptures).toMatchObject([{id:photoId,status:'failed'},{id:second.photo_capture.id,status:'saved'}]);
+  expect(live.getSnapshot().photoCapture?.status).toBe('failed');
+  expect(client.completeLivePhotoCapture).toHaveBeenCalledWith(sessionId,owner,photoId,{error:'upload_failed'});
+  await vi.advanceTimersByTimeAsync(2000);
+  expect(live.getSnapshot().photoCapture?.status).toBe('saved');
+  await vi.advanceTimersByTimeAsync(1000);
+  live.requestPhoto(first);
+  live.requestPhoto(second);
+  expect(live.getSnapshot().photoCaptures).toEqual([]);
+  expect(drawImage).toHaveBeenCalledTimes(2);
+  await live.stop();
+});
+
+it('expires one upload and cancels only the remaining pending commands when the tab hides',async()=>{
+  vi.useFakeTimers();
+  const call=await photoCall({decisionPhotos:true});
+  const {live,client,owner,document}=call;
+  const first=directPhoto(call);
+  const late=Promise.withResolvers<string>();
+  client.uploadLivePhoto.mockReturnValueOnce(late.promise).mockReturnValueOnce(new Promise(()=>{}))
+    .mockReturnValueOnce(new Promise(()=>{}));
+  live.setPhotoCommandStream(owner);
+  live.requestPhoto({...first,photo_capture:{...first.photo_capture,expires_at:new Date(Date.now()+500).toISOString()}});
+  const pending=[crypto.randomUUID(),crypto.randomUUID()];
+  for(const id of pending)live.requestPhoto({...first,photo_capture:{...first.photo_capture,id}});
+  await vi.advanceTimersByTimeAsync(501);
+  expect(client.uploadLivePhoto.mock.calls.map(call=>call[3].aborted)).toEqual([true,false,false]);
+  expect(live.getSnapshot().photoCaptures?.map(photo=>photo.id)).toEqual([photoId,...pending]);
+  expect(live.getSnapshot().photoCapture).toMatchObject({id:photoId,status:'failed'});
+  document.visibilityState='hidden';
+  document.dispatchEvent(new Event('visibilitychange'));
+  late.resolve(photoAttachmentId);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(client.removeAttachment).toHaveBeenCalledExactlyOnceWith(sessionId,photoAttachmentId);
+  expect(client.completeLivePhotoCapture.mock.calls).toEqual(pending.map(id=>[sessionId,owner,id,{error:'cancelled'}]));
+  expect(live.getSnapshot().photoCaptures).toMatchObject([{id:photoId,status:'failed'}]);
+  await live.stop();
+  expect(live.getSnapshot().photoCaptures).toEqual([]);
+});
+
 it('rejects a stale shutter, wrong owner, wrong session, replaced stream or ended call',async()=>{
   const call=await photoCall({decisionPhotos:true});
   const {live,owner,drawImage,client}=call;
@@ -1666,7 +1792,10 @@ it.each(['disabled','hidden','camera off'] as const)('requires opt-in and visibl
   live.requestPhoto(directPhoto(call));
   expect(drawImage).not.toHaveBeenCalled();
   expect(client.uploadLivePhoto).not.toHaveBeenCalled();
-  if(cause!=='disabled')expect(client.completeLivePhotoCapture).toHaveBeenCalledWith(sessionId,owner,photoId,{error:'camera_unavailable'});
+  if(cause!=='disabled'){
+    expect(client.completeLivePhotoCapture).toHaveBeenCalledWith(sessionId,owner,photoId,{error:'camera_unavailable'});
+    expect(live.getSnapshot().photoCapture).toMatchObject({id:photoId,status:'failed'});
+  }
   await live.stop();
 });
 
@@ -1700,6 +1829,7 @@ it.each(['camera off','camera switch','visibility','call end','upload failure'] 
 
 it.each([true,false])('uses an owner state request only after legacy negotiation or standalone use, session events %s',async sessionEvents=>{
   const {live,client,drawImage,owner}=await photoCall({decisionPhotos:true,sourceId:photoSourceId,sessionEvents});
+  if(!sessionEvents)expect(client.startLiveConnection.mock.calls[0]![5]).toEqual({decisionPhotos:true});
   if(sessionEvents){
     await live.refresh();
     expect(drawImage).not.toHaveBeenCalled();
