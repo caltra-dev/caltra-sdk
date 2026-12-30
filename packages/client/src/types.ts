@@ -1,6 +1,7 @@
 import type { LivePhotoCommand } from "./live_photo_capture.js";
 import type { CaltraAuthProvider } from "./auth_provider_interface.js";
 import type { CaltraQuestionAnswersPart } from "./session_questions.js";
+import type { CaltraVaultPasswordRequestPart } from "./vault_password_requests.js";
 /** JSON-only application data captured with a user message; never projected into UI history. */
 export type CaltraJsonValue = string | number | boolean | null | readonly CaltraJsonValue[] | { readonly [key: string]: CaltraJsonValue };
 export type CaltraMessageContext = { readonly [key: string]: CaltraJsonValue };
@@ -117,7 +118,7 @@ export interface CaltraSessionMessage {
   text: string;
   /** Transcript-only notice. It does not control the enclosing turn status. */
   compaction_status?: "in_progress" | "completed" | "failed";
-  parts?: CaltraQuestionAnswersPart[];
+  parts?: (CaltraQuestionAnswersPart | CaltraVaultPasswordRequestPart)[];
   tool_calls?: CaltraToolCall[];
   tool_call_count?: number;
   has_question_tool?: boolean;

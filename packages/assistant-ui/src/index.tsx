@@ -19,6 +19,8 @@ export interface AssistantUiRuntimeOptions {
   initializing?: boolean;
   /** Surface submitted answers as a data part while the host manages open questions separately. */
   questionParts?: boolean;
+  /** Expose authorized request references to a registered password card renderer. */
+  vaultPasswordParts?: boolean;
   compactionParts?: boolean;
   /** Group available turn activity without exposing it as assistant answer text. */
   turnActivity?: boolean;
@@ -32,7 +34,7 @@ export interface AssistantUiRuntimeOptions {
   automaticPhotoLocation?: boolean;
 }
 
-export function useAssistantUiRuntime(store: CaltraSessionRuntime, { getContext, initializing = false, questionParts = false, compactionParts = false, turnActivity = false, photoUpload, takePhotoLocationConsent, automaticPhotoLocation }: AssistantUiRuntimeOptions = {}): AssistantRuntime {
+export function useAssistantUiRuntime(store: CaltraSessionRuntime, { getContext, initializing = false, questionParts = false, vaultPasswordParts = false, compactionParts = false, turnActivity = false, photoUpload, takePhotoLocationConsent, automaticPhotoLocation }: AssistantUiRuntimeOptions = {}): AssistantRuntime {
   const runtimeRef = useRef<AssistantRuntime | null>(null);
   const snapshot = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
   const maxPhotoLongEdge = photoUpload && (photoUpload.maxLongEdge ?? defaultPhotoLongEdge);
@@ -66,8 +68,8 @@ export function useAssistantUiRuntime(store: CaltraSessionRuntime, { getContext,
     }
   }, [store, getContext]);
 
-  const projection = useMemo(() => new MessageProjection(store.getMessageKey, { questionParts, compactionParts, turnActivity }),
-    [store, questionParts, compactionParts, turnActivity]);
+  const projection = useMemo(() => new MessageProjection(store.getMessageKey, { questionParts, vaultPasswordParts, compactionParts, turnActivity }),
+    [store, questionParts, vaultPasswordParts, compactionParts, turnActivity]);
   // Keep the native reply anchor after submission while the accepted input is
   // waiting for a worker. The native Cancel control still uses the run state.
   const hasPendingReply = snapshot.session?.has_pending_input === true && snapshot.messages.at(-1)?.role === "user";

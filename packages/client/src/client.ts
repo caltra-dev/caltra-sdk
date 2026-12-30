@@ -1,3 +1,4 @@
+import { VaultPasswordRequestPartSchema, VaultPasswordRequestSchema, VaultPasswordReceiptSchema, type CaltraVaultPasswordReply } from "./vault_password_requests.js";
 import { OpenSessionQuestionsSchema, QuestionAnswersPartSchema, SessionQuestionBatchSchema, SessionQuestionHistorySchema, type CaltraSessionQuestionAnswer } from "./session_questions.js";
 import { LiveResponseSchema, type CaltraLiveOwner, type CaltraLiveStartOptions } from "./live.js";
 import type { CaltraLivePhotoCaptureResult } from "./live_photo_capture.js";
@@ -32,7 +33,7 @@ import type {
 
 const messagePartsAccept = "application/json, application/vnd.caltra.message-parts+json";
 const turnActivityAccept = "application/vnd.caltra.turn-activity+json";
-const transcriptAccept = `${messagePartsAccept}, application/vnd.caltra.compaction-status+json, ${turnActivityAccept}, application/vnd.caltra.turn-activity-details+json`;
+const transcriptAccept = `${messagePartsAccept}, application/vnd.caltra.compaction-status+json, ${turnActivityAccept}, application/vnd.caltra.turn-activity-details+json, application/vnd.caltra.vault-password-requests+json`;
 const queuedMessageAccept = "application/vnd.caltra.queued-message+json";
 // The server keeps the legacy session shape unless the client opts into the pending input field.
 const pendingInputAccept = "application/vnd.caltra.pending-input+json";
@@ -73,7 +74,7 @@ const MessageSchema = z.object({
   status: z.enum(["streaming", "completed", "failed", "cancelled"]),
   text: z.string(),
   compaction_status: z.enum(["in_progress", "completed", "failed"]).optional(),
-  parts: z.array(QuestionAnswersPartSchema).optional(),
+  parts: z.array(z.discriminatedUnion("type", [QuestionAnswersPartSchema, VaultPasswordRequestPartSchema])).optional(),
   tool_calls: z.array(ToolSchema).optional(),
   tool_call_count: z.number().int().nonnegative().optional(),
   has_question_tool: z.boolean().optional(),
@@ -241,6 +242,31 @@ export class CaltraClient {
       method: "POST", headers: { "content-type": "application/json" },
       body: JSON.stringify({ message_ids: messageIds }), signal,
     });
+  }
+
+  /** Fetch the authorized target before accepting any input, even on a restored transcript. */
+  async getVaultPasswordRequest(sessionId: string, requestId: string, signal?: AbortSignal) {
+    const request = await this.request(this.vaultPasswordPath(sessionId, requestId), VaultPasswordRequestSchema,
+      { cache: "no-store", redirect: "error", signal });
+    if (request.id !== requestId) throw new Error("Vault request mismatch.");
+    return request;
+  }
+
+  /** Only the settlement endpoint receives the secret. Never expose a reflected response or fetch error. */
+  async submitVaultPasswordRequest(sessionId: string, requestId: string, reply: CaltraVaultPasswordReply, signal?: AbortSignal) {
+    try {
+      return await this.request(this.vaultPasswordPath(sessionId, requestId), VaultPasswordReceiptSchema, {
+        method: "POST", cache: "no-store", redirect: "error", signal,
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify("password" in reply ? { password: reply.password } : { cancel: true }),
+      });
+    } catch {
+      throw new Error("Vault password request failed.");
+    }
+  }
+
+  private vaultPasswordPath(sessionId: string, requestId: string) {
+    return `/sessions/${encodeURIComponent(sessionId)}/vault-password-requests/${z.uuid().parse(requestId)}`;
   }
 
   /** Loads the durable batch attached to an assistant tool call. */
