@@ -67,7 +67,8 @@ export function toolMedia(result: unknown, call?: { name: string; status: unknow
 
   if (call?.status !== "completed" || (call.name !== "read_attachment" && call.name !== "pdf_render")) return;
   // Older read_attachment responses contain only the original file ID and name.
-  const legacy = call.name === "read_attachment" && Object.keys(result).length === 2;
+  const legacy = call.name === "read_attachment" && "attachment_id" in result && "name" in result
+    && Object.keys(result).length === 2;
   const receipt = legacy ? result : metadata;
   if (!receipt || typeof receipt !== "object" || !("attachment_id" in receipt) || typeof receipt.attachment_id !== "string"
     || !("name" in receipt) || typeof receipt.name !== "string" || !call.arguments || typeof call.arguments !== "object"

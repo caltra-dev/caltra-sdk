@@ -155,13 +155,14 @@ it("grows one native group across backend steps and loads details with their sou
 
 const pageImage = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
 
-it.each(["summary", "live receipt", "legacy receipt", "inline"] as const)("shows mixed tool output on expansion for %s", async mode => {
+it.each(["summary", "live receipt", "image receipt", "legacy receipt", "inline"] as const)("shows mixed tool output on expansion for %s", async mode => {
   URL.createObjectURL = vi.fn(() => "blob:tool-page");
   URL.revokeObjectURL = vi.fn();
-  const receipt = { content: [{ type: "text", text: "Page 1 of 3" }], structuredContent: { attachment_id: "manual", name: "Manual.pdf", page: 1 } };
+  const isRead = mode === "legacy receipt" || mode === "image receipt";
+  const receipt = { content: [{ type: "text", text: "Page 1 of 3" }], structuredContent: { attachment_id: "manual", name: "Manual.pdf", ...(isRead ? {} : { page: 1, page_count: 3 }) } };
   const full = { ...receipt, content: [...receipt.content, { type: "image", mimeType: "image/png", data: pageImage }] };
-  const summary = { id: "page", name: mode === "legacy receipt" ? "read_attachment" : "pdf_render", status: "completed" };
-  const args = { attachment_id: "manual", page: 1 };
+  const summary = { id: "page", name: isRead ? "read_attachment" : "pdf_render", status: "completed" };
+  const args = { attachment_id: "manual", ...(isRead ? {} : { page: 1 }) };
   const saved = mode === "legacy receipt" ? { attachment_id: "manual", name: "Manual.pdf" } : receipt;
   const call = mode === "summary" ? summary : { ...summary, arguments: args, result: mode === "inline" ? full : saved };
   const client = {

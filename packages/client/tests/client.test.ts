@@ -281,6 +281,7 @@ it("requests a fresh read only for matching completed legacy image receipts", as
   const receipt = { attachment_id: "file", name: "Drawing.png" };
   const call = { name: "read_attachment", arguments: { attachment_id: "file" }, status: "completed" };
   expect(toolMedia(receipt, call)?.hasImages).toBe(false);
+  expect(toolMedia({ content: [{ type: "text", text: "Drawing.png" }], structuredContent: receipt }, call)?.hasImages).toBe(false);
   expect(toolMedia(receipt, { ...call, arguments: { attachment_id: "other" } })).toBeUndefined();
   expect(toolMedia(receipt, { ...call, name: "third_party" })).toBeUndefined();
   expect(toolMedia(receipt, { ...call, status: "failed" })).toBeUndefined();
