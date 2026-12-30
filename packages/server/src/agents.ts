@@ -5,7 +5,7 @@ import { CaltraServerError } from "./error.js";
 import { CaltraAgentModelPolicyClient, type CaltraAgentModelPolicy, type CaltraAgentModelPolicyTarget, type CaltraAgentModelPolicyUpdate } from "./agent_model_policy.js";
 
 /** Hosted agent capabilities a server can synchronize. `browser` gives the agent browser tools. */
-export type CaltraAgentCapability = "attachments" | "browser" | "session_questions" | "web_search" | "background_execution" | "display_artifacts" | "interactive_approval" | "receive_external_events";
+export type CaltraAgentCapability = "attachments" | "browser" | "sandbox" | "session_questions" | "web_search" | "background_execution" | "display_artifacts" | "interactive_approval" | "receive_external_events";
 
 export interface CaltraAgentLookup {
   workspaceId: string;
@@ -15,6 +15,8 @@ export interface CaltraAgentLookup {
   instructions?: string;
   /** Synchronizes capabilities when provided; omit to preserve UI settings, or pass [] to disable all. */
   capabilities?: CaltraAgentCapability[];
+  /** Patch only Browser tools. Mutually exclusive with a full capabilities replacement. */
+  browserEnabled?: boolean;
   /** Patch saved loading/enablement; omission preserves settings and null is not accepted. */
   capabilityLoading?: CaltraCapabilitySettingsChange[];
   externalId?: string;
@@ -46,6 +48,9 @@ export class CaltraAgentsClient {
   async get(input: CaltraAgentCreateIfMissing): Promise<CaltraServerAgent>;
   async get(input: CaltraAgentLookup): Promise<CaltraServerAgent | null>;
   async get(input: CaltraAgentLookup | CaltraAgentCreateIfMissing): Promise<CaltraServerAgent | null> {
+    if (input.capabilities !== undefined && input.browserEnabled !== undefined) {
+      throw new TypeError("Specify either capabilities or browserEnabled.");
+    }
     const createIfMissing = "createIfMissing" in input ? input.createIfMissing : undefined;
     if (input.owner.agentIdentityExternalId !== undefined && input.owner.tenantUserExternalId !== undefined) {
       throw new TypeError("Choose either a tenant user or an agent identity as the agent owner.");
@@ -55,6 +60,7 @@ export class CaltraAgentsClient {
       body: JSON.stringify({
         capability_loading: input.capabilityLoading,
         capabilities: input.capabilities,
+        browser_enabled: input.browserEnabled,
         external_id: input.externalId,
         instructions: input.instructions,
         owner: input.owner.agentIdentityExternalId !== undefined

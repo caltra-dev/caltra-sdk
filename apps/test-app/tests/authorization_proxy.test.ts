@@ -149,7 +149,7 @@ describe("Browser tools switch", () => {
     }
   });
 
-  it("re-syncs the demo capability list with browser added or removed", async () => {
+  it("updates only browser access, leaving operator-managed grants intact", async () => {
     const bodies: unknown[] = [];
     const fetchImplementation = vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
       bodies.push(JSON.parse(String(init?.body)));
@@ -157,7 +157,7 @@ describe("Browser tools switch", () => {
     });
     const proxy = new TestAppAuthorizationProxy(new TestAppServerConfig({
       CALTRA_API_KEY: "csk_test", CALTRA_API_URL: "http://api.caltra", CALTRA_WORKSPACE_ID: workspaceId,
-      CALTRA_TENANT_USER_EXTERNAL_ID: "sdk-user", CALTRA_DEMO_CAPABILITIES: "web_search, attachments",
+      CALTRA_TENANT_USER_EXTERNAL_ID: "sdk-user",
     }), fetchImplementation as typeof fetch);
     expect(proxy.browserToolsState()).toBeNull();
 
@@ -170,9 +170,10 @@ describe("Browser tools switch", () => {
       `http://api.caltra/server/v1/workspaces/${workspaceId}/agents/get`,
       `http://api.caltra/server/v1/workspaces/${workspaceId}/agents/get`,
     ]);
+    for (const body of bodies) expect(body).not.toHaveProperty("capabilities");
     expect(bodies).toEqual([
-      expect.objectContaining({ capabilities: ["web_search", "attachments", "browser"], owner: { tenant_user_external_id: "sdk-user" } }),
-      expect.objectContaining({ capabilities: ["web_search", "attachments"] }),
+      expect.objectContaining({ browser_enabled: true, owner: { tenant_user_external_id: "sdk-user" } }),
+      expect.objectContaining({ browser_enabled: false }),
     ]);
   });
 
@@ -183,7 +184,4 @@ describe("Browser tools switch", () => {
     expect(proxy.browserToolsState()).toBeNull();
   });
 
-  it("rejects unknown demo capabilities", () => {
-    expect(() => new TestAppServerConfig({ CALTRA_API_KEY: "csk_test", CALTRA_DEMO_CAPABILITIES: "web_search,teleport" })).toThrow();
-  });
 });

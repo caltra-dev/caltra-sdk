@@ -50,6 +50,7 @@ export type { CaltraLiveSnapshot, CaltraLiveOwner, CaltraLiveResponse, CaltraLiv
 export type { CaltraLivePhotoCaptureSnapshot, CaltraLivePhotoCaptureResult } from "./live_photo_capture.js";
 
 export { CaltraBrowserProfilesClient } from "./browser_profiles.js";
+export { CaltraDesktopsClient, type CaltraDesktopStatus, type CaltraDesktopLease, type CaltraDesktopControl, type CaltraDesktopScreenshot } from "./desktops.js";
 export { CaltraWebCredentialsClient } from "./web_credentials.js";
 export type {
   CaltraBrowserProfile,

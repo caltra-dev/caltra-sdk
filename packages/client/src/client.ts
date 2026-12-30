@@ -15,6 +15,7 @@ import { SessionHistoryCache } from "./session_history_cache.js";
 import { CaltraAuthorizationCodeEndpointProvider } from "./authorization_code_provider.js";
 import { CaltraSessionsClient } from "./sessions.js";
 import { CaltraBrowserProfilesClient } from "./browser_profiles.js";
+import { CaltraDesktopsClient } from "./desktops.js";
 import { CaltraWebCredentialsClient } from "./web_credentials.js";
 import type {
   CaltraMessageInput,
@@ -103,6 +104,7 @@ export class CaltraClient {
   readonly agents: CaltraAgentsClient;
   readonly sessions: CaltraSessionsClient;
   readonly browserProfiles: CaltraBrowserProfilesClient;
+  readonly desktops: CaltraDesktopsClient;
   readonly webCredentials: CaltraWebCredentialsClient;
   private readonly apiUrl: string;
   private readonly fetchImplementation: typeof fetch;
@@ -150,6 +152,7 @@ export class CaltraClient {
     this.agents = new CaltraAgentsClient(this);
     this.sessions = new CaltraSessionsClient(this);
     this.browserProfiles = new CaltraBrowserProfilesClient(this);
+    this.desktops = new CaltraDesktopsClient(this);
     this.webCredentials = new CaltraWebCredentialsClient(this);
   }
 
