@@ -1,6 +1,6 @@
 {
   "name": "@caltra/client",
-  "version": "0.31.6",
+  "version": "0.32.0",
   "description": "Framework-neutral browser client for the Caltra Client API",
   "type": "module",
   "sideEffects": false,
