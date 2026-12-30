@@ -1,6 +1,7 @@
 import type { CaltraSessionQuestionAnswer } from "./session_questions.js";
 import { CaltraLive } from "./live.js";
 import type { CaltraAttachment, CaltraMessageContext, CaltraModelSelection, CaltraPhotoLocation } from "./types.js";
+import { ToolRuntime, type CaltraToolMessage } from "./tool_runtime.js";
 import { CaltraReasoningRuntime } from "./reasoning_runtime.js";
 import {
   type CaltraMessageDeltaEvent,
@@ -46,9 +47,10 @@ export interface CaltraSessionRuntimeOptions {
 
 /** Minimal transport contract; useful for deterministic fixtures and custom transports. */
 export type CaltraSessionTransport = Pick<CaltraClient,
-  "listSessionMessages" | "getSessionById" | "sendMessage" | "cancelSession" | "invalidateToken"> & Partial<Pick<CaltraClient, "getSessionBootstrap" | "downloadAttachment" | "getAttachmentSettings" | "stageAttachment" | "finalizeAttachment" | "removeAttachment" | "getLiveConnection" | "startLiveConnection" | "stopLiveConnection" | "startLiveRelay" | "getLiveRelayAccess" | "reportLiveVideoUsage" | "reportLiveDisconnect" | "reportLiveStartup" | "completeLivePhotoCapture" | "uploadLivePhoto" | "listSessionToolSummaries" | "getSessionToolDetails" | "getSessionReasoning" | "openSessionReasoningEvents" | "getSessionQuestionBatch" | "submitSessionQuestionBatch" | "listOpenSessionQuestions" | "submitOpenSessionQuestions">> & {
+  "listSessionMessages" | "getSessionById" | "sendMessage" | "cancelSession" | "invalidateToken"> & Partial<Pick<CaltraClient, "getSessionBootstrap" | "downloadAttachment" | "getAttachmentSettings" | "stageAttachment" | "finalizeAttachment" | "removeAttachment" | "getLiveConnection" | "startLiveConnection" | "stopLiveConnection" | "startLiveRelay" | "getLiveRelayAccess" | "reportLiveVideoUsage" | "reportLiveDisconnect" | "reportLiveStartup" | "completeLivePhotoCapture" | "uploadLivePhoto" | "listSessionToolSummaries" | "getSessionToolDetails" | "openSessionToolSummaryEvents" | "openSessionToolDetailEvents" | "getSessionReasoning" | "openSessionReasoningEvents" | "getSessionQuestionBatch" | "submitSessionQuestionBatch" | "listOpenSessionQuestions" | "submitOpenSessionQuestions">> & {
     openSessionEvents(...args: Parameters<CaltraClient["openSessionEvents"]>): Promise<{
       readonly supportsBootstrap?: boolean;
+      readonly supportsToolStreams?: boolean;
       readonly supportsPhotoCommands?: boolean;
       close(): Promise<void>;
     } & AsyncIterable<CaltraSessionEvent>>;
@@ -83,6 +85,7 @@ export class CaltraSessionRuntime {
   private refreshPending?: Promise<void>;
   private metadataPending?: Promise<void>;
   private refreshAgain = false;
+  private readonly tools: ToolRuntime;
   private readonly toolDetails = new Map<string, ToolDetailCacheEntry>();
   private abortController?: AbortController;
   private connection?: Awaited<ReturnType<CaltraSessionTransport["openSessionEvents"]>>;
@@ -117,6 +120,8 @@ export class CaltraSessionRuntime {
     readonly sessionId: string,
     private readonly options: CaltraSessionRuntimeOptions = {},
   ) {
+    this.tools = new ToolRuntime(client, sessionId, this.listToolSummaries.bind(this), options.retryDelay ?? this.delay,
+      error => this.purgeHistory(error, true));
     this.historyCache = SessionHistoryCache.forClient(client);
     this.cachedEntry = this.historyCache?.open(sessionId, this.toolHistory);
     const restored = this.cachedEntry?.read();
@@ -214,6 +219,7 @@ export class CaltraSessionRuntime {
   async start(): Promise<void> {
     if (this.readyPromise) return await this.readyPromise;
     this.watchHistoryEntry();
+    this.tools.setPaused(false);
     this.abortController = new AbortController();
     this.generation += 1;
     this.createReadyPromise();
@@ -230,14 +236,26 @@ export class CaltraSessionRuntime {
     void this.readyPromise.catch(() => undefined);
   }
 
+  /** Release a hidden chat's ordinary session stream while preserving history and draft state. */
+  async pause(): Promise<void> {
+    if (this.live && (this.live.owner || this.live.getSnapshot().status !== "idle")) return;
+    this.tools.setPaused(true);
+    await this.disconnect();
+  }
+
   async stop(): Promise<void> {
-    const liveStop=this.live?.stop();
+    const liveStop = this.live?.stop();
+    this.tools.clear();
+    this.toolDetails.clear();
+    await Promise.all([liveStop, this.disconnect()]);
+  }
+
+  private async disconnect(): Promise<void> {
     const reasoningStops = [...this.reasoningResources].map(resource => resource.stop());
     this.generation += 1;
     const generation = this.generation;
     this.update({ sendReady: false, messages: this.snapshot.messages.filter(message => !this.pendingSends.has(message.id)) });
     this.pendingSends.clear();
-    this.toolDetails.clear();
     const connection = this.connection;
     this.abortController?.abort();
     this.attemptController?.abort();
@@ -253,7 +271,7 @@ export class CaltraSessionRuntime {
     this.rejectReady?.(new Error("The Caltra session connection was stopped."));
     this.rejectReady = undefined;
     this.resolveReady = undefined;
-    await Promise.all([liveStop,...reasoningStops, connection?.close().catch(() => undefined)]);
+    await Promise.all([...reasoningStops, connection?.close().catch(() => undefined)]);
     if (generation === this.generation) this.live?.stopWatchingClose();
   }
 
@@ -472,6 +490,7 @@ export class CaltraSessionRuntime {
     this.messageKeys.clear();
     this.canonicalMessages.clear();
     this.toolDetails.clear();
+    this.tools.clear();
     this.eventIds.clear();
     this.refreshPending = undefined;
     this.metadataPending = undefined;
@@ -514,7 +533,13 @@ export class CaltraSessionRuntime {
       // rows do not include token deltas. Never append deltas to canonical text.
       if (message.status !== "streaming") {
         this.canonicalMessages.add(message.id);
-        return older && live ? live : message;
+        if (older && live) return live;
+        // Count-only history can settle a message before its calls settle. Keep
+        // provisional identities in the displayed row, outside durable history.
+        if ((message.tool_call_count ?? 0) > 0 && !message.tool_calls?.length && !message.turn_activity?.details && live?.tool_calls?.length) {
+          return { ...message, tool_calls: live.tool_calls };
+        }
+        return message;
       }
       if (!live || (this.historyCache && live.status !== "streaming" && reasoningAtRequest &&
         this.canonicalMessages.delete(message.id))) return message;
@@ -555,6 +580,18 @@ export class CaltraSessionRuntime {
     return [...before, ...merged, ...retained.filter(message => !beforeIds.has(message.id))];
   }
 
+  /** The returned external store opens only when the disclosure acquires a subscription. */
+  toolSummaries(turnId: string, messages: readonly CaltraToolMessage[], live: boolean) {
+    return this.tools.summary(turnId, messages, live,
+      id => this.snapshot.messages.some(row => row.id === id && (row.tool_call_count ?? 0) > 0));
+  }
+
+  /** Shares the expanded call's latest snapshot independently of its enclosing turn. */
+  toolDetail(messageId: string, toolId: string, status?: CaltraToolCall["status"]) {
+    const { details, lifecycle } = this.toolDetailState(messageId, toolId, status);
+    return this.tools.detail(messageId, toolId, lifecycle, details);
+  }
+
   /** Reads summaries for an expanded group, including groups spanning multiple loaded pages. */
   async listToolSummaries(messageIds: readonly string[], signal?: AbortSignal) {
     if (!this.client.listSessionToolSummaries) throw new Error("This transport does not support tool summaries.");
@@ -569,11 +606,11 @@ export class CaltraSessionRuntime {
 
   private toolDetailState(messageId: string, toolId: string, summaryStatus?: CaltraToolCall["status"]) {
     const tool = this.snapshot.messages.find(message => message.id === messageId)?.tool_calls?.find(call => call.id === toolId);
-    const lifecycle = summaryStatus ?? tool?.status;
+    const lifecycle = tool && tool.status !== "running" ? tool.status : summaryStatus ?? tool?.status;
     const key = lifecycle && JSON.stringify([messageId, toolId, lifecycle]);
     const cached = key ? this.toolDetails.get(key) : undefined;
     const embedded = tool?.status === lifecycle && tool?.arguments !== undefined ? tool : undefined;
-    return { key, cached, details: embedded ?? cached?.result };
+    return { key, cached, lifecycle, details: this.tools.cachedDetail(messageId, toolId, lifecycle) ?? embedded ?? cached?.result };
   }
 
   /** Reads previously resolved details for this lifecycle without starting I/O. */
@@ -838,6 +875,7 @@ export class CaltraSessionRuntime {
             throw attemptSignal.reason;
           }
           this.connection = connection;
+          this.tools.negotiate(connection.supportsToolStreams ?? true);
           this.live?.setPhotoCommandStream(liveOwner, connection.supportsPhotoCommands === true);
           const metadataAtAdmission = this.metadataRequest;
           const historyAtAdmission = this.historyRequest;
@@ -938,6 +976,7 @@ export class CaltraSessionRuntime {
       return;
     }
     if (event.event === "session.updated") {
+      this.tools.reconcile();
       this.scheduleRefresh();
       return;
     }
@@ -947,8 +986,15 @@ export class CaltraSessionRuntime {
       || (this.connection?.supportsBootstrap && this.client.getSessionBootstrap))) this.scheduleRefresh();
     if (event.event === "tool.started") {
       const tool = { id: event.data.tool_call_id, name: event.data.tool_name, status: "running" as const };
-      this.update({ isRunning: true, messages: this.snapshot.messages.map(message => message.id === event.data.message_id
-        ? { ...message, tool_calls: [...(message.tool_calls ?? []).filter(call => call.id !== tool.id), tool] } : message) });
+      const existing = this.snapshot.messages.find(message => message.id === event.data.message_id);
+      if (existing?.tool_calls?.some(call => call.id === tool.id)) return;
+      const message: CaltraSessionMessage = existing ?? {
+        id: event.data.message_id, role: "assistant", status: "streaming", text: "", created_at: new Date().toISOString(),
+        turn_activity: { id: event.data.turn_id, started_at: null, completed_at: null, commentary: "" },
+      };
+      const updated = { ...message, tool_calls: [...(message.tool_calls ?? []), tool] };
+      this.update({ isRunning: true, messages: existing
+        ? this.snapshot.messages.map(row => row === existing ? updated : row) : [...this.snapshot.messages, updated] });
       return;
     }
     if (event.event === "message.started" || event.event === "message.delta") {
