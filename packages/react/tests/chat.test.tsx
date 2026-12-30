@@ -696,7 +696,7 @@ it('keeps the regular transcript visible through Live without duplicating speech
 
 function fakeLive(initial:Partial<CaltraLiveSnapshot>) {
  let snapshot:CaltraLiveSnapshot={enabled:true,status:'active',muted:false,elsewhere:false,error:null,playbackBlocked:false,amplitude:0,speaking:false,transcript:[],
-  model:'gemini-4-live',transport:'relay',video:'off',videoError:null,videoStream:null,canSwitchCamera:false,...initial};
+  model:'gemini-live-1',transport:'relay',video:'off',videoError:null,videoStream:null,canSwitchCamera:false,...initial};
  const listeners=new Set<()=>void>();
  const live={getSnapshot:()=>snapshot,subscribe:(listener:()=>void)=>{listeners.add(listener);return()=>listeners.delete(listener);},
   start:vi.fn(async()=>undefined),stop:vi.fn(),setMuted:vi.fn(),startVideo:vi.fn(async()=>undefined),stopVideo:vi.fn(),switchCamera:vi.fn(async()=>undefined),setCameraZoom:vi.fn(),cancelPhotoCapture:vi.fn()};
@@ -802,7 +802,7 @@ it('shows a busy Live trigger until close times out, then offers a recheck with 
 });
 
 describe('Live video',()=>{
- it.each([{model:'gpt-live-1.2',transport:'webrtc'},{model:'gemini-4-live',transport:'relay'}] as const)(
+ it.each([{model:'gpt-live-1.2',transport:'webrtc'},{model:'gemini-live-1',transport:'relay'}] as const)(
   'keeps mute available and enables the video control when a $model call is active',({model,transport})=>{
   const {live,update}=fakeLive({status:'connecting',model,transport});
   render(<CaltraLiveContext.Provider value={{live:live as unknown as CaltraLive,initialView:'embedded'}}><CaltraCallPanel/></CaltraLiveContext.Provider>);

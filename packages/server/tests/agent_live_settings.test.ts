@@ -42,8 +42,8 @@ it("rejects unknown reply timing from the server", async () => {
   await expect(client.agents.getLiveSettings(target)).rejects.toThrow();
 });
 
-it.each(["gpt-live-1.2", "gemini-4-live"] as const)("selects %s with camera sharing", async liveModel => {
-  const voice = liveModel === "gemini-4-live" ? "Kore" : "marin";
+it.each(["gpt-live-1.2", "gemini-live-1", "gemini-live-duplex-1"] as const)("selects %s with camera sharing", async liveModel => {
+  const voice = liveModel === "gpt-live-1.2" ? "marin" : "Kore";
   const models = [{model: liveModel, name: "Live", available: true}];
   const fetch = vi.fn(async (_url: string | URL | Request, _init?: RequestInit) => Response.json({
     ...wire, voice, live_model: liveModel, video_enabled: true, available_live_models: models,

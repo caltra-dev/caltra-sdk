@@ -132,7 +132,7 @@ and use `hidden` when collapsing a panel to retain its draft and transcript.
 
 ## Live calls and video (unreleased)
 
-When the session's runtime has Live enabled, CaltraChat shows a Start Live button in the composer. GPT Live (`gpt-live-1.2`) uses WebRTC and Gemini Live (`gemini-4-live`) uses Caltra's relay. Both models can see the caller's camera when the runtime allows video and the caller opts in.
+When the session's runtime has Live enabled, CaltraChat shows a Start Live button in the composer. GPT Live (`gpt-live-1.2`) uses WebRTC and Gemini Live (`gemini-live-1` and `gemini-live-duplex-1`) uses Caltra's relay. Both models can see the caller's camera when the runtime allows video and the caller opts in.
 
 ```tsx
 <CaltraChat runtime={runtime} live={{ initialView: "embedded", expandTo: "fullscreen" }} />
@@ -160,7 +160,7 @@ In the transcript, drag the video or the animated orb to move the controls and p
 
 `live.startWithVideo` defaults to `false` in all views. Set it to ask for the camera when a video-enabled call starts. During the call, choose **Start video** to share your camera.
 
-Set `live.decisionPhotos` to `true` to capture a photo when the owning tab receives an authorized request during a compatible GPT Live call. The camera must already be sharing in a visible tab. The call continues while the photo saves as a session attachment.
+Set `live.decisionPhotos` to `true` to capture a photo when the owning tab receives an authorized request during a compatible GPT Live or Gemini Live call. The camera must already be sharing in a visible tab. The call continues while the photo saves as a session attachment.
 
 Set `live.photoOnFirstSilentDelegation` to `true` to authorize one silent photo on a visual cue during the first GPT Live delegation while the camera is already sharing. Both photo options default to off.
 

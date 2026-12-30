@@ -83,7 +83,7 @@ export class TestAppAuthorizationProxy {
     const current = await server.agents.getLiveSettings(target);
     return await server.agents.updateLiveSettings({ ...target, settings: {
       enabled: true,
-      platformModelId: current.platformModelId ?? current.models[0]?.id ?? null,
+      platformModelId: update.liveModel === "gpt-live-1.2" ? current.platformModelId ?? current.models[0]?.id ?? null : null,
       voice: TestAppAuthorizationProxy.voices[update.liveModel],
       liveModel: update.liveModel,
       ...(update.videoEnabled !== undefined ? { videoEnabled: update.videoEnabled } : {}),
@@ -91,7 +91,7 @@ export class TestAppAuthorizationProxy {
     } });
   }
 
-  private static readonly voices: Record<CaltraLiveModel, string> = { "gpt-live-1.2": "marin", "gemini-4-live": "Kore" };
+  private static readonly voices: Record<CaltraLiveModel, string> = { "gpt-live-1.2": "marin", "gemini-live-1": "Kore", "gemini-live-duplex-1": "Kore" };
 
   private server(): CaltraServerClient {
     return new CaltraServerClient({ apiKey: this.config.apiKey, apiUrl: this.config.apiUrl, fetch: this.fetchImplementation });

@@ -11,7 +11,7 @@ interface LiveSettings {
   availableLiveModels: { model: string; name: string; available: boolean }[];
   stub: boolean;
 }
-const fallbackModels = [{ model: "gpt-live-1.2", name: "GPT Live 1.2", available: true }, { model: "gemini-4-live", name: "Gemini Live", available: true }];
+const fallbackModels = [{ model: "gpt-live-1.2", name: "GPT Live 1.2", available: true }, { model: "gemini-live-1", name: "Gemini Live 1", available: true }, { model: "gemini-live-duplex-1", name: "Gemini Live Duplex 1", available: true }];
 const noSnapshot = () => undefined;
 const noSubscription = () => () => undefined;
 const readSettings = async (response: Response): Promise<LiveSettings> => {
@@ -89,10 +89,10 @@ export function LiveControls({ live, settingsUrl, options, onOptionsChange }: {
     <p className="demo-settings-hint">Expanded fills the chat. Full screen covers the whole page.</p>
     <label className="demo-toggle"><input type="checkbox" checked={options.startWithVideo ?? false}
       onChange={event => onOptionsChange({ ...options, startWithVideo: event.target.checked })} /> Start with video</label>
-    {settings?.liveModel === "gpt-live-1.2" && <label className="demo-toggle">
+    {settings?.liveModel && !settings.stub && <label className="demo-toggle">
       <input type="checkbox" checked={options.decisionPhotos ?? false} disabled={busy}
         onChange={event => onOptionsChange({ ...options, decisionPhotos: event.target.checked })} />
-      Capture requested photos with Decisions
+      Capture requested photos
     </label>}
     {settings?.liveModel === "gpt-live-1.2" && <label className="demo-toggle">
       <input type="checkbox" checked={options.photoOnFirstSilentDelegation ?? false} disabled={busy || !settings.videoEnabled}

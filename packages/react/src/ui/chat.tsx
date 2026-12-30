@@ -117,7 +117,7 @@ export interface CaltraChatLiveOptions {
    * Permissions-Policy, or embed the chat in an iframe, must allow camera as well as microphone.
    */
   startWithVideo?: boolean;
-  /** Allow requested photos from the already shared camera on a compatible GPT Live call. */
+  /** Allow requested photos from the already shared camera on a compatible Live call. */
   decisionPhotos?: boolean;
   /** Allow one silent photo on a visual cue during the first GPT Live delegation while sharing the camera. */
   photoOnFirstSilentDelegation?: boolean;

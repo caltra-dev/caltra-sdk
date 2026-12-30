@@ -45,7 +45,7 @@ export interface CaltraLiveSnapshot {
   /** WebRTC is repairing the current peer or negotiating a confirmed replacement. */
   reconnecting?:boolean;
   transcript:readonly {id:string;role:'user'|'assistant';text:string}[];
-  /** The Live model the runtime uses, such as gpt-live-1.2 or gemini-4-live; null when unknown. */
+  /** The Live model the runtime uses, such as gpt-live-1.2 or gemini-live-1; null when unknown. */
   model:string|null;
   /** How the call carries media: direct WebRTC (GPT Live) or the Caltra relay (Gemini Live). */
   transport:'webrtc'|'relay'|null;
@@ -69,7 +69,7 @@ type Transport=Pick<CaltraClient,'getLiveConnection'|'startLiveConnection'|'stop
 export interface CaltraLiveStartOptions {
   /** Ask for the camera as the call starts when the runtime allows video. */
   video?:boolean;
-  /** Allow server-requested photos from the shared camera during GPT Live. */
+  /** Allow server-requested photos from the shared camera during GPT Live or Gemini Live. */
   decisionPhotos?:boolean;
   /** Allow one silent photo on a visual cue during the first GPT Live delegation while sharing the camera. */
   photoOnFirstSilentDelegation?:boolean;
@@ -321,7 +321,7 @@ export class CaltraLive {
     const relay=this.snapshot.transport==='relay'&&this.client.startLiveRelay&&this.client.getLiveRelayAccess;
     const startup=new CaltraLiveStartup(relay?'relay':'webrtc',this.startedAt);
     this.startup=startup;
-    this.decisionPhotos=Boolean(!relay&&options.decisionPhotos===true&&this.photoCapture);
+    this.decisionPhotos=Boolean(options.decisionPhotos===true&&this.photoCapture);
     const operation=relay?this.connectRelay(options.video===true,startup):this.connect(options,startup,replacement);
     const pending=operation.finally(()=>{if(this.pending===pending)this.pending=undefined;});this.pending=pending;return pending;
   }
@@ -683,7 +683,8 @@ export class CaltraLive {
       const owner:CaltraLiveOwner={connectionId:crypto.randomUUID(),controlToken:Array.from(crypto.getRandomValues(new Uint8Array(32)),n=>n.toString(16).padStart(2,'0')).join('')};
       this.owner=owner;reserved=true;
       startup.record('requestMs');
-      const result=await this.client.startLiveRelay!(this.sessionId,owner,abort.signal,()=>startup.record('fetchMs'));
+      const result=await this.client.startLiveRelay!(this.sessionId,owner,abort.signal,()=>startup.record('fetchMs'),
+        this.decisionPhotos ? {decisionPhotos:true,parallelPhotoCommands:this.usesSessionEvents} : undefined);
       if(generation!==this.generation)return;
       this.authorizeStartup(startup,result,owner);
       this.ownerChanged();
@@ -1064,14 +1065,21 @@ export class CaltraLive {
     const owner=this.owner;
     const peer=owner?this.peer:undefined;
     const channel=peer?this.channel:undefined;
+    const relay=owner&&!recovery?this.relay:undefined;
     let acknowledge!:()=>void;
     const acknowledged=new Promise<void>(resolve=>{acknowledge=resolve;});
     if(owner)this.acknowledgeStop=acknowledge;
+    // Keep this connection's authenticated signaling until the server drains final usage.
+    // Cleanup below immediately stops capture, camera frames and playback.
+    if(relay){
+      relay.beginStop(acknowledge);
+      this.relay=undefined;
+    }
     // Install the pending stop before notifying subscribers or releasing media.
     const started=Date.now();
     const stopping=Promise.resolve().then(()=>recovery
       ?this.finishRecoveryStop(recovery,owner,peer,channel,usage)
-      :this.finishStop(started,watch,owner,peer,channel,acknowledged,usage));
+      :this.finishStop(started,watch,owner,peer,channel,relay,acknowledged,usage));
     this.stopping=stopping;
     this.startup?.finish('cancelled');
     this.generation++;this.pending=undefined;this.abort?.abort();
@@ -1160,7 +1168,7 @@ export class CaltraLive {
     this.ownerChanged();
   }
   private async finishStop(started:number,watch:CloseWatch|undefined,owner:CaltraLiveOwner|undefined,peer:RTCPeerConnection|undefined,
-    channel:RTCDataChannel|undefined,acknowledged:Promise<void>,usage:Promise<void>|undefined):Promise<void> {
+    channel:RTCDataChannel|undefined,relay:CaltraLiveRelay|undefined,acknowledged:Promise<void>,usage:Promise<void>|undefined):Promise<void> {
     const deadline=new AbortController();
     const signal=deadline.signal;
     const timeout=setTimeout(()=>deadline.abort(),Math.max(0,started+closeWaitMs-Date.now()));
@@ -1175,14 +1183,15 @@ export class CaltraLive {
               this.acknowledgeStop?.();
             }
           });
-          // WebRTC may deliver a provider close sooner than the authenticated POST completes.
-          const handoff=peer?request.then(()=>acknowledged):request;
+          // Either transport can report terminal state while the stop POST is in flight.
+          const handoff=peer||relay?request.then(()=>acknowledged):request;
           await untilAborted(Promise.race([handoff,acknowledged]),signal);
         }
       }catch(error){
         if(error instanceof CaltraApiError&&![408,429,504].includes(error.status)&&!this.snapshot.error)
           this.update({error:error.message});
       }finally{
+        relay?.close();
         this.releaseClosingMedia(peer,channel);
         if(watch&&this.closeWatch===watch)this.update({awaitingClose:true,elsewhere:false,closeTimedOut:watch.timedOut});
       }

@@ -793,9 +793,12 @@ test("updates camera and speech settings for GPT Live in the demo", async ({ pag
     await page.goto(session);
     await page.getByRole("button", { name: "Settings" }).click();
     const model = page.getByRole("combobox", { name: "Live model" });
-    await expect(model).toHaveValue("gemini-4-live");
+    await expect(model).toHaveValue("gemini-live-1");
     const runtime = page.getByText("Runtime reports:");
-    await expect(runtime).toContainText("gemini-4-live");
+    await expect(runtime).toContainText("gemini-live-1");
+    await model.selectOption("gemini-live-duplex-1");
+    await expect(runtime).toContainText("gemini-live-duplex-1");
+    await expect(page.getByRole("combobox", { name: "Speech eagerness" })).toHaveCount(0);
     await model.selectOption("gpt-live-1.2");
     await expect(runtime).toContainText("gpt-live-1.2");
     const camera = page.getByRole("checkbox", { name: "Allow camera" });
@@ -816,12 +819,12 @@ test("updates camera and speech settings for GPT Live in the demo", async ({ pag
     await expect(page.getByRole("alert")).toBeVisible({ timeout: 15_000 });
     await expect(page.getByRole("button", { name: "Start video" })).toHaveCount(0);
     await page.getByRole("button", { name: "Settings" }).click();
-    await model.selectOption("gemini-4-live");
-    await expect(runtime).toContainText("gemini-4-live");
+    await model.selectOption("gemini-live-1");
+    await expect(runtime).toContainText("gemini-live-1");
     await expect(camera).toBeEnabled();
   } finally {
     const reset = await page.request.put("/demo/stub/api/live-settings", {
-      data: { liveModel: "gemini-4-live", videoEnabled: true, speechEagerness: "medium" },
+      data: { liveModel: "gemini-live-1", videoEnabled: true, speechEagerness: "medium" },
     });
     expect(reset.ok()).toBe(true);
   }

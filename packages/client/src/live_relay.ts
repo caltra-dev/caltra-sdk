@@ -93,6 +93,26 @@ export class CaltraLiveRelay {
     if (this.ready) this.socket!.send(JSON.stringify(message));
   }
 
+  /** Hold only established signaling while the owner stops the call. No media or reconnect survives. */
+  beginStop(ended: () => void): void {
+    if (!this.ready) {
+      this.close();
+      return;
+    }
+    this.closed = true;
+    this.attached = false;
+    clearTimeout(this.retry);
+    clearTimeout(this.watchdog);
+    const socket = this.socket!;
+    socket.onclose = null;
+    socket.onmessage = event => {
+      if (typeof event.data !== "string") return;
+      try {
+        if (JSON.parse(event.data)?.type === "ended") ended();
+      } catch { /* Only a relay terminal event may end the wait early. */ }
+    };
+  }
+
   /** Closes locally without reporting; the caller already knows why the call ends. */
   close(): void {
     this.closed = true;clearTimeout(this.retry);clearTimeout(this.watchdog);

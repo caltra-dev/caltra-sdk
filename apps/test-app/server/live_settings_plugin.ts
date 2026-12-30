@@ -34,7 +34,7 @@ export class TestAppLiveSettingsPlugin {
     try {
       if (request.method === "GET") return send(200, TestAppLiveSettingsPlugin.view(await this.proxy.liveSettings()));
       const update = LocalStubLive.UpdateSchema.safeParse(TestAppLiveSettingsPlugin.parse(await TestAppAuthorizationPlugin.readBody(request)));
-      if (!update.success) return send(400, { error: "Send JSON like {\"liveModel\": \"gemini-4-live\", \"videoEnabled\": true}." });
+      if (!update.success) return send(400, { error: "Send JSON like {\"liveModel\": \"gemini-live-1\", \"videoEnabled\": true}." });
       send(200, TestAppLiveSettingsPlugin.view(await this.proxy.updateLiveSettings(update.data)));
     } catch (error) {
       send(502, { error: error instanceof Error ? error.message : "Updating the Live settings failed." });

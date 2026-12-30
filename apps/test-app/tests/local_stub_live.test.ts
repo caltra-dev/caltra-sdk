@@ -35,7 +35,7 @@ it("simulates a Gemini Live relay call under the stub mount and refuses GPT Live
   const apiUrl = `${origin}/demo/stub`;
   const client = new CaltraClient({ apiUrl, authorizationCodeProvider: async () => (await (await fetch(`${apiUrl}/api/client-authorization`, { method: "POST" })).json()).authorization_code });
 
-  expect(await client.getLiveConnection(demoSessionId)).toMatchObject({ enabled: true, transport: "relay", video: true, model: "gemini-4-live", connection: null });
+  expect(await client.getLiveConnection(demoSessionId)).toMatchObject({ enabled: true, transport: "relay", video: true, model: "gemini-live-1", connection: null });
   const owner = { connectionId: crypto.randomUUID(), controlToken: "a".repeat(64) };
   const started = await client.startLiveRelay(demoSessionId, owner);
   expect(started).toMatchObject({ transport: "relay", relay_path: `/client/v1/sessions/${demoSessionId}/live/${owner.connectionId}/relay`, connection: { status: "active" } });

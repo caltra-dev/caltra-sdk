@@ -17,12 +17,12 @@ interface StubCall { id: string; sessionId: string; controlToken: string; status
 export class LocalStubLive {
   private static readonly relayPath = /^\/client\/v1\/sessions\/([^/]+)\/live\/([^/]+)\/relay$/;
   static readonly UpdateSchema = z.object({
-    liveModel: z.enum(["gpt-live-1.2", "gemini-4-live"]).optional(),
+    liveModel: z.enum(["gpt-live-1.2", "gemini-live-1", "gemini-live-duplex-1"]).optional(),
     videoEnabled: z.boolean().optional(),
     speechEagerness: z.enum(["low", "medium", "high"]).optional(),
   }).strict().refine(update=>Object.keys(update).length>0);
   private settings: { liveModel: CaltraLiveModel; videoEnabled: boolean; speechEagerness: CaltraLiveSpeechEagerness } =
-    { liveModel: "gemini-4-live", videoEnabled: true, speechEagerness: "medium" };
+    { liveModel: "gemini-live-1", videoEnabled: true, speechEagerness: "medium" };
   private readonly calls = new Map<string, StubCall>();
   private readonly server = new WebSocketServer({ noServer: true, maxPayload: 300 * 1024 });
 
@@ -30,7 +30,8 @@ export class LocalStubLive {
   liveSettings() {
     return { enabled: true, ...this.settings, stub: true, availableLiveModels: [
       { model: "gpt-live-1.2", name: "GPT Live 1.2", available: true },
-      { model: "gemini-4-live", name: "Gemini Live", available: true },
+      { model: "gemini-live-1", name: "Gemini Live 1", available: true },
+      { model: "gemini-live-duplex-1", name: "Gemini Live Duplex 1", available: true },
     ] };
   }
 
@@ -55,7 +56,7 @@ export class LocalStubLive {
   respond(sessionId: string, suffix: string, method: string, headers: IncomingMessage["headers"], body: Record<string, unknown>): { status: number; body: unknown } | undefined {
     if (suffix === "/live" && method === "GET") return { status: 200, body: this.liveStatus(sessionId, headers) };
     if (suffix === "/live" && method === "POST") {
-      if (this.settings.liveModel !== "gemini-4-live") return LocalStubLive.problem(409, "live_unavailable", "Local stub: GPT Live (WebRTC) is not simulated. Choose Gemini Live to try the relay.");
+      if (this.settings.liveModel === "gpt-live-1.2") return LocalStubLive.problem(409, "live_unavailable", "Local stub: GPT Live (WebRTC) is not simulated. Choose Gemini Live to try the relay.");
       if (body.transport !== "relay") return LocalStubLive.problem(409, "live_transport_mismatch", "This runtime uses the relay transport.");
       const controlToken = headers["x-caltra-live-control-token"];
       const parsed = z.object({ connection_id: z.uuid() }).safeParse(body);
@@ -81,7 +82,7 @@ export class LocalStubLive {
   }
 
   private view(call?: StubCall) {
-    const transport = this.settings.liveModel === "gemini-4-live" ? "relay" : "webrtc";
+    const transport = this.settings.liveModel === "gpt-live-1.2" ? "webrtc" : "relay";
     return { enabled: true, transport, video: call?.video ?? this.settings.videoEnabled, model: this.settings.liveModel,
       connection: call ? { id: call.id, session_id: call.sessionId, status: call.status, state_revision: 1, created_at: call.createdAt, connected_at: call.createdAt, ended_at: call.status === "ended" ? new Date().toISOString() : null, end_code: call.endCode } : null };
   }

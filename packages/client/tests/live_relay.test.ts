@@ -45,7 +45,7 @@ let cameraAnswer:()=>Promise<unknown>;
 let getUserMedia:ReturnType<typeof vi.fn>;
 
 const connection=(owner:CaltraLiveOwner,status:'active'|'ended'='active')=>({id:owner.connectionId,session_id:sessionId,status,state_revision:1,created_at:'now',connected_at:'now',ended_at:null,end_code:null});
-const transport=(response:Partial<CaltraLiveResponse>={transport:'relay',video:true,model:'gemini-4-live'})=>{
+const transport=(response:Partial<CaltraLiveResponse>={transport:'relay',video:true,model:'gemini-live-1'})=>{
  const client={
   getLiveConnection:vi.fn<()=>Promise<CaltraLiveResponse>>(async()=>({enabled:true,connection:null,...response})),
   startLiveConnection:vi.fn(async(_session:string,owner:CaltraLiveOwner)=>({connection:connection(owner),sdp_answer:'answer'})),
@@ -76,6 +76,15 @@ beforeEach(()=>{
 afterEach(()=>{vi.unstubAllGlobals();vi.useRealTimers();});
 
 describe('relay transport',()=>{
+ it.each([true,false])('negotiates native photos on relay only with the caller opt-in (%s)',async decisionPhotos=>{
+  const client={...transport(),completeLivePhotoCapture:vi.fn(),uploadLivePhoto:vi.fn(),removeAttachment:vi.fn()};
+  const live=new CaltraLive(client,sessionId,()=>{},true);
+  await live.refresh();
+  await live.start({decisionPhotos});
+  expect(client.startLiveRelay).toHaveBeenCalledWith(sessionId,live.owner,expect.any(AbortSignal),expect.any(Function),
+    decisionPhotos ? {decisionPhotos:true,parallelPhotoCommands:true} : undefined);
+  await live.stop();
+ });
  it('reports the relay handshake, playback recovery and first PCM frame sent for a granted startup',async()=>{
   const upload=vi.fn<CaltraClient['reportLiveStartup']>(async()=>{});
   const client={...transport(),reportLiveStartup:upload};
@@ -156,13 +165,45 @@ describe('relay transport',()=>{
   const {live,socket}=await call();
   expect(socket.url).toBe(`wss://api.test/client/v1/sessions/${sessionId}/live/${live.owner!.connectionId}/relay`);
   expect(JSON.parse(socket.sent[0] as string)).toEqual({type:'auth',token:'access-1',control_token:live.owner!.controlToken});
-  expect(live.getSnapshot()).toMatchObject({status:'active',model:'gemini-4-live',transport:'relay',video:'off'});
+  expect(live.getSnapshot()).toMatchObject({status:'active',model:'gemini-live-1',transport:'relay',video:'off'});
   // 150 ms at 48 kHz becomes 2400 samples at 16 kHz: one 100 ms frame and one 50 ms frame.
   Context.current.speak(0.5,7200);
   const frames=socket.frames(0x01);
   expect(frames.map(frame=>frame.byteLength)).toEqual([3201,1601]);
   expect(new DataView(frames[0]!.buffer).getInt16(1,true)).toBe(16384);
   expect(getUserMedia).toHaveBeenCalledWith({audio:true});
+ });
+ it('stops capture immediately but keeps the authenticated socket until terminal usage can drain',async()=>{
+  const {live,client,socket}=await call();
+  await live.startVideo();
+  client.stopLiveConnection.mockImplementation(()=>new Promise(()=>{}));
+  const size=socket.sent.length;
+  const stopped=live.stop();
+  expect(microphone.stop).toHaveBeenCalled();expect(camera.stop).toHaveBeenCalled();
+  await vi.waitFor(()=>expect(client.stopLiveConnection).toHaveBeenCalledOnce());
+  expect(socket.close).not.toHaveBeenCalled();
+  Context.current.speak(0.5,4800);
+  socket.text({type:'transcript',role:'assistant',text:'after stop'});
+  expect(live.getSnapshot().transcript).toHaveLength(0);
+  expect(socket.sent).toHaveLength(size);
+  socket.text({type:'ended',end_code:'user_stopped'});
+  await stopped;
+  expect(socket.close).toHaveBeenCalledOnce();
+  expect(Socket.all).toHaveLength(1);
+ });
+ it.each(['timeout','error','disconnect'])('releases only the stopping relay after %s and never reconnects',async reason=>{
+  vi.useFakeTimers();
+  const {live,client,socket}=await call();
+  client.stopLiveConnection.mockImplementation(()=>reason==='error'?Promise.reject(new Error('offline')):new Promise(()=>{}));
+  const stopped=live.stop();
+  if(reason==='disconnect')socket.drop(1006);
+  await vi.advanceTimersByTimeAsync(15_001);
+  await stopped;
+  expect(socket.readyState).toBe(Socket.CLOSED);
+  expect(Socket.all).toHaveLength(1);
+  expect(client.stopLiveConnection).toHaveBeenCalledOnce();
+  expect(microphone.stop).toHaveBeenCalled();
+  live.stopWatchingClose();
  });
  it('stops sending audio while muted and tells the relay',async()=>{
   const {live,socket}=await call();
@@ -392,7 +433,7 @@ describe('camera',()=>{
   await live.startVideo();expect(getUserMedia.mock.calls.filter(([constraints])=>constraints.video)).toHaveLength(1);
  });
  it('uses the pinned camera policy even when the earlier runtime read disabled it',async()=>{
-  const {live}=await call(transport({transport:'relay',video:false,model:'gemini-4-live'}),{video:true});
+  const {live}=await call(transport({transport:'relay',video:false,model:'gemini-live-1'}),{video:true});
   await vi.waitFor(()=>expect(live.getSnapshot()).toMatchObject({status:'active',video:'on'}));
   expect(getUserMedia.mock.calls.filter(([constraints])=>constraints.video)).toHaveLength(1);
   await live.stop();
@@ -424,21 +465,25 @@ describe('compatibility',()=>{
    if(String(input).endsWith('/auth/authenticate'))return Response.json({client_token:'token',expires_at:new Date(Date.now()+600000).toISOString(),refresh_after:new Date(Date.now()+500000).toISOString()});
    headers.push(new Headers(init?.headers));
    if(init?.body)bodies.push(JSON.parse(String(init.body)));
-   return Response.json({enabled:true,connection:null,transport:'relay',video:true,model:'gemini-4-live'});
+   return Response.json({enabled:true,connection:null,transport:'relay',video:true,model:'gemini-live-1'});
   }});
-  expect(await client.getLiveConnection(sessionId)).toMatchObject({transport:'relay',video:true,model:'gemini-4-live'});
+  expect(await client.getLiveConnection(sessionId)).toMatchObject({transport:'relay',video:true,model:'gemini-live-1'});
   await client.startLiveRelay(sessionId,{connectionId:'c',controlToken:'t'.repeat(64)});
+  await client.startLiveRelay(sessionId,{connectionId:'c',controlToken:'t'.repeat(64)},undefined,undefined,{decisionPhotos:true,parallelPhotoCommands:true});
   await client.startLiveConnection(sessionId,{connectionId:'c',controlToken:'t'.repeat(64)},'offer');
   await client.startLiveConnection(sessionId,{connectionId:'c',controlToken:'t'.repeat(64)},'offer',undefined,undefined,{decisionPhotos:true});
   await client.startLiveConnection(sessionId,{connectionId:'c',controlToken:'t'.repeat(64)},'offer',undefined,undefined,{decisionPhotos:true,parallelPhotoCommands:true});
   await client.startLiveConnection(sessionId,{connectionId:'c',controlToken:'t'.repeat(64)},'offer',undefined,undefined,{photoOnFirstSilentDelegation:true});
   expect(headers.map(header=>header.get('x-caltra-live-transports'))).toEqual([
-   'webrtc, relay','webrtc, relay, photo-capture-v1','webrtc, relay, photo-capture-v1',
+   'webrtc, relay','webrtc, relay, photo-capture-v1',
+   'webrtc, relay, photo-capture-v1, photo-decision-v1, photo-command-v2',
+   'webrtc, relay, photo-capture-v1',
    'webrtc, relay, photo-capture-v1, photo-decision-v1',
    'webrtc, relay, photo-capture-v1, photo-decision-v1, photo-command-v2',
    'webrtc, relay, photo-capture-v1',
   ]);
   expect(bodies).toEqual([
+   {connection_id:'c',transport:'relay'},
    {connection_id:'c',transport:'relay'},
    {connection_id:'c',sdp_offer:'offer'},
    {connection_id:'c',sdp_offer:'offer'},

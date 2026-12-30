@@ -3,7 +3,7 @@ import { CaltraServerError } from "./error.js";
 
 const speechEagerness = z.enum(["low", "medium", "high"]);
 export type CaltraLiveSpeechEagerness = z.infer<typeof speechEagerness>;
-export type CaltraLiveModel = "gpt-live-1.2" | "gemini-4-live";
+export type CaltraLiveModel = "gpt-live-1.2" | "gemini-live-1" | "gemini-live-duplex-1";
 export interface CaltraAgentLiveSettingsTarget { workspaceId: string; agentId: string }
 export interface CaltraAgentLiveSettings {
   enabled: boolean;

@@ -13,7 +13,7 @@ const session = { id: sessionId, agent: { id: sessionId, name: "Agent" }, agentI
   title: "Chat", title_source: "manual", title_updated_at: now, created_at: now, updated_at: now, external_id: null,
   status: "active", is_running: false };
 const message: CaltraSessionMessage = { id: messageId, created_at: now, role: "assistant", status: "completed", text: "Latest" };
-const live = { enabled: true, transport: "relay", model: "gemini-4-live", video: true, connection: null };
+const live = { enabled: true, transport: "relay", model: "gemini-live-1", video: true, connection: null };
 const snapshot = { session, messages: { data: [message], next_cursor: "older" }, attachments: { enabled: true }, live };
 
 /** Serves real SDK HTTP and SSE parsing while allowing individual reads to be delayed. */

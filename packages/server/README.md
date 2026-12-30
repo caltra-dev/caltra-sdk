@@ -104,7 +104,7 @@ await caltra.agents.updateLiveSettings({
 });
 ```
 
-Set `liveModel` to `"gpt-live-1.2"` or `"gemini-4-live"` to switch models. Voices are specific to each model. For example, use `"marin"` for GPT Live or `"Kore"` for Gemini Live. The response includes `liveModel`, `videoEnabled`, and `availableLiveModels`. A model with `available: false` lacks provider configuration in the current environment. Older APIs may omit these fields, which read as `null`, `false`, and `[]`.
+Set `liveModel` to `"gpt-live-1.2"`, `"gemini-live-1"`, or `"gemini-live-duplex-1"` to switch models. Voices are specific to each model. For example, use `"marin"` for GPT Live or `"Kore"` for Gemini Live. The response includes `liveModel`, `videoEnabled`, and `availableLiveModels`. A model with `available: false` lacks provider configuration in the current environment. Older APIs may omit these fields, which read as `null`, `false`, and `[]`.
 
 Either model can accept camera sharing when `videoEnabled` is set and the caller opts in. To change only the camera policy or GPT Live's reply timing, send those settings together or individually.
 
