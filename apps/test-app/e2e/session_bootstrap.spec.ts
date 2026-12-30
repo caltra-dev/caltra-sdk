@@ -297,3 +297,66 @@ for (const { width, saved } of [{ width: 390, saved: true }, { width: 1280, save
     }
   });
 }
+
+test("opens an authorized tool image on demand, zooms it and rechecks on reopen", async ({ page }) => {
+  test.skip(process.env.CALTRA_DEMO_MODE !== "stub", "Exercises the isolated demo server.");
+  const data = await page.evaluate(() => {
+    const canvas = document.createElement("canvas");
+    canvas.width = 750;
+    canvas.height = 980;
+    const context = canvas.getContext("2d")!;
+    context.fillStyle = "white";
+    context.fillRect(0, 0, canvas.width, canvas.height);
+    context.fillStyle = "black";
+    context.font = "36px sans-serif";
+    context.fillText("Page one", 25, 55);
+    return canvas.toDataURL("image/png").split(",")[1]!;
+  });
+  const requests: string[] = [];
+  await page.route("**/tools/saved-tool-57?*", route => {
+    requests.push(new URL(route.request().url()).search);
+    const result = { content: [{ type: "text", text: "Page 1 of 2" }], structuredContent: { name: "Drawing.pdf", attachment_id: "drawing" } };
+    return route.fulfill({ json: { id: "saved-tool-57", name: "demo.echo", arguments: { page: 1 }, status: "completed",
+      result: requests.length === 1 ? { ...result, content: [...result.content, { type: "image", mimeType: "image/png", data }] } : result } });
+  });
+  await page.goto(`/?session=${sessionId}`);
+  const echo = page.locator("[data-role=assistant]").filter({ hasText: /Saved message 58\b/ });
+  await echo.getByRole("button", { name: "1 tool call", exact: true }).click();
+  const trigger = echo.getByRole("button", { name: /demo\.echo/ });
+  await expect(trigger).toBeVisible();
+  expect(requests).toEqual([]);
+  await trigger.press("Enter");
+  const preview = echo.getByRole("img", { name: "Drawing.pdf" });
+  await expect(preview).toBeVisible();
+  await expect(preview).toHaveAttribute("src", /^blob:/);
+  await expect(echo.getByText("Page 1 of 2")).toBeVisible();
+  expect(requests).toEqual(["?include_images=true"]);
+  await expect(echo).not.toContainText(data);
+  await expect(echo.getByText("Image details")).toBeVisible();
+  await preview.click();
+  const dialog = page.getByRole("dialog", { name: "Zoomed image" });
+  await expect(dialog).toBeVisible();
+  const close = dialog.getByRole("button", { name: "Close zoomed image" });
+  await expect(close).toBeInViewport({ ratio: 1 });
+  await expect(close).toBeFocused();
+  const picture = dialog.getByRole("img", { name: "Drawing.pdf" });
+  await expect(picture).toBeInViewport({ ratio: 1 });
+  const image = (await picture.boundingBox())!;
+  const viewport = page.viewportSize()!;
+  expect(Math.abs(image.x + image.width / 2 - viewport.width / 2)).toBeLessThan(2);
+  expect(Math.abs(image.y + image.height / 2 - viewport.height / 2)).toBeLessThan(2);
+  expect(image.height).toBeLessThanOrEqual(viewport.height * 0.91);
+  expect(image.width).toBeLessThanOrEqual(viewport.width * 0.91);
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("dialog", { name: "Zoomed image" })).toBeHidden();
+  await expect(echo.getByRole("button", { name: "Click to zoom image" })).toBeFocused();
+  await preview.click();
+  await close.click();
+  await expect(dialog).toBeHidden();
+  await trigger.click();
+  await expect(preview).toHaveCount(0);
+  await trigger.click();
+  await expect(echo.getByText(/Page 1 of 2/)).toBeVisible();
+  await expect(preview).toHaveCount(0);
+  expect(requests).toEqual(["?include_images=true", "?include_images=true"]);
+});

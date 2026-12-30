@@ -132,7 +132,9 @@ test("keeps the latest message anchored with a compact question above the compos
   await expect(page.getByRole("dialog", { name: "Zoomed image" })).toHaveCount(0);
   const zoom = viewport.getByRole("button", { name: "Click to zoom image" });
   await zoom.press("Enter");
-  await expect(page.getByRole("dialog", { name: "Zoomed image" })).toBeVisible();
+  const overlay = page.getByRole("dialog", { name: "Zoomed image" });
+  await expect(overlay.getByRole("button", { name: "Close zoomed image" })).toBeInViewport({ ratio: 1 });
+  await expect(overlay.getByRole("img")).toBeInViewport({ ratio: 1 });
   await page.keyboard.press("Escape");
   await expect(field).toHaveValue("Check the gate");
 
