@@ -64,3 +64,5 @@ export type {
 } from "./types.js";
 
 export type { CaltraOpenSessionQuestions, CaltraQuestionAnswersPart, CaltraSessionQuestion, CaltraSessionQuestionBatch, CaltraSessionQuestionAnswer, CaltraSessionQuestionHistory } from "./session_questions.js";
+
+export { toolMedia } from "./session_runtime.js";

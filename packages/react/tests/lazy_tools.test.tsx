@@ -46,10 +46,10 @@ it("defaults to counts, loads group summaries on expansion, and loads details on
   const call = screen.getByRole("button", { name: "Used tool: demo.echo" });
   fireEvent.click(call);
   expect(await screen.findByText(/Deferred result/)).toBeTruthy();
-  expect(client.getSessionToolDetails).toHaveBeenCalledExactlyOnceWith("counted", "step", "call");
+  expect(client.getSessionToolDetails).toHaveBeenCalledExactlyOnceWith("counted", "step", "call", { includeImages: true });
   fireEvent.click(screen.getByRole("button", { name: /demo\.read/ }));
   expect(await screen.findByText(/Live result/)).toBeTruthy();
-  expect(client.getSessionToolDetails).toHaveBeenLastCalledWith("counted", "live", "live");
+  expect(client.getSessionToolDetails).toHaveBeenLastCalledWith("counted", "live", "live", { includeImages: true });
 });
 
 it.each(["explicit summary", "custom renderer", "older transport"] as const)("keeps summary history for %s", async mode => {
@@ -145,7 +145,7 @@ it("grows one native group across backend steps and loads details with their sou
   expect(client.getSessionToolDetails).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole("button", { name: "Used tool: demo.tool2" }));
   await screen.findByText(/Second result/);
-  expect(client.getSessionToolDetails).toHaveBeenCalledExactlyOnceWith("grouped", "step-2", "call-2");
+  expect(client.getSessionToolDetails).toHaveBeenCalledExactlyOnceWith("grouped", "step-2", "call-2", { includeImages: true });
   running = false;
   await act(async () => runtime.refreshMetadata());
   expect(screen.getByRole("button", { name: "3 tool calls" })).toBe(group);

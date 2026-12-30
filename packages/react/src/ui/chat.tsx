@@ -14,7 +14,7 @@ import {
 } from "@assistant-ui/react";
 import { TriangleAlert } from "lucide-react";
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentType, type ComponentPropsWithoutRef, type CSSProperties } from "react";
-import { CaltraSessionRuntime, type CaltraMessageContext, type CaltraQuestionAnswersPart, type CaltraSessionMessage } from "@caltra/client";
+import { CaltraSessionRuntime, toolMedia, type CaltraMessageContext, type CaltraQuestionAnswersPart, type CaltraSessionMessage } from "@caltra/client";
 import { useAssistantUiRuntime, useCaltraReasoningMessages, type CaltraPhotoUploadOptions, type CountedToolMessage, type TurnActivity } from "@caltra/assistant-ui";
 import { type UseCaltraRuntimeOptions, type UseCaltraRuntimeResult } from "../use_caltra_runtime.js";
 import { caltraThemes, type CaltraColorMode, type CaltraTheme, type CaltraThemeName } from "../themes/index.js";
@@ -22,6 +22,7 @@ import { themeStyle, type CaltraChatStyle } from "./theme_style.js";
 import { defaultCaltraChatLabels, type CaltraChatLabels } from "./labels.js";
 import { italian } from "./italian-labels.js";
 
+import { ImageTool } from "./tool_result.js";
 import { LazyTool } from "./lazy_tool.js";
 import { CountedTools } from "./counted_tools.js";
 import { LiveReasoningProvider, LiveThinkingDescription, LiveTurnActivityView, TurnActivityView } from "./turn_activity.js";
@@ -420,8 +421,10 @@ export function CaltraTool(props: ToolCallMessagePartProps) {
       : lifecycle === "running"
         ? { type: "running" }
         : props.status;
+  const media = toolMedia(props.result);
+  if (media?.hasImages) return <ImageTool {...props} status={status} media={media} />;
   if (session && artifact && typeof artifact === "object" && "caltraToolDetailsLoaded" in artifact
-    && artifact.caltraToolDetailsLoaded === false && "caltraMessageId" in artifact && typeof artifact.caltraMessageId === "string") {
+    && (artifact.caltraToolDetailsLoaded === false || media) && "caltraMessageId" in artifact && typeof artifact.caltraMessageId === "string") {
     const toolStatus = lifecycle === "running" || lifecycle === "completed" || lifecycle === "failed" || lifecycle === "cancelled"
       ? lifecycle : undefined;
     return <LazyTool {...props} status={status} session={session} messageId={artifact.caltraMessageId}

@@ -271,4 +271,7 @@ it("requests lightweight pages and fetches encoded tool details separately", asy
   expect((await client.listSessionMessages(sessionId, { limit: 20 })).data[0].tool_calls).toEqual([tool]);
   expect(fetchImplementation).toHaveBeenCalledTimes(2);
   expect((await client.getSessionToolDetails(sessionId, agentIdentityId, tool.id)).result).toBe("hello");
+  expect(new URL(String(fetchImplementation.mock.calls.at(-1)?.[0])).search).toBe("");
+  await client.getSessionToolDetails(sessionId, agentIdentityId, tool.id, { includeImages: true });
+  expect(new URL(String(fetchImplementation.mock.calls.at(-1)?.[0])).search).toBe("?include_images=true");
 });

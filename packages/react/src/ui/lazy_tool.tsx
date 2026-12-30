@@ -5,6 +5,7 @@ import type { CaltraSessionRuntime, CaltraToolCall } from "@caltra/client";
 import { useEffect, useState } from "react";
 import { ToolFallback } from "./upstream/components/assistant-ui/elements/tool-fallback.aui.js";
 import type { CaltraChatLabels } from "./labels.js";
+import { ToolResult } from "./tool_result.js";
 import { DetailsLoading } from "./details_loading.js";
 
 type LazyToolProps = Pick<ToolCallMessagePartProps, "toolName" | "toolCallId" | "status"> & {
@@ -42,7 +43,7 @@ function ToolDetails({ session, messageId, toolCallId, lifecycle, status, labels
     <ToolFallback.Error status={status} />
     {details ? <>
       <ToolFallback.Args argsText={JSON.stringify(details.arguments)} />
-      <ToolFallback.Result result={details.result} />
+      <ToolResult result={details.result} />
     </> : state.error
       ? <div role="alert">{labels.toolDetailsFailed} <button type="button" onClick={() => setAttempt(value => value + 1)}>{labels.retry}</button></div>
       : <DetailsLoading label={labels.toolDetailsLoading} />}

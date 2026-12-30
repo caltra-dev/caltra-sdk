@@ -54,6 +54,20 @@ export type CaltraSessionTransport = Pick<CaltraClient,
     } & AsyncIterable<CaltraSessionEvent>>;
   };
 
+/** Full event data may contain only the authorized receipt until the user expands a tool. */
+export function toolMedia(result: unknown) {
+  if (!result || typeof result !== "object") return;
+  const envelope = "status" in result && result.status === "completed" && "result" in result ? result.result : result;
+  if (!envelope || typeof envelope !== "object" || !("content" in envelope) || !Array.isArray(envelope.content)) return;
+  const content = (envelope.content as unknown[]).filter((block): block is Record<string, unknown> =>
+    !!block && typeof block === "object" && "type" in block && (block.type === "image" || block.type === "text"));
+  const hasImages = content.some(block => block.type === "image");
+  const metadata = "structuredContent" in envelope ? envelope.structuredContent : undefined;
+  if (hasImages || (metadata && typeof metadata === "object" && "attachment_id" in metadata)) {
+    return { content, metadata, hasImages };
+  }
+}
+
 type ToolDetailCacheEntry = { pending: Promise<CaltraToolCall>; result?: CaltraToolCall };
 
 /** Owns reconnectable session state while keeping React and assistant-ui as presentation layers. */
@@ -572,7 +586,9 @@ export class CaltraSessionRuntime {
     const lifecycle = summaryStatus ?? tool?.status;
     const key = lifecycle && JSON.stringify([messageId, toolId, lifecycle]);
     const cached = key ? this.toolDetails.get(key) : undefined;
-    const embedded = tool?.status === lifecycle && tool?.arguments !== undefined ? tool : undefined;
+    // Live history can carry complete arguments and a lightweight image receipt.
+    const media = toolMedia(tool?.result);
+    const embedded = tool?.status === lifecycle && tool?.arguments !== undefined && (!media || media.hasImages) ? tool : undefined;
     return { key, cached, details: embedded ?? cached?.result };
   }
 
@@ -588,11 +604,17 @@ export class CaltraSessionRuntime {
     if (details) return details;
     if (cached) return cached.pending;
     if (!this.client.getSessionToolDetails) throw new Error("This transport does not support tool details.");
-    const entry: ToolDetailCacheEntry = { pending: this.client.getSessionToolDetails(this.sessionId, messageId, toolId) };
+    const entry: ToolDetailCacheEntry = { pending: this.client.getSessionToolDetails(this.sessionId, messageId, toolId, { includeImages: true }) };
     this.toolDetails.set(key, entry);
     try {
-      entry.result = await entry.pending;
-      return entry.result;
+      const details = await entry.pending;
+      // Image previews and their receipt-only fallbacks require a new authorization check on each open.
+      if (toolMedia(details.result)) {
+        if (this.toolDetails.get(key) === entry) this.toolDetails.delete(key);
+      } else {
+        entry.result = details;
+      }
+      return details;
     } catch (error) {
       if (this.toolDetails.get(key) === entry) this.toolDetails.delete(key);
       throw error;
