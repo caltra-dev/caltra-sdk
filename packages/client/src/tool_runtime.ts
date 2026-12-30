@@ -29,14 +29,15 @@ export class ToolRuntime {
     private readonly summaries: (ids: readonly string[], signal: AbortSignal) =>
       Promise<{ message_id: string; tool_calls: CaltraToolCall[] }[]>,
     private readonly delay: (attempt: number) => Promise<void>,
-    private readonly invalidate: (error: CaltraApiError) => void) {}
+    private readonly invalidate: (error: CaltraApiError, signal: AbortSignal) => Promise<void>,
+    private readonly checkIdentity: () => void) {}
 
   summary(turnId: string, messages: readonly CaltraToolMessage[], live: boolean, counted: (id: string) => boolean) {
     const ids = messages.map(message => message.messageId);
     const key = turnId || JSON.stringify(ids);
     let resource = this.turns.get(key);
     if (!resource) {
-      resource = new ToolResource(emptySummaries, this.delay, this.invalidate);
+      resource = new ToolResource(emptySummaries, this.delay, this.invalidate, this.checkIdentity);
       resource.negotiate(this.supportsStreams);
       resource.setPaused(this.paused);
       this.turns.set(key, resource);
@@ -78,7 +79,7 @@ export class ToolRuntime {
     let resource = this.calls.get(key);
     if (!resource) {
       resource = new ToolResource<Detail>(embedded ? { ...emptyDetail, details: embedded } : emptyDetail,
-        this.delay, this.invalidate);
+        this.delay, this.invalidate, this.checkIdentity);
       resource.negotiate(this.supportsStreams);
       resource.setPaused(this.paused);
       this.calls.set(key, resource);
@@ -97,7 +98,7 @@ export class ToolRuntime {
           return terminal;
         }) : undefined,
       read: async signal => {
-        if (embedded?.arguments !== undefined && lifecycle === embedded.status) return { ...emptyDetail, details: embedded };
+        if (embedded?.arguments !== undefined && embedded.status !== "running") return { ...emptyDetail, details: embedded };
         if (!this.client.getSessionToolDetails) throw new Error("This transport does not support tool details.");
         const details = await this.client.getSessionToolDetails(this.sessionId, messageId, toolId, signal);
         if (details.id !== toolId) throw new Error("Caltra returned a different tool call.");

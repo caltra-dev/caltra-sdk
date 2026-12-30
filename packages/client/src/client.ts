@@ -108,6 +108,20 @@ export class CaltraClient {
   private readonly fetchImplementation: typeof fetch;
   private readonly tokenProvider: CaltraClientTokenProvider;
   private countHistoryUnsupported = false;
+  private unkeyedAccess?: AbortController;
+
+  /** Unkeyed providers cannot share transcripts, but still revoke an individual runtime's retained reads. */
+  get sessionAccessSignal(): AbortSignal | undefined {
+    return this.unkeyedAccess?.signal;
+  }
+
+  private revokeSessionAccess() {
+    SessionHistoryCache.forClient(this)?.clear();
+    const previous = this.unkeyedAccess;
+    if (!previous) return;
+    this.unkeyedAccess = new AbortController();
+    previous.abort();
+  }
 
   constructor(options: CaltraClientOptions) {
     this.apiUrl = (options.apiUrl ?? "https://api.caltra.dev").replace(/\/+$/, "");
@@ -122,7 +136,7 @@ export class CaltraClient {
       () => SessionHistoryCache.forClient(this)?.syncIdentity(),
       changed => {
         const history = SessionHistoryCache.forClient(this);
-        if (changed) history?.clear();
+        if (changed) this.revokeSessionAccess();
         else if (!auth) history?.forgetTranscripts();
       },
     );
@@ -130,6 +144,8 @@ export class CaltraClient {
     if (!auth || auth.getSessionKey) {
       new SessionHistoryCache(this, auth ? () => auth.getSessionKey!() : undefined,
         identity => this.tokenProvider.hasCurrentToken(identity));
+    } else {
+      this.unkeyedAccess = new AbortController();
     }
     this.agents = new CaltraAgentsClient(this);
     this.sessions = new CaltraSessionsClient(this);
@@ -500,7 +516,7 @@ export class CaltraClient {
 
   async invalidateToken(): Promise<void> {
     this.tokenProvider.invalidate();
-    SessionHistoryCache.forClient(this)?.clear();
+    this.revokeSessionAccess();
   }
 
   /** Reads the current runtime's dictation setting for an authorized session. */

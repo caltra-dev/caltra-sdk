@@ -156,6 +156,86 @@ describe("scoped tool resources", () => {
     await f.runtime.stop();
   });
 
+  it.each(["stable key", "no key", "changed key", "new credential"])("purges hidden disclosures without a transcript subscriber (%s)", async mode => {
+    let identity = "viewer-a";
+    const auth = { getSessionToken: async () => identity, exchange: async () => Response.json({
+      workspace_id: sessionId, client_token: "fixture", expires_at: new Date(Date.now() + 120000).toISOString(),
+      refresh_after: new Date(Date.now() + 60000).toISOString(),
+    }),
+      ...(mode === "no key" || mode === "new credential" ? {} : { getSessionKey: () => identity }) };
+    const f = new Fixture();
+    const client = Object.assign(new CaltraClient({ auth }), f.client, {
+      getLiveConnection: undefined, getSessionBootstrap: undefined, getAttachmentSettings: undefined,
+    });
+    if (mode === "new credential") await client.connectWorkspace();
+    const runtime = new CaltraSessionRuntime(client as never, sessionId);
+    f.get.mockResolvedValueOnce({ ...finished, arguments: { private: true }, result: 42 });
+    await runtime.start();
+    const view = runtime.toolDetail(messageId, call.id, "completed");
+    const release = view.subscribe(vi.fn());
+    await vi.waitFor(() => expect(view.getSnapshot().details?.result).toBe(42));
+    release();
+    await runtime.pause();
+    expect(view.getSnapshot().details?.result).toBe(42);
+    if (mode === "changed key") identity = "viewer-b";
+    else if (mode === "new credential") {
+      identity = "viewer-b";
+      await client.connectWorkspace();
+    } else await client.invalidateToken();
+    expect(view.getSnapshot().details).toBeUndefined();
+    expect(runtime.getCachedToolDetails(messageId, call.id, "completed")).toBeUndefined();
+    expect(runtime.getSnapshot().historyLoaded).toBe(false);
+    await runtime.stop();
+  });
+
+  it.each([200, 404])("checks enclosing access on a missing tool (session HTTP %i)", async status => {
+    const f = new Fixture();
+    await f.runtime.start();
+    const missing = await CaltraApiError.fromResponse(new Response(null, { status: 404 }));
+    const verify = vi.spyOn(f.client, "getSessionById");
+    if (status === 404) verify.mockRejectedValueOnce(missing);
+    f.get.mockResolvedValueOnce({ ...finished, arguments: {}, result: 42 }).mockRejectedValueOnce(missing);
+    const cached = f.runtime.toolDetail(messageId, call.id, "completed");
+    const release = cached.subscribe(vi.fn());
+    await vi.waitFor(() => expect(cached.getSnapshot().details?.result).toBe(42));
+    const other = f.runtime.toolDetail(messageId, "missing", "completed");
+    const close = other.subscribe(vi.fn());
+    await vi.waitFor(() => expect(verify).toHaveBeenCalledOnce());
+    if (status === 404) expect(cached.getSnapshot().details).toBeUndefined();
+    else {
+      expect(other.getSnapshot().error).toBe(missing);
+      expect(cached.getSnapshot().details?.result).toBe(42);
+    }
+    close();
+    release();
+    await f.runtime.stop();
+  });
+
+  it("refreshes a collapsed legacy call on reopen after an equal-count session update", async () => {
+    const f = new Fixture(false);
+    let send!: () => void;
+    f.client.openSessionEvents = async () => ({ supportsToolStreams: false, close: f.session,
+      async *[Symbol.asyncIterator]() {
+        await new Promise<void>(resolve => { send = resolve; });
+        yield { id: "hint", event: "session.updated", data: { session_id: sessionId } };
+        await new Promise(() => {});
+      } });
+    f.get.mockResolvedValueOnce({ ...call, arguments: {} }).mockResolvedValueOnce({ ...finished, arguments: {}, result: 42 });
+    await f.runtime.start();
+    const view = f.runtime.toolDetail(messageId, call.id, "running");
+    const release = view.subscribe(vi.fn());
+    await vi.waitFor(() => expect(view.getSnapshot().details?.status).toBe("running"));
+    release();
+    send();
+    await vi.waitFor(() => expect(f.client.listSessionMessages.mock.calls.length).toBeGreaterThan(1));
+    expect(f.get).toHaveBeenCalledTimes(1);
+    const close = view.subscribe(vi.fn());
+    await vi.waitFor(() => expect(view.getSnapshot().details?.result).toBe(42));
+    expect(f.get).toHaveBeenCalledTimes(2);
+    close();
+    await f.runtime.stop();
+  });
+
   it("revokes expanded results, terminal caches and old handles when a scoped read loses access", async () => {
     const f = new Fixture();
     const details = new Feed();

@@ -47,7 +47,7 @@ export interface CaltraSessionRuntimeOptions {
 
 /** Minimal transport contract; useful for deterministic fixtures and custom transports. */
 export type CaltraSessionTransport = Pick<CaltraClient,
-  "listSessionMessages" | "getSessionById" | "sendMessage" | "cancelSession" | "invalidateToken"> & Partial<Pick<CaltraClient, "getSessionBootstrap" | "downloadAttachment" | "getAttachmentSettings" | "stageAttachment" | "finalizeAttachment" | "removeAttachment" | "getLiveConnection" | "startLiveConnection" | "stopLiveConnection" | "startLiveRelay" | "getLiveRelayAccess" | "reportLiveVideoUsage" | "reportLiveDisconnect" | "reportLiveStartup" | "completeLivePhotoCapture" | "uploadLivePhoto" | "listSessionToolSummaries" | "getSessionToolDetails" | "openSessionToolSummaryEvents" | "openSessionToolDetailEvents" | "getSessionReasoning" | "openSessionReasoningEvents" | "getSessionQuestionBatch" | "submitSessionQuestionBatch" | "listOpenSessionQuestions" | "submitOpenSessionQuestions">> & {
+  "listSessionMessages" | "getSessionById" | "sendMessage" | "cancelSession" | "invalidateToken"> & Partial<Pick<CaltraClient, "sessionAccessSignal" | "getSessionBootstrap" | "downloadAttachment" | "getAttachmentSettings" | "stageAttachment" | "finalizeAttachment" | "removeAttachment" | "getLiveConnection" | "startLiveConnection" | "stopLiveConnection" | "startLiveRelay" | "getLiveRelayAccess" | "reportLiveVideoUsage" | "reportLiveDisconnect" | "reportLiveStartup" | "completeLivePhotoCapture" | "uploadLivePhoto" | "listSessionToolSummaries" | "getSessionToolDetails" | "openSessionToolSummaryEvents" | "openSessionToolDetailEvents" | "getSessionReasoning" | "openSessionReasoningEvents" | "getSessionQuestionBatch" | "submitSessionQuestionBatch" | "listOpenSessionQuestions" | "submitOpenSessionQuestions">> & {
     openSessionEvents(...args: Parameters<CaltraClient["openSessionEvents"]>): Promise<{
       readonly supportsBootstrap?: boolean;
       readonly supportsToolStreams?: boolean;
@@ -67,6 +67,7 @@ export class CaltraSessionRuntime {
   private cachedEntry?: SessionHistoryEntry;
   private viewport?: { entry: SessionHistoryEntry; position: Pick<SessionHistoryEntry, "readScroll" | "writeScroll"> };
   private unwatchHistory?: () => void;
+  private paused = false;
   private readonly olderMessageIds = new Set<string>();
   private latestMessageIds = new Set<string>();
   private readonly durableMessages = new Map<string, CaltraSessionMessage>();
@@ -121,7 +122,7 @@ export class CaltraSessionRuntime {
     private readonly options: CaltraSessionRuntimeOptions = {},
   ) {
     this.tools = new ToolRuntime(client, sessionId, this.listToolSummaries.bind(this), options.retryDelay ?? this.delay,
-      error => this.purgeHistory(error, true));
+      (error, signal) => this.checkToolAccess(error, signal), () => this.cachedEntry?.isCurrent());
     this.historyCache = SessionHistoryCache.forClient(client);
     this.cachedEntry = this.historyCache?.open(sessionId, this.toolHistory);
     const restored = this.cachedEntry?.read();
@@ -219,6 +220,7 @@ export class CaltraSessionRuntime {
   async start(): Promise<void> {
     if (this.readyPromise) return await this.readyPromise;
     this.watchHistoryEntry();
+    this.paused = false;
     this.tools.setPaused(false);
     this.abortController = new AbortController();
     this.generation += 1;
@@ -239,11 +241,14 @@ export class CaltraSessionRuntime {
   /** Release a hidden chat's ordinary session stream while preserving history and draft state. */
   async pause(): Promise<void> {
     if (this.live && (this.live.owner || this.live.getSnapshot().status !== "idle")) return;
+    this.paused = true;
     this.tools.setPaused(true);
+    this.tools.reconcile();
     await this.disconnect();
   }
 
   async stop(): Promise<void> {
+    this.paused = false;
     const liveStop = this.live?.stop();
     this.tools.clear();
     this.toolDetails.clear();
@@ -447,14 +452,21 @@ export class CaltraSessionRuntime {
 
   private watchHistoryEntry(): void {
     const entry = this.cachedEntry;
-    if (!entry || this.unwatchHistory) return;
+    if (this.unwatchHistory) return;
     const invalidate = () => this.purgeHistory(new Error("Access to this Caltra session changed."));
-    if (entry.isCurrent()) this.unwatchHistory = entry.subscribe(invalidate);
-    else invalidate();
+    if (entry) {
+      if (entry.isCurrent()) this.unwatchHistory = entry.subscribe(invalidate);
+      else invalidate();
+      return;
+    }
+    const signal = this.client.sessionAccessSignal;
+    if (!signal) return;
+    signal.addEventListener("abort", invalidate, { once: true });
+    this.unwatchHistory = () => signal.removeEventListener("abort", invalidate);
   }
 
   private releaseHistoryWatchIfIdle(): void {
-    if (this.abortController || this.listeners.size > 0) return;
+    if (this.paused || this.abortController || this.listeners.size > 0) return;
     this.unwatchHistory?.();
     this.unwatchHistory = undefined;
   }
@@ -463,6 +475,22 @@ export class CaltraSessionRuntime {
     if (!(error instanceof CaltraApiError) || ![401, 403, 404].includes(error.status)) return false;
     if (!this.attemptController?.signal.aborted) this.purgeHistory(error, true);
     return true;
+  }
+
+  private async checkToolAccess(error: CaltraApiError, signal: AbortSignal) {
+    // A selected call may have disappeared while its session is still readable.
+    // Only a denial of the enclosing session can revoke every disclosure on 404.
+    if (error.status === 404) {
+      try {
+        const session = await this.client.getSessionById(this.sessionId, signal);
+        if (!signal.aborted) this.validateSessionAccess(session);
+        return;
+      } catch (reason) {
+        if (!signal.aborted) this.handleHistoryDenial(reason);
+        return;
+      }
+    }
+    if (!signal.aborted) this.purgeHistory(error, true);
   }
 
   private validateSessionAccess(session: CaltraSession): void {
@@ -605,6 +633,7 @@ export class CaltraSessionRuntime {
   }
 
   private toolDetailState(messageId: string, toolId: string, summaryStatus?: CaltraToolCall["status"]) {
+    this.cachedEntry?.isCurrent();
     const tool = this.snapshot.messages.find(message => message.id === messageId)?.tool_calls?.find(call => call.id === toolId);
     const lifecycle = tool && tool.status !== "running" ? tool.status : summaryStatus ?? tool?.status;
     const key = lifecycle && JSON.stringify([messageId, toolId, lifecycle]);

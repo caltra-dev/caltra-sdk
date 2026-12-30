@@ -19,9 +19,13 @@ export class ToolResource<T extends ResourceState> {
   private streams?: boolean;
 
   constructor(private state: T, private readonly retryDelay: (attempt: number) => Promise<void>,
-    private readonly invalidate: (error: CaltraApiError) => void) {}
+    private readonly invalidate: (error: CaltraApiError, signal: AbortSignal) => Promise<void>,
+    private readonly checkIdentity: () => void) {}
 
-  readonly getSnapshot = (): T => this.state;
+  readonly getSnapshot = (): T => {
+    this.checkIdentity();
+    return this.state;
+  };
 
   /** Registration commits the render's selection. Abandoned renders never open a connection. */
   view(request: Request<T>) {
@@ -86,9 +90,9 @@ export class ToolResource<T extends ResourceState> {
       } catch (reason) {
         if (signal.aborted) return;
         const error = reason instanceof Error ? reason : new Error("Tool data could not be loaded.");
-        if (error instanceof CaltraApiError && [401, 403].includes(error.status)) {
-          this.invalidate(error);
-          return;
+        if (error instanceof CaltraApiError && [401, 403, 404].includes(error.status)) {
+          await this.invalidate(error, signal);
+          if (signal.aborted) return;
         }
         const recover = request.stream && this.streams && attempt < 3 &&
           !(error instanceof CaltraApiError && (!error.retryable || error.status === 404));
@@ -140,8 +144,9 @@ export class ToolResource<T extends ResourceState> {
 
   /** A legacy server's session update can complete a tool without changing the count. */
   reconcile() {
-    if (!this.listeners.size || this.paused || this.terminal || (this.streams && this.request?.stream)) return;
-    this.retry();
+    if (this.terminal || (this.streams && this.request?.stream)) return;
+    this.loaded = undefined;
+    if (this.listeners.size && !this.paused) this.retry();
   }
 
   negotiate(streams: boolean | undefined) {
