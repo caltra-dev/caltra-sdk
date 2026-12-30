@@ -123,6 +123,9 @@ export class CaltraSessionRuntime {
   ) {
     this.tools = new ToolRuntime(client, sessionId, this.listToolSummaries.bind(this), options.retryDelay ?? this.delay,
       (error, signal) => this.checkToolAccess(error, signal), () => this.cachedEntry?.isCurrent());
+    // A disclosure can subscribe before the chat's start effect. Delay every
+    // read until the session has installed its identity revocation listener.
+    this.tools.setPaused(true);
     this.historyCache = SessionHistoryCache.forClient(client);
     this.cachedEntry = this.historyCache?.open(sessionId, this.toolHistory);
     const restored = this.cachedEntry?.read();
@@ -250,6 +253,7 @@ export class CaltraSessionRuntime {
   async stop(): Promise<void> {
     this.paused = false;
     const liveStop = this.live?.stop();
+    this.tools.setPaused(true);
     this.tools.clear();
     this.toolDetails.clear();
     await Promise.all([liveStop, this.disconnect()]);

@@ -152,6 +152,7 @@ export class ToolResource<T extends ResourceState> {
   negotiate(streams: boolean | undefined) {
     if (this.streams === streams) return;
     this.streams = streams;
+    if (!this.request?.stream) return;
     this.disconnect();
     this.start();
   }

@@ -156,6 +156,26 @@ describe("scoped tool resources", () => {
     await f.runtime.stop();
   });
 
+  it("keeps historical reads inert until an unkeyed session can revoke them", async () => {
+    const f = new Fixture();
+    const client = Object.assign(new CaltraClient({ auth: {
+      getSessionToken: async () => "jwt", exchange: async () => new Response(),
+    } }), f.client, { getLiveConnection: undefined, getSessionBootstrap: undefined, getAttachmentSettings: undefined });
+    const runtime = new CaltraSessionRuntime(client as never, sessionId);
+    f.get.mockResolvedValueOnce({ ...finished, arguments: {}, result: 42 });
+    const old = runtime.toolDetail(messageId, call.id, "completed");
+    const release = old.subscribe(vi.fn());
+    await Promise.resolve();
+    expect(f.get).not.toHaveBeenCalled();
+    await runtime.start();
+    await vi.waitFor(() => expect(old.getSnapshot().details?.result).toBe(42));
+    expect(f.get).toHaveBeenCalledTimes(1);
+    await client.invalidateToken();
+    expect(old.getSnapshot().details).toBeUndefined();
+    release();
+    await runtime.stop();
+  });
+
   it.each(["stable key", "no key", "changed key", "new credential"])("purges hidden disclosures without a transcript subscriber (%s)", async mode => {
     let identity = "viewer-a";
     const auth = { getSessionToken: async () => identity, exchange: async () => Response.json({
