@@ -4,7 +4,9 @@ import {
 } from "@caltra/client";
 import { LoaderCircle } from "lucide-react";
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { ComputerDrawer } from "./components/computer_drawer.js";
 import { BrowserDrawer } from "./components/browser_drawer.js";
+import { useAppearance } from "./components/appearance.js";
 import { Chat } from "./components/chat.js";
 import { SessionList } from "./components/session_list.js";
 import { useSuccessToast } from "./components/success_toast.js";
@@ -86,6 +88,7 @@ function ConnectedApp({ connection, runtime, connectionSettings, settingsTrigger
     });
   }, [connection]);
   const mounted = useRef(false);
+  const appearance = useAppearance();
   const [client, setClient] = useState<CaltraClient>();
   const [agent, setAgent] = useState<{ id: string; name: string }>();
   const [sessions, setSessions] = useState<CaltraSession[]>([]);
@@ -173,12 +176,15 @@ function ConnectedApp({ connection, runtime, connectionSettings, settingsTrigger
             />
           </DemoChatsDialog>
         </DemoChatsRoot>
-        {!localStub && runtime === "hosted" && client && <BrowserDrawer client={client} />}
+        {!localStub && runtime === "hosted" && client && <>
+          <BrowserDrawer client={client} />
+          <ComputerDrawer theme={appearance.resolvedTheme} colorMode={appearance.colorMode} client={client} sessionId={selected?.id} />
+        </>}
       </DemoSettingsBar>
 
       <div className="app-frame">
         {client && selected
-          ? <Chat client={client} key={selected.id} session={selected} localStub={localStub} codex={runtime === "codex"}
+          ? <Chat appearance={appearance} client={client} key={selected.id} session={selected} localStub={localStub} codex={runtime === "codex"}
               connectionSettings={connectionSettings} />
           : <>
               <DemoSettingsDialog>{connectionSettings}</DemoSettingsDialog>

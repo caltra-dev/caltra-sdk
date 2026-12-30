@@ -190,6 +190,8 @@ Use `workspaces.update({ externalId, name })` to rename an existing workspace. O
 their stored values, and an unknown external ID throws a `resource_not_found` error. It requires
 `client_tokens:create` and Caltra API 0.2.121 or later.
 
+Use `browserEnabled: true` or `browserEnabled: false` on `agents.get` to change only the hosted runtime’s browser grant. Omit `capabilities` when patching browser access. Passing an explicit capability list replaces all grants, including `sandbox` when omitted from that list. Sandbox grants allow commands, text file operations and desktop control within a hosted session.
+
 Agent provisioning requires `agents:provision`. It creates or reuses the user’s hosted agent without creating an agent identity. Add `syncName` to update an existing agent’s display name; creation is idempotent for the same workspace and user. Caltra must expose the agent provisioning API before deploying this SDK version to consumers.
 
 Use `caltra.agentIdentities.get(...)` when you need a separate identity with its own instructions and access relationships. That operation requires `agent-identities:provision`.

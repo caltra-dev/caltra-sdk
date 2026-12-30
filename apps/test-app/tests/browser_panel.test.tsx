@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { StrictMode } from "react";
 import { afterEach, beforeAll, expect, it, vi } from "vitest";
 import type { CaltraBrowserProfile, CaltraClient } from "@caltra/client";
+import { ComputerDrawer } from "../src/components/computer_drawer.js";
 import { BrowserDrawer } from "../src/components/browser_drawer.js";
 
 beforeAll(() => {
@@ -132,4 +133,31 @@ it("returns focus, releases manual control on Escape, and remembers the profile 
   const reopened = await screen.findByRole("combobox", { name: "Browser profile" });
   await waitFor(() => expect((reopened as HTMLSelectElement).value).toBe("p-2"));
   expect(await screen.findByRole("button", { name: "Take over" })).toBeTruthy();
+});
+
+it("only starts the hosted session desktop in the open computer drawer and cancels pending startup on close", async () => {
+  let resolve!: (status: unknown) => void;
+  const desktops = {
+    status: vi.fn().mockReturnValueOnce(new Promise(value => { resolve = value; })),
+    watch: vi.fn(),
+  };
+  const client = { desktops, onTokenInvalidated: () => () => {} } as unknown as CaltraClient;
+  render(<StrictMode><ComputerDrawer client={client} sessionId="selected-chat" theme="ocean" colorMode="dark" /></StrictMode>);
+  const trigger = screen.getByRole("button", { name: "Computer use" });
+  expect(desktops.status).not.toHaveBeenCalled();
+  fireEvent.click(trigger);
+  await waitFor(() => expect(desktops.status.mock.calls).toEqual([["selected-chat"]]));
+  const close = screen.getByRole("button", { name: "Close computer use" });
+  const toolbar = close.closest("header")!;
+  expect(screen.getByRole("dialog", { name: "Computer use" }).querySelectorAll("header")).toHaveLength(1);
+  expect(toolbar.querySelectorAll("button")).toHaveLength(1);
+  expect(toolbar.querySelector("button")).toBe(close);
+  const viewer = screen.getByRole("region", { name: "Computer use" });
+  expect(viewer.contains(toolbar)).toBe(true);
+  expect(viewer.dataset.theme).toBe("ocean");
+  expect(viewer.dataset.colorMode).toBe("dark");
+  fireEvent.click(close);
+  await act(async () => resolve({ enabled: true, ready: false, controlled: false }));
+  expect(desktops.watch).not.toHaveBeenCalled();
+  await waitFor(() => expect(document.activeElement).toBe(trigger));
 });

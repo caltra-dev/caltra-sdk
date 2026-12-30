@@ -23,6 +23,7 @@ export class CaltraClientTokenProvider {
     private readonly provider: CaltraAuthorizationCodeProvider | CaltraAuthProvider,
     private readonly syncIdentity?: () => void,
     private readonly tokenReplaced?: (workspaceChanged: boolean) => void,
+    private readonly onInvalidated?: () => void,
   ) {}
 
   /** A transcript cannot grant itself access beyond the token refresh boundary. */
@@ -37,6 +38,7 @@ export class CaltraClientTokenProvider {
   invalidate(): void {
     this.invalidation++;
     this.clearToken();
+    this.onInvalidated?.();
   }
 
   private clearToken(): void {
@@ -68,11 +70,13 @@ export class CaltraClientTokenProvider {
       sessionKey = sessionToken;
     }
     if (this.session !== (sessionKey ?? undefined)) {
-      // Without a synchronous session key, the next credential read is the
-      // first opportunity to fence any results belonging to the prior viewer.
+      // The first successful binding belongs to the viewer requesting it. Fence prior unkeyed
+      // resources at the next identity read, including when a previous token has already expired.
+      const replacing = this.session !== undefined && Boolean(this.configuration || this.pending);
       if (provider && !provider.getSessionKey && this.session !== undefined) this.tokenReplaced?.(true);
       this.session = sessionKey ?? undefined;
-      this.clearToken();
+      if (replacing) this.invalidate();
+      else this.clearToken();
     }
     if (sessionKey === null) throw new Error("Sign in to access this workspace.");
     if (this.configuration && Date.now() < this.configuration.refreshAfter.getTime()) {

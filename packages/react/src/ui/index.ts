@@ -10,6 +10,11 @@ export type { CaltraChatStyle } from "./theme_style.js";
 export { CaltraReasoning } from "./reasoning.js";
 export type { CaltraReasoningDisplay, CaltraReasoningProps } from "./reasoning.js";
 
+export { ComputerHeader, ComputerNotice, ComputerConfirmation } from "./computer_components.js";
+export type { ComputerAction, ComputerHeaderProps, ComputerNoticeProps, ComputerConfirmationProps, ComputerLiveViewComponents } from "./computer_components.js";
+export { ComputerLiveView } from "./computer_live_view.js";
+export type { ComputerLiveViewProps, ComputerLiveViewLabels } from "./computer_live_view.js";
+
 export { BrowserLiveView } from "./browser_live_view.js";
 export type { BrowserLiveViewProps, BrowserLiveViewLabels } from "./browser_live_view.js";
 

@@ -3,6 +3,64 @@
 Ready-to-use Caltra chat with scoped standard styling, plus a headless assistant-ui runtime.
 The styled entry point is available starting in **0.9.0**.
 
+## Session desktop
+
+Use `ComputerLiveView` from the same styled entry as `BrowserLiveView`. The client and the selected chat’s session ID are the only required props. Provide a height for the desktop, just as you would for the chat.
+
+```tsx
+import type { CaltraClient } from "@caltra/client";
+import { ComputerLiveView } from "@caltra/react/ui";
+
+export function SessionDesktop({ client, sessionId }: { client: CaltraClient; sessionId: string }) {
+  return <section style={{ height: "80dvh" }}>
+    <ComputerLiveView client={client} sessionId={sessionId} labels={{ refresh: "Retry" }} />
+  </section>;
+}
+```
+
+Mount the viewer when the user opens a desktop and unmount it when they close it. Opening starts or resumes the private session VM in watch mode. The agent can continue acting. Select **Take control** in the header or click the desktop and confirm to pause agent input. The original click is discarded. **Hand back** restores watch mode on the same connection. Only session owners can interact, and the hosted agent needs **Sandbox / VM** enabled. When the agent is still finishing an operation, the stream stays open and you can retry.
+
+The SDK renders a single header with connection and clipboard feedback on the left, **Take control** or **Hand back** in the center and clipboard buttons on the right. The viewer includes the controls and their styles automatically.
+
+Keyboard input, modifier reset and clipboard controls are active only after the server confirms control. While you control the desktop, the remote canvas accepts keyboard input directly. A quick reopen may wait briefly for the previous connection to close.
+
+Changing the session or client, unmounting the component, or leaving the page disconnects and releases the input lease. Calling `client.invalidateToken()` immediately disconnects locally and lets the server expire the lease to avoid obtaining new credentials. Use **Refresh** to retry after an error, restoring a cached page or an identity reset.
+
+On acquiring control, loss of canvas focus, handback and disconnect, the viewer sends only key-up events for standard Ctrl, Alt, Shift, Super/Meta and AltGr modifiers. This clears input left held by an interrupted session without typing anything into the VM. A broken connection can miss cleanup, so the next connection repeats it.
+
+Clipboard sharing is text only and requires a secure context. Choose **Send clipboard to desktop** to read the device clipboard, then press Ctrl+V inside the desktop. Copy text in the VM to enable **Copy from desktop**, which writes that text to your device. Each transfer requires a click and browser permission. Text is limited to 64 KiB of UTF-8. Sends accept Latin-1 characters to avoid silent replacement on legacy VNC servers. Handback or disconnect clears the viewer’s copy of guest text.
+
+The viewer loads noVNC on demand. Allow WebSocket connections to the Caltra relay (`wss://app.caltra.dev` in production) in your Content Security Policy. Register the embedding site’s exact HTTPS origin with the environment. Keep the grant and lease out of application logs. Customize styling with `className` and translate controls, feedback and accessible names with `labels` (`Partial<ComputerLiveViewLabels>`).
+
+### Desktop appearance and components
+
+`ComputerLiveView` accepts the same `theme`, `colorMode`, `className` and `style` props as `CaltraChat`. Share a named preset or a `createCaltraTheme` result between them. The default `assistant-ui` theme follows the system color mode. Pass `headerEnd` for a trailing host action such as a modal close button. Changes to appearance, translated labels and presentation slots keep the current stream and input mode.
+
+Replace individual surfaces through `components.Header`, `components.Notice` (loading, retry and error states) and `components.Confirmation` (the contents of the SDK’s takeover dialog). Use the exported defaults to compose with your own UI. The viewer owns the canvas, read-only input shield, confirmation dialog, clipboard policy, control requests and cleanup.
+
+```tsx
+import { ComputerLiveView, type ComputerHeaderProps } from "@caltra/react/ui";
+
+function DesktopHeader({ labels, control, status, headerEnd }: ComputerHeaderProps) {
+  return <header>
+    <strong>{labels.title}</strong>
+    <span role="status">{status}</span>
+    {control && <button type="button" disabled={control.disabled} onClick={control.onClick}>
+      {control.label}
+    </button>}
+    {headerEnd}
+  </header>;
+}
+
+const components = { Header: DesktopHeader };
+
+// Inside the host's session component, in a container with a defined height:
+<ComputerLiveView client={client} sessionId={sessionId} theme="ocean" colorMode="light"
+  components={components} headerEnd={<button type="button" onClick={close}>Close</button>} />;
+```
+
+For host-owned styling, pass `unstyled`. The viewer renders semantic controls without the scoped chat class, theme variables or styled button primitives. It keeps only the layout needed to size the display, cover it while watching and position the confirmation. Supply your own styles through `className`, `style` and the slots. The styled entry imports CSS scoped to themed viewers. The default surfaces are exported as `ComputerHeader`, `ComputerNotice` and `ComputerConfirmation`. Use `ComputerLiveViewComponents`, `ComputerHeaderProps`, `ComputerNoticeProps` and `ComputerConfirmationProps` for your replacements. Use the supplied action labels and disabled flags, and call action handlers from user gestures.
+
 ## Styled chat
 
 Install the styled chat and its peer dependencies:

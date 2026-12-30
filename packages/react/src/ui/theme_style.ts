@@ -1,5 +1,5 @@
-import type { CSSProperties } from "react";
-import type { CaltraTheme, CaltraThemeColors } from "../themes/index.js";
+import { useState, useEffect, type CSSProperties } from "react";
+import { caltraThemes, type CaltraColorMode, type CaltraTheme, type CaltraThemeName, type CaltraThemeColors } from "../themes/index.js";
 
 export type CaltraChatStyle = CSSProperties & { [key: `--caltra-${string}`]: string | number };
 
@@ -21,4 +21,19 @@ export function themeStyle(theme: CaltraTheme): CaltraChatStyle {
     }
   }
   return style;
+}
+
+/** Keep the UI primitives' dark variant and CSS palette in sync as the host changes appearance. */
+export function useCaltraAppearance(theme: CaltraTheme | CaltraThemeName, colorMode: CaltraColorMode) {
+  const resolvedTheme = typeof theme === "string" ? caltraThemes[theme] : theme;
+  const [systemDark, setSystemDark] = useState(() => typeof window !== "undefined" && typeof window.matchMedia === "function" && window.matchMedia("(prefers-color-scheme: dark)").matches);
+  useEffect(() => {
+    if (typeof window.matchMedia !== "function") return;
+    const media = window.matchMedia("(prefers-color-scheme: dark)");
+    const update = () => setSystemDark(media.matches);
+    media.addEventListener("change", update);
+    return () => media.removeEventListener("change", update);
+  }, []);
+  const dark = colorMode === "dark" || (colorMode === "system" && systemDark);
+  return { resolvedTheme, dark };
 }

@@ -15,6 +15,7 @@ import { SessionHistoryCache } from "./session_history_cache.js";
 import { CaltraAuthorizationCodeEndpointProvider } from "./authorization_code_provider.js";
 import { CaltraSessionsClient } from "./sessions.js";
 import { CaltraBrowserProfilesClient } from "./browser_profiles.js";
+import { CaltraDesktopsClient } from "./desktops.js";
 import { CaltraWebCredentialsClient } from "./web_credentials.js";
 import type {
   CaltraMessageInput,
@@ -103,10 +104,13 @@ export class CaltraClient {
   readonly agents: CaltraAgentsClient;
   readonly sessions: CaltraSessionsClient;
   readonly browserProfiles: CaltraBrowserProfilesClient;
+  readonly desktops: CaltraDesktopsClient;
   readonly webCredentials: CaltraWebCredentialsClient;
   private readonly apiUrl: string;
   private readonly fetchImplementation: typeof fetch;
   private readonly tokenProvider: CaltraClientTokenProvider;
+  private readonly tokenEvents = new EventTarget();
+  private identityGeneration = 0;
   private countHistoryUnsupported = false;
   private unkeyedAccess?: AbortController;
 
@@ -136,9 +140,13 @@ export class CaltraClient {
       () => SessionHistoryCache.forClient(this)?.syncIdentity(),
       changed => {
         const history = SessionHistoryCache.forClient(this);
-        if (changed) this.revokeSessionAccess();
+        if (changed) {
+          this.notifyTokenInvalidated();
+          this.revokeSessionAccess();
+        }
         else if (!auth) history?.forgetTranscripts();
       },
+      () => this.notifyTokenInvalidated(),
     );
     // An asynchronous upstream token alone cannot identify the user at render time.
     if (!auth || auth.getSessionKey) {
@@ -150,6 +158,7 @@ export class CaltraClient {
     this.agents = new CaltraAgentsClient(this);
     this.sessions = new CaltraSessionsClient(this);
     this.browserProfiles = new CaltraBrowserProfilesClient(this);
+    this.desktops = new CaltraDesktopsClient(this);
     this.webCredentials = new CaltraWebCredentialsClient(this);
   }
 
@@ -513,6 +522,22 @@ export class CaltraClient {
       if (!dispatched) throw new CaltraMessageNotSentError(error);
       throw error;
     });
+  }
+
+  /** Fence late operations across logout, user changes and workspace changes, even without history caching. */
+  get tokenGeneration(): number {
+    return this.identityGeneration;
+  }
+
+  /** Notify mounted resources synchronously so they can close without acquiring another token. */
+  onTokenInvalidated(listener: () => void): () => void {
+    this.tokenEvents.addEventListener("invalidate", listener);
+    return () => this.tokenEvents.removeEventListener("invalidate", listener);
+  }
+
+  private notifyTokenInvalidated(): void {
+    this.identityGeneration++;
+    this.tokenEvents.dispatchEvent(new Event("invalidate"));
   }
 
   async invalidateToken(): Promise<void> {

@@ -210,3 +210,7 @@ Reasoning effort controls generation; thinking-display controls only visibility
 of reasoning actually returned by the provider.
 
 For a single-send override, use `runtime.send(text, { modelSelection, context })`. It snapshots both values before awaiting transport and does not modify the runtime's saved selection. When `modelSelection` is omitted, the value set by `runtime.setModelSelection()` remains the fallback. The assistant-ui adapter uses this override to translate its registered ModelContext.
+
+## Session desktops
+
+For a hosted session with Sandbox enabled, call `client.desktops.status(sessionId)` to check availability without starting a VM. Use `screenshot(sessionId)` for a single private PNG and `takeover(sessionId)` only after a deliberate user action. An exclusive lease blocks agent input until release or expiry. Renew with `renew(sessionId, leaseId)` and return control with `release(sessionId, leaseId)`. The control grant is single-use. Keep it in memory, validate the relay origin and send it as a WebSocket subprotocol. For a read-only start, call `watch(sessionId)`. Use `control(sessionId, leaseId)` and `handback(sessionId, leaseId)` to change input authority without replacing that socket. The React viewer uses this watch-first flow and handles renewals and cleanup.

@@ -8,6 +8,51 @@ describe("Caltra client authorization", () => {
     vi.useRealTimers();
   });
 
+  it("signals logout synchronously without history caching or an authorization exchange", async () => {
+    const exchange = vi.fn(async () => Response.json({
+      client_token: "client-token",
+      expires_at: new Date(Date.now() + 100_000).toISOString(),
+      refresh_after: new Date(Date.now() + 50_000).toISOString(),
+    }));
+    const auth = { getSessionToken: vi.fn(async () => "first"), exchange };
+    const client = new CaltraClient({ auth });
+    const observed: number[] = [];
+    const detach = client.onTokenInvalidated(() => observed.push(client.tokenGeneration));
+    expect(client.tokenGeneration).toBe(0);
+    const logout = client.invalidateToken();
+    expect(observed).toEqual([1]);
+    await logout;
+    expect(auth.getSessionToken).not.toHaveBeenCalled();
+    expect(exchange).not.toHaveBeenCalled();
+    detach();
+    await client.invalidateToken();
+    expect(client.tokenGeneration).toBe(2);
+    expect(observed).toEqual([1]);
+  });
+
+  it("invalidates desktop authority on a user change before dispatching as the next user", async () => {
+    let identity = "first";
+    const auth = {
+      getSessionKey: () => identity,
+      getSessionToken: async () => identity,
+      exchange: async () => Response.json({
+        client_token: identity,
+        expires_at: new Date(Date.now() + 100_000).toISOString(),
+        refresh_after: new Date(Date.now() + 50_000).toISOString(),
+      }),
+    };
+    const events: string[] = [];
+    const client = new CaltraClient({ auth, fetch: async (_input, init) => {
+      events.push(new Headers(init?.headers).get("authorization")!);
+      return Response.json({ enabled: true, ready: false, controlled: false });
+    } });
+    client.onTokenInvalidated(() => events.push("invalidate"));
+    await client.desktops.status("session");
+    identity = "second";
+    await client.desktops.status("session");
+    expect(events).toEqual(["Bearer first", "invalidate", "Bearer second"]);
+  });
+
   it("authenticates a single-use authorization code at the production API by default", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(now);

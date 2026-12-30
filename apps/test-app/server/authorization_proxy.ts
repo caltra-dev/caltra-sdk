@@ -48,18 +48,14 @@ export class TestAppAuthorizationProxy {
     return CodexAgentSchema.parse(await response.json());
   }
 
-  /**
-   * Re-syncs the demo agent's capabilities to the configured demo list, plus `browser` when
-   * enabled. The server API replaces the whole list, so the demo owns it while the switch is used.
-   */
+  /** Change only Browser tools so grants managed by the operator survive every demo login and toggle. */
   async setBrowserTools(enabled: boolean): Promise<void> {
     const server = new CaltraServerClient({ apiKey: this.config.apiKey, apiUrl: this.config.apiUrl, fetch: this.fetchImplementation });
-    const capabilities = this.config.demoCapabilities.filter((capability) => capability !== "browser");
     await server.agents.get({
       workspaceId: await this.resolveWorkspace(),
       owner: { tenantUserExternalId: this.config.tenantUserExternalId },
       createIfMissing: { name: "SDK demo assistant" },
-      capabilities: enabled ? [...capabilities, "browser"] : capabilities,
+      browserEnabled: enabled,
     });
     this.browserTools = enabled;
   }
