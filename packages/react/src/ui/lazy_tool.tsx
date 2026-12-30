@@ -41,10 +41,7 @@ function ToolDetails({ session, messageId, toolCallId, lifecycle, status, labels
   const details = cached ?? state.details;
   return <>
     <ToolFallback.Error status={status} />
-    {details ? <>
-      <ToolFallback.Args argsText={JSON.stringify(details.arguments)} />
-      <ToolResult result={details.result} />
-    </> : state.error
+    {details ? <ToolResult result={details.result} call={details} /> : state.error
       ? <div role="alert">{labels.toolDetailsFailed} <button type="button" onClick={() => setAttempt(value => value + 1)}>{labels.retry}</button></div>
       : <DetailsLoading label={labels.toolDetailsLoading} />}
   </>;

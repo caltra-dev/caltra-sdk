@@ -85,7 +85,6 @@ const italianThreadLabels = {
   ", upload failed": ", caricamento non riuscito",
   ", uploading": ", caricamento in corso",
   "Close": "Chiudi",
-  "Image details": "Dettagli immagine",
   "Image content": "Contenuto dell’immagine",
   "Image preview": "Anteprima dell’immagine",
   "Click to zoom image": "Ingrandisci immagine",

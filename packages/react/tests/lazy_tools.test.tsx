@@ -180,10 +180,13 @@ it.each(["summary", "live receipt", "image receipt", "legacy receipt", "inline"]
   expect(client.getSessionToolDetails).not.toHaveBeenCalled();
   expect(URL.createObjectURL).not.toHaveBeenCalled();
   fireEvent.click(trigger);
-  expect((await screen.findByAltText("Manual.pdf")).getAttribute("src")).toBe("blob:tool-page");
+  expect((await screen.findByAltText("Page 1 of 3")).getAttribute("src")).toBe("blob:tool-page");
   expect(screen.getByText("Page 1 of 3")).toBeTruthy();
   expect(view.container.textContent).not.toContain(pageImage);
-  expect(screen.getByText("Image details").parentElement?.hasAttribute("open")).toBe(false);
+  expect(view.container.querySelector('[data-slot="tool-fallback-args"]')).toBeNull();
+  expect(view.container.innerHTML).not.toContain("Manual.pdf");
+  expect(view.container.innerHTML).not.toContain("attachment_id");
+  expect(screen.queryByText("Image details")).toBeNull();
   fireEvent.click(trigger);
   await waitFor(() => expect(URL.revokeObjectURL).toHaveBeenCalledWith("blob:tool-page"));
   if (mode === "inline") {
@@ -192,10 +195,39 @@ it.each(["summary", "live receipt", "image receipt", "legacy receipt", "inline"]
     expect(runtime.getCachedToolDetails("m", "page", "completed")).toBeUndefined();
     fireEvent.click(trigger);
     await waitFor(() => expect(client.getSessionToolDetails).toHaveBeenCalledTimes(2));
-    await screen.findByText(mode === "legacy receipt" ? /Manual.pdf/ : /Page 1 of 3/);
-    expect(screen.queryByAltText("Manual.pdf")).toBeNull();
+    if (mode === "legacy receipt") {
+      await waitFor(() => expect(screen.queryByRole("status", { name: "Loading tool details…" })).toBeNull());
+    } else await screen.findByText("Page 1 of 3");
+    expect(screen.queryByAltText("Page 1 of 3")).toBeNull();
+    expect(view.container.innerHTML).not.toContain("Manual.pdf");
+    expect(view.container.textContent).not.toContain("attachment_id");
     expect(runtime.getCachedToolDetails("m", "page", "completed")).toBeUndefined();
   }
+  view.unmount();
+  await runtime.stop();
+});
+
+it.each(["inline", "summary"] as const)("formats a text-only MCP envelope without arguments or metadata for %s", async mode => {
+  const block = { type: "text", text: "**caltra-chart.png**" };
+  const full = { id: "doc", name: "demo.chart", status: "completed", arguments: { attachment_id: "hidden-arg" },
+    result: { status: "completed", result: { content: [block], structuredContent: { name: "hidden-name", id: "hidden-id" } } } };
+  const client = {
+    openSessionEvents: async () => ({ async *[Symbol.asyncIterator]() { await new Promise(() => undefined); }, close: async () => undefined }),
+    listSessionMessages: async () => ({ data: [{ id: "message", created_at: new Date().toISOString(), role: "assistant", status: "completed",
+      text: "Assistant **message**", tool_calls: [mode === "inline" ? full : { id: full.id, name: full.name, status: full.status }] }], next_cursor: null }),
+    getSessionById: async () => ({ id: "chat", is_running: false }),
+    getSessionToolDetails: vi.fn(async () => full),
+  };
+  const runtime = new CaltraSessionRuntime(client as never, "chat");
+  await runtime.start();
+  const view = render(<CaltraChat runtime={runtime} />);
+  fireEvent.click(screen.getByRole("button", { name: "1 tool call" }));
+  fireEvent.click(screen.getByRole("button", { name: "Used tool: demo.chart" }));
+  expect((await screen.findByText("caltra-chart.png")).tagName).toBe("STRONG");
+  expect(view.container.textContent).not.toMatch(/hidden-|attachment_id|structuredContent/);
+  expect(view.container.querySelector('[data-slot="tool-fallback-args"]')).toBeNull();
+  expect(client.getSessionToolDetails).toHaveBeenCalledTimes(mode === "inline" ? 0 : 1);
+  expect(full.result.result.structuredContent.id).toBe("hidden-id");
   view.unmount();
   await runtime.stop();
 });

@@ -315,8 +315,8 @@ test("opens an authorized tool image on demand, zooms it and rechecks on reopen"
   const requests: string[] = [];
   await page.route("**/tools/saved-tool-57?*", route => {
     requests.push(new URL(route.request().url()).search);
-    const result = { content: [{ type: "text", text: "Page 1 of 2" }], structuredContent: { name: "Drawing.pdf", attachment_id: "drawing" } };
-    return route.fulfill({ json: { id: "saved-tool-57", name: "demo.echo", arguments: { page: 1 }, status: "completed",
+    const result = { content: [{ type: "text", text: "**Page 1 of 2**" }], structuredContent: { name: "Private.pdf", attachment_id: "private-file-id" } };
+    return route.fulfill({ json: { id: "saved-tool-57", name: "demo.echo", arguments: { attachment_id: "private-file-id", page: 1 }, status: "completed",
       result: requests.length === 1 ? { ...result, content: [...result.content, { type: "image", mimeType: "image/png", data }] } : result } });
   });
   await page.goto(`/?session=${sessionId}`);
@@ -326,20 +326,22 @@ test("opens an authorized tool image on demand, zooms it and rechecks on reopen"
   await expect(trigger).toBeVisible();
   expect(requests).toEqual([]);
   await trigger.press("Enter");
-  const preview = echo.getByRole("img", { name: "Drawing.pdf" });
+  const preview = echo.getByRole("img", { name: "**Page 1 of 2**" });
   await expect(preview).toBeVisible();
   await expect(preview).toHaveAttribute("src", /^blob:/);
   await expect(echo.getByText("Page 1 of 2")).toBeVisible();
   expect(requests).toEqual(["?include_images=true"]);
   await expect(echo).not.toContainText(data);
-  await expect(echo.getByText("Image details")).toBeVisible();
+  await expect(echo.locator("strong").filter({ hasText: "Page 1 of 2" })).toBeVisible();
+  await expect(echo).not.toContainText(/private-file-id|Private.pdf|attachment_id|structuredContent|Image details/);
+  await expect(echo.locator('[data-slot="tool-fallback-args"]')).toHaveCount(0);
   await preview.click();
   const dialog = page.getByRole("dialog", { name: "Zoomed image" });
   await expect(dialog).toBeVisible();
   const close = dialog.getByRole("button", { name: "Close zoomed image" });
   await expect(close).toBeInViewport({ ratio: 1 });
   await expect(close).toBeFocused();
-  const picture = dialog.getByRole("img", { name: "Drawing.pdf" });
+  const picture = dialog.getByRole("img", { name: "**Page 1 of 2**" });
   await expect(picture).toBeInViewport({ ratio: 1 });
   const image = (await picture.boundingBox())!;
   const viewport = page.viewportSize()!;

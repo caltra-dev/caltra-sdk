@@ -1,60 +1,82 @@
 "use client";
 
-import { toolMedia } from "@caltra/client";
+import { toolMedia, type CaltraToolCall } from "@caltra/client";
 import type { ToolCallMessagePartProps } from "@assistant-ui/react";
 import { useEffect, useState } from "react";
+import ReactMarkdown from "react-markdown";
+import remarkGfm from "remark-gfm";
 import { previewableImage } from "./attachment_content.js";
 import { Image } from "./upstream/components/assistant-ui/elements/image.js";
 import { ToolFallback } from "./upstream/components/assistant-ui/elements/tool-fallback.aui.js";
 import { useThreadText } from "./upstream/lib/thread-i18n.js";
 
-type Media = NonNullable<ReturnType<typeof toolMedia>>;
+type Block = Record<string, unknown>;
+const envelopeKeys = new Set(["content", "structuredContent", "isError", "_meta"]);
 
-/** Inline tool details already supplied by a caller use the same disclosure as the lazy path. */
-export function ImageTool({ toolName, status, argsText, media }: ToolCallMessagePartProps & { media: Media }) {
+/** A tool may return an MCP call result directly, or inside a completed action. */
+export function mcpContent(result: unknown): Block[] | undefined {
+  if (!result || typeof result !== "object") return;
+  const envelope = "status" in result && result.status === "completed" && "result" in result ? result.result : result;
+  if (!envelope || typeof envelope !== "object" || !("content" in envelope) || !Array.isArray(envelope.content)) return;
+  const blocks: unknown[] = envelope.content;
+  const typed = blocks.filter((block): block is Block =>
+    !!block && typeof block === "object" && "type" in block && typeof block.type === "string");
+  // A business record may also have a content field. Never send image bytes to the JSON renderer.
+  if (!typed.some(block => block.type === "image") &&
+    (!Object.keys(envelope).every(key => envelopeKeys.has(key))
+      || (!("structuredContent" in envelope) && (!typed.length || typed.length !== blocks.length)))) return;
+  return typed;
+}
+
+/** Render the disclosure using the native parts, never serializing MCP arguments into the card. */
+export function McpTool({ toolName, status, blocks }: ToolCallMessagePartProps & { blocks: Block[] }) {
   const [open, setOpen] = useState(false);
   return <ToolFallback.Root open={open} onOpenChange={setOpen}>
     <ToolFallback.Trigger toolName={toolName} status={status} />
     <ToolFallback.Content>
       <ToolFallback.Error status={status} />
-      <ToolFallback.Args argsText={argsText} />
-      {open && <MediaResult media={media} />}
+      {open && <ContentBlocks blocks={blocks} />}
     </ToolFallback.Content>
   </ToolFallback.Root>;
 }
 
-export function ToolResult({ result }: { result: unknown }) {
-  const media = toolMedia(result);
-  return media?.hasImages ? <MediaResult media={media} /> : <ToolFallback.Result result={result} />;
+export function ToolResult({ result, call }: { result: unknown; call?: CaltraToolCall }) {
+  const blocks = mcpContent(result);
+  if (blocks) return <ContentBlocks blocks={blocks} />;
+  // An inaccessible legacy attachment can leave just the private file ID and name.
+  if (call && toolMedia(result, call)) return null;
+  return <>
+    {call && <ToolFallback.Args argsText={JSON.stringify(call.arguments)} />}
+    <ToolFallback.Result result={result} />
+  </>;
 }
 
-/** Only render known blocks, so a malformed image never falls back to printing its encoded data. */
-function MediaResult({ media: { content, metadata } }: { media: Media }) {
+/** Audience restrictions also apply to captions, including accessible names and zoom dialogs. */
+function ContentBlocks({ blocks }: { blocks: Block[] }) {
   const t = useThreadText();
-  // Direct renderers can receive unfiltered provider data. Never print an image echoed in a caption or metadata.
-  const images = content.filter(block => block.type === "image");
-  const safe = (value: string) => value.length <= 16_384 && !/data:image\//i.test(value)
-    && !images.some(block => typeof block.data === "string" && block.data.length > 0 && value.includes(block.data));
-  const info = metadata != null ? JSON.stringify(metadata, null, 2) : undefined;
-  const name = metadata && typeof metadata === "object" && "name" in metadata && typeof metadata.name === "string"
-    && safe(metadata.name) ? metadata.name : t("Image content");
+  const images = blocks.filter(block => block.type === "image");
+  const visible = blocks.filter(block => {
+    const annotations = block.annotations;
+    if (annotations && typeof annotations === "object" && "audience" in annotations &&
+      (!Array.isArray(annotations.audience) || !annotations.audience.includes("user"))) return false;
+    if (block.type === "image") return true;
+    if (block.type !== "text" || typeof block.text !== "string" || !block.text.trim()) return false;
+    const text = block.text;
+    return !/data:image\//i.test(text) && !images.some(image =>
+      typeof image.data === "string" && image.data.length > 0 && text.includes(image.data));
+  });
+  if (!visible.length) return null;
   return <div data-slot="caltra-tool-media" className="flex min-w-0 flex-col gap-2">
-    <p className="text-muted-foreground text-xs font-medium">{t("Result:")}</p>
-    {content.map((block, index) => {
-      const annotations = block.annotations;
-      if (annotations && typeof annotations === "object" && "audience" in annotations &&
-        (!Array.isArray(annotations.audience) || !annotations.audience.includes("user"))) return null;
-      if (block.type === "text" && typeof block.text === "string" && safe(block.text)) {
-        return <p key={index} className="wrap-anywhere whitespace-pre-wrap">{block.text}</p>;
+    {visible.map((block, index) => {
+      if (block.type === "text" && typeof block.text === "string") {
+        return <div key={index} className="caltra-activity-markdown wrap-anywhere overflow-x-auto">
+          <ReactMarkdown remarkPlugins={[remarkGfm]} skipHtml disallowedElements={["img"]}>{block.text}</ReactMarkdown>
+        </div>;
       }
-      if (block.type === "image") return <ToolImage key={index} alt={name}
-        mimeType={block.mimeType} data={block.data} />;
-      return null;
+      const caption = visible[index - 1]?.text;
+      const alt = typeof caption === "string" && caption.length <= 256 ? caption : t("Image content");
+      return <ToolImage key={index} alt={alt} mimeType={block.mimeType} data={block.data} />;
     })}
-    {info && safe(info) && <details>
-      <summary className="text-muted-foreground cursor-pointer text-xs">{t("Image details")}</summary>
-      <pre className="bg-muted/50 text-foreground/90 mt-1 rounded-md p-2.5 text-xs break-words whitespace-pre-wrap">{info}</pre>
-    </details>}
   </div>;
 }
 
