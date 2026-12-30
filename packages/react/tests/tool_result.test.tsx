@@ -76,6 +76,6 @@ it("uses the public text caption for alt and never reads an assistant-only block
   ], structuredContent: { attachment_id: "hidden-id", name: "private-filename.png" } };
   const { container } = render(<ToolResult result={result} />);
   expect(await screen.findByAltText("caltra-chart.png")).toBeTruthy();
-  expect(screen.getByText("caltra-chart.png")).toBeTruthy();
+  expect(screen.getByText("caltra-chart.png").classList.contains("font-semibold")).toBe(true);
   expect(container.innerHTML).not.toMatch(/hidden-id|private-|attachment_id|structuredContent|R0lGODlh/);
 });

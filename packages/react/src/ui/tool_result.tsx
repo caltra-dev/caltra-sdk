@@ -69,6 +69,10 @@ function ContentBlocks({ blocks }: { blocks: Block[] }) {
   return <div data-slot="caltra-tool-media" className="flex min-w-0 flex-col gap-2">
     {visible.map((block, index) => {
       if (block.type === "text" && typeof block.text === "string") {
+        // A filename supplied as the caption should read like a label, even without Markdown emphasis.
+        if (visible[index + 1]?.type === "image" && /^[^\r\n*_`<>[\]]{1,240}\.(?:png|jpe?g|gif|webp)$/i.test(block.text)) {
+          return <p key={index} className="wrap-anywhere font-semibold">{block.text}</p>;
+        }
         return <div key={index} className="caltra-activity-markdown wrap-anywhere overflow-x-auto">
           <ReactMarkdown remarkPlugins={[remarkGfm]} skipHtml disallowedElements={["img"]}>{block.text}</ReactMarkdown>
         </div>;
