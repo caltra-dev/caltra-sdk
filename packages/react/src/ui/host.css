@@ -584,36 +584,60 @@
   to { opacity: 0; }
 }
 
-.caltra-computer-live-view { container-type: inline-size; }
+.caltra-computer-live-view { container-type: inline-size; padding: 0; }
 
-/* Equal side tracks keep the control centered when status or clipboard state changes. */
+/* Symmetric side tracks keep the control centered through every mode change. */
 .caltra-computer-live-view .caltra-computer-header {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) min(8.5rem, 100% - 11.5rem) minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr) min(8.5rem, 100% - 17.5rem) minmax(0, 1fr);
   align-items: center;
   flex: none;
-  gap: .25rem;
-  padding: 0 .75rem .375rem;
+  gap: .5rem;
+  padding: .5rem .875rem;
+  border-bottom: 1px solid var(--border);
+  font-size: .875rem;
 }
-.caltra-computer-live-view .caltra-computer-header p {
-  max-height: 2.75rem;
+.caltra-computer-header strong { display: block; font-weight: 500; line-height: 1.25; }
+.caltra-computer-header p {
+  margin: 0;
+  color: var(--muted-foreground);
+  font-size: .8125rem;
+  line-height: 1.3;
+}
+.caltra-computer-header :is(strong, p) {
+  max-height: 2lh;
   overflow: auto;
   overflow-wrap: anywhere;
-  margin: 0;
-  padding: 0;
-  line-height: 1.25;
 }
-.caltra-computer-live-view .caltra-computer-actions {
+.caltra-computer-actions {
   display: flex;
+  align-items: center;
   justify-self: end;
+  grid-column: 3;
 }
-.caltra-computer-live-view button { min-height: 2.75rem; min-width: 2.75rem; }
+.caltra-computer-header > div:first-child:only-child,
+.caltra-computer-header > div:first-child:not(:has(p)) { grid-column: 1 / 3; }
+.caltra-computer-header .caltra-computer-control {
+  width: 100%;
+  height: auto;
+  min-height: 2.75rem;
+  padding: .375rem;
+  border-radius: var(--radius);
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.2;
+}
+.caltra-computer-header button {
+  min-height: 2.75rem;
+  min-width: 2.75rem;
+  cursor: pointer;
+}
+.caltra-computer-header button:disabled { cursor: default; }
 .caltra-computer-live-view canvas:focus-visible {
   outline: 2px solid var(--foreground);
   outline-offset: -2px;
 }
 .caltra-computer-live-view .caltra-computer-notice {
-  position: relative;
   display: grid;
   place-content: center;
   justify-items: center;
@@ -622,31 +646,25 @@
   overflow: auto;
   padding: 1rem;
   text-align: center;
-  background: var(--background);
   color: var(--muted-foreground);
   font-size: .875rem;
 }
 .caltra-computer-live-view .caltra-computer-notice [role="alert"] { color: var(--destructive); }
 
-.caltra-computer-live-view .caltra-computer-control {
-  width: 100%;
-  height: 2.75rem;
-  min-width: 0;
-  padding-inline: .375rem;
-  white-space: normal;
-  overflow-wrap: anywhere;
-  line-height: 1.2;
-  overflow: hidden;
-  cursor: pointer;
-}
-
-@container (width < 21rem) {
+@container (width < 27rem) {
   .caltra-computer-live-view .caltra-computer-header {
-    grid-template-columns: minmax(0, 1fr) min(7rem, 100% - 9.5rem) minmax(0, 1fr);
-    padding-inline: .375rem;
+    grid-template-columns: minmax(0, 1fr) min(7rem, 100% - 14.5rem) minmax(0, 1fr);
+    gap: .25rem;
+    padding: .375rem;
   }
-  .caltra-computer-live-view .caltra-computer-header p { font-size: .75rem; }
-  .caltra-computer-live-view .caltra-computer-actions button { min-width: 2.25rem; }
+  .caltra-computer-header strong { font-size: .8125rem; }
+  .caltra-computer-header .caltra-computer-control { padding-inline: .25rem; font-size: .75rem; }
+  .caltra-computer-header p { font-size: .75rem; }
+  .caltra-computer-header .caltra-computer-actions button {
+    min-width: min(2.25rem, 10.5cqi);
+    width: min(2.25rem, 10.5cqi);
+    padding: 0;
+  }
 }
 .caltra-computer-live-view .caltra-computer-shield {
   position: absolute;
@@ -667,5 +685,6 @@
   outline-offset: -3px;
 }
 
-.caltra-computer-live-view .caltra-computer-shield { z-index: 1; pointer-events: auto; }
+.caltra-computer-live-view .caltra-computer-shield { z-index: 1; }
+.caltra-computer-live-view .caltra-computer-shield:focus-visible { outline: 2px solid var(--ring); }
 .caltra-computer-live-view .caltra-computer-confirm { max-width: min(23rem, calc(100vw - 2rem)); }

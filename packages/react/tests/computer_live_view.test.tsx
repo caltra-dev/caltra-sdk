@@ -3,6 +3,8 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { CaltraApiError, type CaltraClient } from "@caltra/client";
 import { StrictMode } from "react";
 import { afterEach, expect, it, vi } from "vitest";
+import { createCaltraTheme } from "../src/themes/index.js";
+import type { ComputerLiveViewComponents } from "../src/ui/computer_components.js";
 import { ComputerLiveView } from "../src/ui/computer_live_view.js";
 
 const socket = vi.hoisted(() => ({ open: vi.fn(), stop: vi.fn(), focus: vi.fn(), sendKey: vi.fn(), paste: vi.fn(), current: undefined as EventTarget | undefined }));
@@ -461,4 +463,83 @@ it("continues watching when the agent is busy and allows a second request over t
   expect(readOnly()).toBe(false);
   expect(desktops.watch).toHaveBeenCalledOnce();
   expect(socket.open).toHaveBeenCalledOnce();
+});
+
+it("follows chat palettes and style overrides without replacing the active connection", async () => {
+  const { client, desktops } = setup();
+  const view = render(<ComputerLiveView client={client} sessionId="chat" />);
+  await takeControl();
+  const root = screen.getByRole("region");
+  const canvas = root.querySelector("canvas");
+  expect(root.dataset.theme).toBe("assistant-ui");
+  expect(root.dataset.colorMode).toBe("system");
+  view.rerender(<ComputerLiveView client={client} sessionId="chat" theme="ocean" colorMode="dark" className="viewer"
+    style={{ "--caltra-accent": "rebeccapurple" }} headerEnd={<button>Close viewer</button>} />);
+  expect(root.classList.contains("dark")).toBe(true);
+  expect(root.classList.contains("viewer")).toBe(true);
+  expect(root.dataset.theme).toBe("ocean");
+  expect(root.style.getPropertyValue("--caltra-accent")).toBe("rebeccapurple");
+  expect(screen.getByRole("button", { name: "Close viewer" }).closest("header")).toBe(root.querySelector("header"));
+  const custom = createCaltraTheme({ name: "studio", light: { background: "#eefada" } });
+  view.rerender(<ComputerLiveView client={client} sessionId="chat" theme={custom} colorMode="light" />);
+  expect(root.style.getPropertyValue("--caltra-theme-light-background")).toBe("#eefada");
+  expect(root.classList.contains("dark")).toBe(false);
+  expect(root.querySelector("canvas")).toBe(canvas);
+  expect(readOnly()).toBe(false);
+  expect(desktops.watch).toHaveBeenCalledOnce();
+  expect(socket.open).toHaveBeenCalledOnce();
+});
+
+it("supports a bare viewer with custom slots and rejects actions retained after handback or cancellation", async () => {
+  const { client, desktops } = setup();
+  let stale!: () => void;
+  let previous!: () => void;
+  const components: ComputerLiveViewComponents = {
+    Header: ({ control, status }) => <nav>{status}
+      {control && <button disabled={control.disabled} onClick={control.onClick}>{control.label}</button>}
+    </nav>,
+    Confirmation: ({ cancel, confirm }) => {
+      stale = confirm;
+      return <><button onClick={cancel}>Stay here</button><button onClick={confirm}>Confirm input</button></>;
+    },
+  };
+  const view = render(<ComputerLiveView client={client} sessionId="chat" unstyled components={components} />);
+  const shield = await screen.findByRole("button", { name: "Watching the desktop" });
+  expect(view.container.querySelector(".caltra-chat")).toBeNull();
+  expect(view.container.querySelector("[data-slot=button]")).toBeNull();
+  expect(shield.style.position).toBe("absolute");
+  expect(readOnly()).toBe(true);
+  fireEvent.click(shield);
+  fireEvent.click(await screen.findByRole("button", { name: "Stay here" }));
+  await act(async () => stale());
+  expect(desktops.control).not.toHaveBeenCalled();
+  fireEvent.click(shield);
+  fireEvent.click(await screen.findByRole("button", { name: "Confirm input" }));
+  await screen.findByRole("button", { name: "Hand back" });
+  previous = stale;
+  expect(readOnly()).toBe(false);
+  fireEvent.click(screen.getByRole("button", { name: "Hand back" }));
+  await screen.findByRole("button", { name: "Take control" });
+  await act(async () => previous());
+  expect(desktops.control).toHaveBeenCalledOnce();
+  expect(desktops.handback).toHaveBeenCalledOnce();
+  expect(readOnly()).toBe(true);
+  expect(socket.open).toHaveBeenCalledOnce();
+});
+
+it("keeps the plain confirmation and custom error notice functional without theme CSS", async () => {
+  const { client, desktops } = setup();
+  desktops.status.mockRejectedValueOnce(new Error("offline"));
+  render(<ComputerLiveView client={client} sessionId="chat" unstyled components={{
+    Notice: ({ refresh, message }) => <aside>{message}{refresh && <button onClick={refresh.onClick}>Try this session</button>}</aside>,
+  }} />);
+  fireEvent.click(await screen.findByRole("button", { name: "Try this session" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Watching the desktop" }));
+  const dialog = await screen.findByRole("dialog");
+  expect(dialog.querySelector("[class]")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  expect(readOnly()).toBe(true);
+  expect(desktops.control).not.toHaveBeenCalled();
+  await takeControl();
+  expect(desktops.watch).toHaveBeenCalledOnce();
 });

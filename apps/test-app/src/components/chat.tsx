@@ -2,23 +2,19 @@ import { ModelControls, ModelControlsProvider } from "../demo/model-controls.js"
 import { italian, type ThreadLocale } from "@caltra/react/ui/thread";
 import type { CaltraClient, CaltraSession } from "@caltra/client";
 import { CaltraChat, CaltraDictation, type CaltraChatLiveOptions, type CaltraReasoningDisplay } from "@caltra/react/ui";
-import { createCaltraTheme, type CaltraColorMode, type CaltraThemeName } from "@caltra/react/themes";
+import type { useAppearance } from "./appearance.js";
+import type { CaltraColorMode, CaltraThemeName } from "@caltra/react/themes";
 import { type ReactNode, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { DemoSettingsDialog } from "./ui/demo_settings.js";
 import { LiveControls } from "../demo/live-controls.js";
-
-const brandTheme = createCaltraTheme({
-  name: "brand", radius: "0.75rem",
-  light: { background: "#fffaf5", muted: "#ffedd5", accent: "#9a3412", accentForeground: "#ffffff", border: "#fed7aa" },
-  dark: { background: "#1c1410", muted: "#352319", accent: "#fdba74", accentForeground: "#431407", border: "#6b4530" },
-});
 
 /** Adds the demo controls through the SDK slot while preserving Thread defaults. */
 const nativeComponents = { ComposerControls: () => <><ModelControls /><CaltraDictation.Control /></> };
 const codexComponents = { ComposerControls: CaltraDictation.Control };
 
 /** The demo consumes the packaged chat unchanged; customization is a live prop update. */
-export function Chat({ client, session, localStub, codex, connectionSettings }: {
+export function Chat({ appearance, client, session, localStub, codex, connectionSettings }: {
+  appearance: ReturnType<typeof useAppearance>;
   client: CaltraClient; session: CaltraSession; localStub: boolean; codex: boolean; connectionSettings: ReactNode;
 }) {
   const runtime = useMemo(() => client.createSessionRuntime({ sessionId: session.id, toolHistory: "count" }), [client, session.id]);
@@ -37,8 +33,7 @@ export function Chat({ client, session, localStub, codex, connectionSettings }: 
   }, [runtime]);
   const snapshot = useSyncExternalStore(runtime.subscribe, runtime.getSnapshot, runtime.getSnapshot);
   const [reasoningDisplay, setReasoningDisplay] = useState<CaltraReasoningDisplay>("auto");
-  const [theme, setTheme] = useState<CaltraThemeName | "brand">("assistant-ui");
-  const [colorMode, setColorMode] = useState<CaltraColorMode>("system");
+  const { theme, setTheme, colorMode, setColorMode, resolvedTheme } = appearance;
   const [language, setLanguage] = useState<ThreadLocale>("en");
   const [live, setLive] = useState<CaltraChatLiveOptions>({
     decisionPhotos: !localStub && !codex,
@@ -85,7 +80,7 @@ export function Chat({ client, session, localStub, codex, connectionSettings }: 
       <CaltraDictation.Access.Provider value={{ client, sessionId: session.id, locale: language }}>
       <CaltraChat runtime={runtime} initializing={initializing} autoFocus={false} reasoningDisplay={reasoningDisplay} locale={language}
         components={codex ? codexComponents : nativeComponents} labels={language === "it" ? italian : undefined}
-        theme={theme === "brand" ? brandTheme : theme} colorMode={colorMode} live={live} photoLocation />
+        theme={resolvedTheme} colorMode={colorMode} live={live} photoLocation />
       </CaltraDictation.Access.Provider>
     </main>
   </>;

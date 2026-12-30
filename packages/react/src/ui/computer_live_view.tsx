@@ -1,12 +1,14 @@
 "use client";
 import { CaltraApiError, type CaltraClient } from "@caltra/client";
-import { ClipboardCopyIcon, ClipboardPasteIcon, LoaderCircleIcon, RefreshCwIcon } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { Dialog as Primitive } from "@base-ui/react/dialog";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { flushSync } from "react-dom";
-import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogTitle } from "./upstream/components/ui/dialog.js";
+import { Dialog, DialogContent } from "./upstream/components/ui/dialog.js";
 import { ThreadPortalContainer } from "./upstream/lib/portal-container.js";
 import { ComputerControl, type ClipboardFeedback } from "./computer_control.js";
-import { Button } from "./upstream/components/ui/button.js";
+import type { CaltraChatPresentationProps } from "./chat.js";
+import { themeStyle, useCaltraAppearance } from "./theme_style.js";
+import { ComputerHeader, ComputerNotice, ComputerConfirmation, type ComputerLiveViewComponents } from "./computer_components.js";
 
 const defaults = {
   title: "Session desktop",
@@ -43,10 +45,15 @@ const defaults = {
 };
 
 export type ComputerLiveViewLabels = { [K in keyof typeof defaults]: string };
-export interface ComputerLiveViewProps {
+export interface ComputerLiveViewProps extends Pick<CaltraChatPresentationProps, "theme" | "colorMode" | "style"> {
   client: CaltraClient;
   sessionId: string;
   className?: string;
+  components?: ComputerLiveViewComponents;
+  /** Render semantic controls without Caltra's theme, preflight or button styles. */
+  unstyled?: boolean;
+  /** Optional trailing header content, such as a host dialog close button. */
+  headerEnd?: ReactNode;
   labels?: Partial<ComputerLiveViewLabels>;
 }
 
@@ -60,7 +67,9 @@ export function ComputerLiveView(props: ComputerLiveViewProps) {
   return <SessionComputer key={identity.current.revision + ":" + props.sessionId} {...props} />;
 }
 
-function SessionComputer({ client, sessionId, className, labels: overrides }: ComputerLiveViewProps) {
+function SessionComputer({ client, sessionId, className, style, labels: overrides, unstyled = false,
+  components = {}, headerEnd, theme = "assistant-ui", colorMode = "system" }: ComputerLiveViewProps) {
+  const { resolvedTheme, dark } = useCaltraAppearance(theme, colorMode);
   const labels = { ...defaults, ...overrides };
   const [portal, setPortal] = useState<HTMLDivElement | null>(null);
   const display = useRef<HTMLDivElement>(null);
@@ -217,52 +226,63 @@ function SessionComputer({ client, sessionId, className, labels: overrides }: Co
   const viewing = live || phase === "watching" || changing;
   const status = agentBusy ? labels.agentBusy : live && feedback ? labels[feedback] : labels[phase];
   const pending = phase === "connecting" || phase === "releasing" || phase === "draining";
-  return <div className={`caltra-chat caltra-computer-live-view${className ? " " + className : ""}`}
-    role="region" aria-label={labels.title} data-color-mode="system">
-    {viewing && <header className="caltra-computer-header">
-      <p className="caltra-chat__connection" role="status" title={status}>{status}</p>
-      <Button size="sm" type="button" className="caltra-computer-control"
-        disabled={changing || confirming} aria-busy={changing || undefined}
-        onClick={() => void changeControl(!live)}>
-        {phase === "taking" ? labels.taking : phase === "returning" ? labels.returning : live ? labels.handBack : labels.takeControl}
-      </Button>
-      <div className="caltra-computer-actions">
-        <Button size="icon" variant="ghost" type="button" aria-label={labels.sendClipboard} title={labels.sendClipboard}
-          disabled={!live || transferring} onClick={() => { if (live) void transfer("send"); }}>
-          <ClipboardPasteIcon aria-hidden="true" />
-        </Button>
-        <Button size="icon" variant="ghost" type="button" aria-label={labels.copyClipboard} title={labels.copyClipboard}
-          disabled={!live || !canCopy || transferring} onClick={() => { if (live) void transfer("copy"); }}>
-          <ClipboardCopyIcon aria-hidden="true" />
-        </Button>
-      </div>
-    </header>}
-    <div className="relative min-h-0 w-full flex-1 overflow-hidden" aria-busy={pending}>
-      <div className="absolute inset-0" ref={display} hidden={!viewing && phase !== "connecting"} aria-hidden={live ? undefined : true} />
-      {viewing && !live && <Button type="button" variant="ghost" className="caltra-computer-shield"
+  const Header = components.Header ?? ComputerHeader;
+  const Notice = components.Notice ?? ComputerNotice;
+  const Confirmation = components.Confirmation ?? ComputerConfirmation;
+  // A custom surface may retain a handler after its phase, prompt or session has ended.
+  const activeScope = useRef<object | null>(null);
+  const scope = useMemo(() => ({}), [phase, confirming, transferring, canCopy]);
+  useLayoutEffect(() => {
+    activeScope.current = scope;
+    return () => { activeScope.current = null; };
+  }, [scope]);
+  const toggle = (fromPrompt: boolean) => {
+    if (activeScope.current === scope && confirming === fromPrompt && (live || phase === "watching")) void changeControl(!live);
+  };
+  const clipboard = (direction: "send" | "copy", label: string) => {
+    const disabled = !live || transferring || (direction === "copy" && !canCopy);
+    return { label, disabled, onClick: () => {
+      if (!disabled && activeScope.current === scope) void transfer(direction);
+    } };
+  };
+  const confirmation = confirming && <Confirmation labels={labels} unstyled={unstyled}
+    cancel={() => { if (activeScope.current === scope) setConfirming(false); }} confirm={() => toggle(true)} />;
+  const rootClass = unstyled ? className : ["caltra-chat", "caltra-computer-live-view", dark && "dark", className].filter(Boolean).join(" ");
+  return <div className={rootClass} data-theme={resolvedTheme.name} data-color-mode={colorMode}
+    style={unstyled
+      ? { position: "relative", display: "flex", flexDirection: "column", height: "100%", minHeight: 0, ...style }
+      : { ...themeStyle(resolvedTheme), ...style }}
+    role="region" aria-label={labels.title}>
+    <Header labels={labels} status={viewing ? status : undefined} interactive={live} changing={changing}
+      control={viewing ? {
+        label: phase === "taking" ? labels.taking : phase === "returning" ? labels.returning : live ? labels.handBack : labels.takeControl,
+        disabled: changing || confirming, onClick: () => toggle(false),
+      } : undefined}
+      send={clipboard("send", labels.sendClipboard)} copy={clipboard("copy", labels.copyClipboard)}
+      headerEnd={headerEnd} unstyled={unstyled} />
+    <div style={{ position: "relative", minHeight: 0, flex: 1, overflow: "hidden" }} aria-busy={pending}>
+      <div style={{ position: "absolute", inset: 0 }} ref={display} hidden={!viewing && phase !== "connecting"} aria-hidden={live ? undefined : true} />
+      {viewing && !live && <button type="button" className={unstyled ? undefined : "caltra-computer-shield"}
+        style={unstyled ? { position: "absolute", inset: 0, width: "100%", height: "100%", background: "transparent", padding: 0, border: 0 } : undefined}
         aria-label={labels.watching} aria-disabled={changing || confirming} aria-haspopup="dialog"
         onClick={() => { if (!changing && !confirming) setConfirming(true); }} />}
-      {!viewing && <div className="caltra-computer-notice">
-        <p role={phase === "failed" || phase === "controlLost" || phase === "releaseFailed" ? "alert" : "status"}>
-          {pending && <LoaderCircleIcon className="mr-2 inline size-4 animate-spin motion-reduce:animate-none" aria-hidden="true" />}
-          {labels[phase]}
-        </p>
-        {!pending && <Button size="sm" variant="outline" onClick={() => void connect()}>
-          <RefreshCwIcon aria-hidden="true" />{labels.refresh}
-        </Button>}
-      </div>}
+      {!viewing && <Notice message={labels[phase]} unstyled={unstyled}
+        alert={phase === "failed" || phase === "controlLost" || phase === "releaseFailed"}
+        refresh={pending ? undefined : { label: labels.refresh, disabled: false, onClick: () => {
+          if (activeScope.current === scope) void connect();
+        } }} />}
     </div>
     <div ref={setPortal} />
     {confirming && <ThreadPortalContainer.Provider value={portal}>
       <Dialog open={confirming} onOpenChange={setConfirming}>
-        <DialogContent showCloseButton={false} finalFocus={false} className="caltra-computer-confirm">
-          <DialogTitle>{labels.confirmTitle}</DialogTitle>
-          <DialogDescription>{labels.confirmDescription}</DialogDescription>
-          <DialogFooter>
-            <DialogClose render={<Button type="button" variant="outline" />}>{labels.cancel}</DialogClose>
-            <Button type="button" onClick={() => void changeControl(true)}>{labels.takeControl}</Button>
-          </DialogFooter>
-        </DialogContent>
+        {unstyled ? <Primitive.Portal container={portal}>
+          <Primitive.Popup aria-label={labels.confirmTitle} finalFocus={false} style={{ position: "absolute", inset: 0, zIndex: 2 }}>
+            {confirmation}
+          </Primitive.Popup>
+        </Primitive.Portal> :
+          <DialogContent showCloseButton={false} finalFocus={false} aria-label={labels.confirmTitle} className="caltra-computer-confirm">
+            {confirmation}
+          </DialogContent>}
       </Dialog>
     </ThreadPortalContainer.Provider>}
   </div>;

@@ -32,6 +32,35 @@ Clipboard sharing is text only and requires a secure context. Choose **Send clip
 
 The viewer loads noVNC on demand. Allow WebSocket connections to the Caltra relay (`wss://app.caltra.dev` in production) in your Content Security Policy. Register the embedding site’s exact HTTPS origin with the environment. Keep the grant and lease out of application logs. Customize styling with `className` and translate controls, feedback and accessible names with `labels` (`Partial<ComputerLiveViewLabels>`).
 
+### Desktop appearance and components
+
+`ComputerLiveView` accepts the same `theme`, `colorMode`, `className` and `style` props as `CaltraChat`. Share a named preset or a `createCaltraTheme` result between them. The default `assistant-ui` theme follows the system color mode. Pass `headerEnd` for a trailing host action such as a modal close button. Changes to appearance, translated labels and presentation slots keep the current stream and input mode.
+
+Replace individual surfaces through `components.Header`, `components.Notice` (loading, retry and error states) and `components.Confirmation` (the contents of the SDK’s takeover dialog). Use the exported defaults to compose with your own UI. The viewer owns the canvas, read-only input shield, confirmation dialog, clipboard policy, control requests and cleanup.
+
+```tsx
+import { ComputerLiveView, type ComputerHeaderProps } from "@caltra/react/ui";
+
+function DesktopHeader({ labels, control, status, headerEnd }: ComputerHeaderProps) {
+  return <header>
+    <strong>{labels.title}</strong>
+    <span role="status">{status}</span>
+    {control && <button type="button" disabled={control.disabled} onClick={control.onClick}>
+      {control.label}
+    </button>}
+    {headerEnd}
+  </header>;
+}
+
+const components = { Header: DesktopHeader };
+
+// Inside the host's session component, in a container with a defined height:
+<ComputerLiveView client={client} sessionId={sessionId} theme="ocean" colorMode="light"
+  components={components} headerEnd={<button type="button" onClick={close}>Close</button>} />;
+```
+
+For host-owned styling, pass `unstyled`. The viewer renders semantic controls without the scoped chat class, theme variables or styled button primitives. It keeps only the layout needed to size the display, cover it while watching and position the confirmation. Supply your own styles through `className`, `style` and the slots. The styled entry imports CSS scoped to themed viewers. The default surfaces are exported as `ComputerHeader`, `ComputerNotice` and `ComputerConfirmation`. Use `ComputerLiveViewComponents`, `ComputerHeaderProps`, `ComputerNoticeProps` and `ComputerConfirmationProps` for your replacements. Use the supplied action labels and disabled flags, and call action handlers from user gestures.
+
 ## Styled chat
 
 Install the styled chat and its peer dependencies:

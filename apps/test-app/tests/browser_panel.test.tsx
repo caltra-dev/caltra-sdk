@@ -142,17 +142,20 @@ it("only starts the hosted session desktop in the open computer drawer and cance
     watch: vi.fn(),
   };
   const client = { desktops, onTokenInvalidated: () => () => {} } as unknown as CaltraClient;
-  render(<StrictMode><ComputerDrawer client={client} sessionId="selected-chat" /></StrictMode>);
+  render(<StrictMode><ComputerDrawer client={client} sessionId="selected-chat" theme="ocean" colorMode="dark" /></StrictMode>);
   const trigger = screen.getByRole("button", { name: "Computer use" });
   expect(desktops.status).not.toHaveBeenCalled();
   fireEvent.click(trigger);
   await waitFor(() => expect(desktops.status.mock.calls).toEqual([["selected-chat"]]));
   const close = screen.getByRole("button", { name: "Close computer use" });
   const toolbar = close.closest("header")!;
-  expect(toolbar.children).toHaveLength(2);
+  expect(screen.getByRole("dialog", { name: "Computer use" }).querySelectorAll("header")).toHaveLength(1);
   expect(toolbar.querySelectorAll("button")).toHaveLength(1);
   expect(toolbar.querySelector("button")).toBe(close);
-  expect(toolbar.contains(screen.getByRole("region", { name: "Session desktop" }))).toBe(false);
+  const viewer = screen.getByRole("region", { name: "Computer use" });
+  expect(viewer.contains(toolbar)).toBe(true);
+  expect(viewer.dataset.theme).toBe("ocean");
+  expect(viewer.dataset.colorMode).toBe("dark");
   fireEvent.click(close);
   await act(async () => resolve({ enabled: true, ready: false, controlled: false }));
   expect(desktops.watch).not.toHaveBeenCalled();

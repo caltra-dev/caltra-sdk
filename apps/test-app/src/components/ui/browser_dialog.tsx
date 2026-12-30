@@ -18,7 +18,7 @@ export function BrowserDialog({ children, closeRef, popupRef, title = "Browser",
     </Dialog.Trigger>
     <Dialog.Portal>
       <Dialog.Backdrop className="browser-dialog-backdrop" forceRender />
-      <Dialog.Popup className="browser-dialog" initialFocus={closeRef} ref={popupRef}>
+      <Dialog.Popup className={title === "Browser" ? "browser-dialog" : "browser-dialog computer-dialog"} initialFocus={closeRef} ref={popupRef}>
         {children}
       </Dialog.Popup>
     </Dialog.Portal>
@@ -29,8 +29,8 @@ export function BrowserDialogTitle({ title = "Browser" }: { title?: string } = {
   return <Dialog.Title className="browser-dialog-title">{title}</Dialog.Title>;
 }
 
-export function BrowserDialogClose({ buttonRef, label = "Close browser" }: { buttonRef: Ref<HTMLButtonElement>; label?: string }) {
-  return <Dialog.Close ref={buttonRef} className="demo-icon-button" aria-label={label} title={label} data-success-toast-avoid>
+export function BrowserDialogClose({ buttonRef, label = "Close browser", plain }: { buttonRef: Ref<HTMLButtonElement>; label?: string; plain?: boolean }) {
+  return <Dialog.Close ref={buttonRef} className={plain ? "computer-close" : "demo-icon-button"} aria-label={label} title={label} data-success-toast-avoid>
     <X size={20} aria-hidden="true" />
   </Dialog.Close>;
 }

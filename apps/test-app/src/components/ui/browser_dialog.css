@@ -55,9 +55,26 @@
   border-radius: .5rem;
 }
 
-.browser-toolbar.computer-toolbar { grid-template-columns: minmax(0, 1fr) auto; }
-.computer-toolbar .browser-dialog-title { min-width: 0; overflow-wrap: anywhere; }
-.browser-toolbar:not(.computer-toolbar) > .demo-icon-button:first-of-type { grid-column: 4; }
+.browser-dialog.computer-dialog { grid-template-rows: minmax(0, 1fr); }
+.computer-dialog > .browser-dialog-title {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  clip-path: inset(50%);
+  overflow: hidden;
+}
+.computer-stage { min-width: 0; min-height: 0; }
+.computer-close {
+  display: grid;
+  place-items: center;
+  color: inherit;
+  background: transparent;
+  border: none;
+  border-radius: var(--radius);
+}
+.computer-close:hover { background: var(--muted); }
+.computer-close:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
+.browser-toolbar > .demo-icon-button:first-of-type { grid-column: 4; }
 
 .browser-options-positioner { z-index: 10; }
 
@@ -146,7 +163,7 @@
   background: var(--ink);
 }
 
-.browser-stage :is(.caltra-browser-live-view, .caltra-computer-live-view) {
+.browser-stage .caltra-browser-live-view {
   --caltra-background: var(--ink);
   --caltra-foreground: #ecebdc;
   --caltra-accent: var(--acid);

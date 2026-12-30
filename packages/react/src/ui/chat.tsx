@@ -17,8 +17,8 @@ import { createContext, useCallback, useContext, useEffect, useLayoutEffect, use
 import { CaltraSessionRuntime, toolMedia, type CaltraMessageContext, type CaltraQuestionAnswersPart, type CaltraSessionMessage } from "@caltra/client";
 import { useAssistantUiRuntime, useCaltraReasoningMessages, type CaltraPhotoUploadOptions, type CountedToolMessage, type TurnActivity } from "@caltra/assistant-ui";
 import { type UseCaltraRuntimeOptions, type UseCaltraRuntimeResult } from "../use_caltra_runtime.js";
-import { caltraThemes, type CaltraColorMode, type CaltraTheme, type CaltraThemeName } from "../themes/index.js";
-import { themeStyle, type CaltraChatStyle } from "./theme_style.js";
+import type { CaltraColorMode, CaltraTheme, CaltraThemeName } from "../themes/index.js";
+import { themeStyle, useCaltraAppearance, type CaltraChatStyle } from "./theme_style.js";
 import { defaultCaltraChatLabels, type CaltraChatLabels } from "./labels.js";
 import { italian } from "./italian-labels.js";
 
@@ -204,17 +204,8 @@ function ChatSession(props: CaltraChatProps) {
     questionParts: true, compactionParts: true, turnActivity,
     photoUpload: props.photoUpload ?? (photoLocationSupported ? {} : undefined), takePhotoLocationConsent, automaticPhotoLocation });
   const labels = useMemo(() => ({ ...defaultCaltraChatLabels, ...(props.locale === "it" ? italian : {}), ...props.labels }), [props.labels, props.locale]);
-  const resolvedTheme = typeof theme === "string" ? caltraThemes[theme] : theme;
+  const { resolvedTheme, dark } = useCaltraAppearance(theme, colorMode);
   const [content, setContent] = useState<HTMLDivElement | null>(null);
-  const [systemDark, setSystemDark] = useState(() => typeof window !== "undefined" && typeof window.matchMedia === "function" && window.matchMedia("(prefers-color-scheme: dark)").matches);
-  useEffect(() => {
-    if (typeof window.matchMedia !== "function") return;
-    const media = window.matchMedia("(prefers-color-scheme: dark)");
-    const update = () => setSystemDark(media.matches);
-    media.addEventListener("change", update);
-    return () => media.removeEventListener("change", update);
-  }, []);
-  const dark = colorMode === "dark" || (colorMode === "system" && systemDark);
   // Streaming changes runtime state, not presentation configuration. Stable contexts
   // let native selectors update the affected parts without rerendering every slot.
   const nativeComponents = useMemo<ThreadComponents>(() => ({
