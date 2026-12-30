@@ -1,9 +1,9 @@
 "use client";
 import { CaltraApiError, type CaltraClient } from "@caltra/client";
-import { LoaderCircleIcon, RefreshCwIcon } from "lucide-react";
+import { ClipboardCopyIcon, ClipboardPasteIcon, LoaderCircleIcon, RefreshCwIcon } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
-import { ComputerControl } from "./computer_control.js";
+import { ComputerControl, type ClipboardFeedback } from "./computer_control.js";
 import { Button } from "./upstream/components/ui/button.js";
 
 const defaults = {
@@ -20,10 +20,15 @@ const defaults = {
   failed: "The desktop could not be loaded.",
   controlLost: "Desktop control ended. Refresh to reconnect.",
   releaseFailed: "Could not confirm disconnection. Control expires automatically within a minute.",
-  keyboard: "Text to type on the desktop",
-  type: "Type",
-  enter: "Enter",
-  tab: "Tab",
+  sendClipboard: "Send clipboard to desktop",
+  copyClipboard: "Copy from desktop",
+  clipboardSent: "Clipboard sent. Press Ctrl+V on the desktop to paste.",
+  clipboardCopied: "Desktop text copied.",
+  clipboardUnavailable: "Clipboard access is unavailable in this browser.",
+  clipboardFailed: "Clipboard access failed. Check your browser permissions.",
+  clipboardTooLarge: "Clipboard text must be 64 KiB or less.",
+  emptyClipboard: "No text is available to send.",
+  unsupportedText: "This desktop supports Latin-1 text only.",
 };
 
 export type ComputerLiveViewLabels = { [K in keyof typeof defaults]: string };
@@ -49,6 +54,9 @@ function SessionComputer({ client, sessionId, className, labels: overrides }: Co
   const display = useRef<HTMLDivElement>(null);
   const control = useRef<ComputerControl | null>(null);
   const [phase, setPhase] = useState<Phase>("connecting");
+  const [canCopy, setCanCopy] = useState(false);
+  const [feedback, setFeedback] = useState<ClipboardFeedback>();
+  const [transferring, setTransferring] = useState(false);
   const generation = useRef(0);
   const title = useRef(labels.title);
   title.current = labels.title;
@@ -60,6 +68,9 @@ function SessionComputer({ client, sessionId, className, labels: overrides }: Co
     clearTimeout(drain.current);
     const connection = control.current;
     control.current = null;
+    setCanCopy(false);
+    setFeedback(undefined);
+    setTransferring(false);
     const pending = connection?.stop(release);
     display.current?.replaceChildren();
     return pending;
@@ -100,7 +111,11 @@ function SessionComputer({ client, sessionId, className, labels: overrides }: Co
         setPhase("connecting");
       }
       if (!display.current) return;
-      const viewer = new ComputerControl(client, sessionId, () => void fail("controlLost"));
+      const viewer = new ComputerControl(client, sessionId, () => void fail("controlLost"), (available, message) => {
+        if (current !== generation.current) return;
+        setCanCopy(available);
+        setFeedback(message);
+      });
       control.current = viewer;
       await viewer.connect(display.current, () => {
         if (current === generation.current) setPhase("interactive");
@@ -136,23 +151,30 @@ function SessionComputer({ client, sessionId, className, labels: overrides }: Co
     };
   }, [client, connect, disconnect]);
 
+  const transfer = async (direction: "send" | "copy") => {
+    const viewer = control.current;
+    if (!viewer || transferring) return;
+    setTransferring(true);
+    const message = await viewer.transfer(direction);
+    if (control.current !== viewer) return;
+    setFeedback(message);
+    setTransferring(false);
+  };
+
   const live = phase === "interactive";
   const pending = phase === "connecting" || phase === "releasing" || phase === "draining";
   return <div className={`caltra-chat caltra-computer-live-view${className ? " " + className : ""}`}
     role="region" aria-label={labels.title} data-color-mode="system">
-    {live && <div className="caltra-computer-actions flex flex-wrap items-center justify-end gap-2 px-4 pb-2">
-      <form className="caltra-computer-keyboard" onSubmit={event => {
-        event.preventDefault();
-        const field = event.currentTarget.elements.namedItem("text") as HTMLInputElement;
-        control.current?.type(field.value);
-        field.value = "";
-      }}>
-        <input aria-label={labels.keyboard} placeholder={labels.keyboard} type="text" name="text" maxLength={256}
-          autoComplete="off" autoCapitalize="off" spellCheck={false} />
-        <Button size="sm" variant="outline" type="submit">{labels.type}</Button>
-        <Button size="sm" variant="outline" type="button" onClick={() => control.current?.key(0xff0d, "Enter")}>{labels.enter}</Button>
-        <Button size="sm" variant="outline" type="button" onClick={() => control.current?.key(0xff09, "Tab")}>{labels.tab}</Button>
-      </form>
+    {live && <div className="caltra-computer-actions">
+      <p className="caltra-chat__connection" role="status">{feedback ? labels[feedback] : labels.interactive}</p>
+      <Button size="icon" variant="ghost" type="button" aria-label={labels.sendClipboard} title={labels.sendClipboard}
+        disabled={transferring} onClick={() => void transfer("send")}>
+        <ClipboardPasteIcon aria-hidden="true" />
+      </Button>
+      <Button size="icon" variant="ghost" type="button" aria-label={labels.copyClipboard} title={labels.copyClipboard}
+        disabled={!canCopy || transferring} onClick={() => void transfer("copy")}>
+        <ClipboardCopyIcon aria-hidden="true" />
+      </Button>
     </div>}
     <div className="relative min-h-0 w-full flex-1 overflow-hidden" aria-busy={pending}>
       <div className="absolute inset-0" ref={display} hidden={!live && phase !== "connecting"} />
@@ -166,6 +188,5 @@ function SessionComputer({ client, sessionId, className, labels: overrides }: Co
         </Button>}
       </div>}
     </div>
-    {live && <p className="caltra-chat__connection" role="status">{labels.interactive}</p>}
   </div>;
 }

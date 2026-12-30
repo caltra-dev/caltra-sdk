@@ -13,7 +13,12 @@ export function ComputerDrawer({ client, sessionId }: { client: CaltraClient; se
       <BrowserDialogTitle title="Computer use" />
       <BrowserDialogClose buttonRef={closeRef} label="Close computer use" />
     </header>
-    <div className="browser-stage">
+    <div className="browser-stage" onKeyDownCapture={event => {
+      // The focused remote canvas consumes keydown before the dialog's normal Escape handler.
+      if (event.key !== "Escape" || !(event.target instanceof HTMLCanvasElement)) return;
+      event.stopPropagation();
+      closeRef.current?.click();
+    }}>
       {!open ? null : sessionId ? <ComputerLiveView client={client} sessionId={sessionId} /> :
         <div className="browser-stage-note"><p role="status">Open a chat to view its desktop.</p></div>}
     </div>

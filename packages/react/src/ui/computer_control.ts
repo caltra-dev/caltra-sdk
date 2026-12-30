@@ -1,11 +1,29 @@
 import type { CaltraClient } from "@caltra/client";
 import type RFB from "@novnc/novnc";
 
+export type ClipboardFeedback = "emptyClipboard" | "clipboardTooLarge" | "unsupportedText"
+  | "clipboardFailed" | "clipboardUnavailable" | "clipboardSent" | "clipboardCopied";
+
+const maxClipboardBytes = 64 * 1024;
+
+// noVNC only remembers keys pressed by this socket. A previous client may have left these held in X11.
+// Include both modern Super and legacy Meta symbols, plus the two macOS Option mappings.
+const modifiers = [
+  [0xffe3, "ControlLeft"], [0xffe4, "ControlRight"],
+  [0xffe9, "AltLeft"], [0xffea, "AltRight"],
+  [0xffe1, "ShiftLeft"], [0xffe2, "ShiftRight"],
+  [0xffeb, "MetaLeft"], [0xffec, "MetaRight"],
+  [0xfe03, "AltRight"], [0xffe7, "MetaLeft"], [0xffe8, "MetaRight"], [0xff7e, "AltLeft"],
+] as const;
+
 /** Owns one viewer and its input lease. The lease ID fences late renewals and cleanup to this takeover. */
 export class ComputerControl {
   private viewer?: RFB;
   private leaseId?: string;
   private stopped = false;
+  private connected = false;
+  private canvas?: HTMLCanvasElement;
+  private remoteText?: string;
   private readonly identity: number;
   private heartbeat?: ReturnType<typeof setTimeout>;
   private deadline?: ReturnType<typeof setTimeout>;
@@ -14,6 +32,7 @@ export class ComputerControl {
     private readonly client: CaltraClient,
     private readonly sessionId: string,
     private readonly disconnected: () => void,
+    private readonly clipboardChanged: (available: boolean, message?: ClipboardFeedback) => void,
   ) { this.identity = client.tokenGeneration; }
 
   async connect(target: HTMLElement, onConnected: () => void, title: string) {
@@ -37,14 +56,31 @@ export class ComputerControl {
     viewer.addEventListener("connect", () => {
       if (this.stopped) return;
       clearTimeout(this.deadline);
-      target.querySelector("canvas")?.setAttribute("aria-label", title);
+      this.connected = true;
+      this.canvas = target.querySelector("canvas") ?? undefined;
+      this.canvas?.setAttribute("aria-label", title);
+      this.releaseModifiers();
+      this.canvas?.addEventListener("blur", this.releaseModifiers);
+      // noVNC binds keyboard events to its canvas. Never install a document-wide keyboard grab.
+      viewer.focus({ preventScroll: true });
       onConnected();
     });
+    viewer.addEventListener("clipboard", this.receive);
     viewer.addEventListener("credentialsrequired", this.disconnected);
     viewer.addEventListener("disconnect", this.disconnected);
     this.deadline = setTimeout(this.disconnected, 25_000);
     this.heartbeat = setTimeout(() => void this.renew(lease.leaseId), 15_000);
   }
+
+  private readonly releaseModifiers = () => {
+    if (!this.active) return;
+    try {
+      // The third argument must be false. Omitting it makes noVNC synthesize an entire key press.
+      for (const [symbol, code] of modifiers) this.viewer?.sendKey(symbol, code, false);
+    } catch {
+      // A broken socket may already be closing. The next exclusive connection resets input again.
+    }
+  };
 
   private async renew(leaseId: string) {
     try {
@@ -55,19 +91,63 @@ export class ComputerControl {
     }
   }
 
-  /** Touch keyboards need explicit key presses for keys like Enter and Tab. */
-  key(symbol: number, code: string) { this.viewer?.sendKey(symbol, code); }
+  private get active() {
+    return this.connected && !this.stopped && this.client.tokenGeneration === this.identity;
+  }
 
-  type(text: string) {
-    for (const character of text) {
-      const point = character.codePointAt(0)!;
-      this.key(point <= 255 ? point : 0x01000000 + point, "");
+  private static oversized(text: string) {
+    // Limit allocation even when a peer ignores the size limit.
+    return text.length > maxClipboardBytes || new TextEncoder().encode(text).length > maxClipboardBytes;
+  }
+
+  private readonly receive = (event: CustomEvent<{ text: string }>) => {
+    if (!this.active) return;
+    const text = event.detail.text;
+    const oversized = ComputerControl.oversized(text);
+    this.remoteText = oversized || !text ? undefined : text;
+    this.clipboardChanged(!!this.remoteText, oversized ? "clipboardTooLarge" : undefined);
+  };
+
+  /** Only a user gesture can cross the system clipboard boundary. Recheck after each permission prompt. */
+  async transfer(direction: "send" | "copy"): Promise<ClipboardFeedback | undefined> {
+    const viewer = this.viewer;
+    if (!this.active || !viewer) return;
+    try {
+      if (direction === "send") {
+        if (!navigator.clipboard?.readText) return "clipboardUnavailable";
+        const text = await navigator.clipboard.readText();
+        if (!this.active || viewer !== this.viewer) return;
+        if (!text) return "emptyClipboard";
+        if (ComputerControl.oversized(text)) return "clipboardTooLarge";
+        // Legacy RFB converts code points above U+00FF to '?'. The viewer cannot inspect server support.
+        if (Array.from(text).some(character => character.charCodeAt(0) > 255)) return "unsupportedText";
+        viewer.clipboardPasteFrom(text);
+        // The local send supersedes anything previously copied from this VM.
+        this.remoteText = undefined;
+        this.clipboardChanged(false);
+        viewer.focus({ preventScroll: true });
+        return "clipboardSent";
+      }
+      if (!navigator.clipboard?.writeText) return "clipboardUnavailable";
+      if (!this.remoteText) return "emptyClipboard";
+      await navigator.clipboard.writeText(this.remoteText);
+      if (!this.active || viewer !== this.viewer) return;
+      viewer.focus({ preventScroll: true });
+      return "clipboardCopied";
+    } catch {
+      return "clipboardFailed";
     }
   }
 
   /** Tear down the input path before awaiting the server, including when a grant is still in flight. */
   stop(release = true) {
+    this.canvas?.removeEventListener("blur", this.releaseModifiers);
+    this.canvas = undefined;
+    this.releaseModifiers();
     this.stopped = true;
+    this.connected = false;
+    this.remoteText = undefined;
+    this.viewer?.removeEventListener("clipboard", this.receive);
     clearTimeout(this.deadline);
     clearTimeout(this.heartbeat);
     this.viewer?.removeEventListener("disconnect", this.disconnected);
