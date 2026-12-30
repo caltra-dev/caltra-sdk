@@ -18,13 +18,17 @@ export function SessionDesktop({ client, sessionId }: { client: CaltraClient; se
 }
 ```
 
-Mount the viewer when the user opens a desktop and unmount it when they close it. Opening starts or resumes the private session VM and connects with keyboard and pointer input enabled. Only the session owner can interact, and the hosted agent needs **Sandbox / VM** enabled. The remote canvas takes keyboard focus on connection. Click it again to return focus after using another control. While connected, the agent’s desktop actions are blocked. A quick reopen may wait briefly for the previous connection to close.
+Mount the viewer when the user opens a desktop and unmount it when they close it. Opening starts or resumes the private session VM in watch mode. The agent can continue acting. Select **Take control** in the header or click the desktop and confirm to pause agent input. The original click is discarded. **Hand back** restores watch mode on the same connection. Only session owners can interact, and the hosted agent needs **Sandbox / VM** enabled. When the agent is still finishing an operation, the stream stays open and you can retry.
+
+The viewer centers its action above the desktop. To put the same button in an existing header, pass that header’s dedicated host element as `actionContainer`. The button is portalled there when connected. The display and input mode stay bound to the same mounted viewer.
+
+Keyboard input, modifier reset and clipboard controls are active only after the server confirms control. While you control the desktop, the remote canvas accepts keyboard input directly. A quick reopen may wait briefly for the previous connection to close.
 
 Changing the session or client, unmounting the component, or leaving the page disconnects and releases the input lease. Calling `client.invalidateToken()` immediately disconnects locally and lets the server expire the lease to avoid obtaining new credentials. Use **Refresh** to retry after an error, restoring a cached page or an identity reset.
 
-On connection, loss of canvas focus and disconnect, the viewer sends only key-up events for standard Ctrl, Alt, Shift, Super/Meta and AltGr modifiers. This clears input left held by an interrupted session without typing anything into the VM. A broken connection can miss cleanup, so the next connection repeats it.
+On acquiring control, loss of canvas focus, handback and disconnect, the viewer sends only key-up events for standard Ctrl, Alt, Shift, Super/Meta and AltGr modifiers. This clears input left held by an interrupted session without typing anything into the VM. A broken connection can miss cleanup, so the next connection repeats it.
 
-Clipboard sharing is text only and requires a secure context. Choose **Send clipboard to desktop** to read the device clipboard, then press Ctrl+V inside the desktop. Copy text in the VM to enable **Copy from desktop**, which writes that text to your device. Each transfer requires a click and browser permission. Text is limited to 64 KiB of UTF-8. Sends accept Latin-1 characters to avoid silent replacement on legacy VNC servers. Disconnecting clears the viewer’s copy of guest text.
+Clipboard sharing is text only and requires a secure context. Choose **Send clipboard to desktop** to read the device clipboard, then press Ctrl+V inside the desktop. Copy text in the VM to enable **Copy from desktop**, which writes that text to your device. Each transfer requires a click and browser permission. Text is limited to 64 KiB of UTF-8. Sends accept Latin-1 characters to avoid silent replacement on legacy VNC servers. Handback or disconnect clears the viewer’s copy of guest text.
 
 The viewer loads noVNC on demand. Allow WebSocket connections to the Caltra relay (`wss://app.caltra.dev` in production) in your Content Security Policy. Register the embedding site’s exact HTTPS origin with the environment. Keep the grant and lease out of application logs. Customize styling with `className` and translate controls, feedback and accessible names with `labels` (`Partial<ComputerLiveViewLabels>`).
 

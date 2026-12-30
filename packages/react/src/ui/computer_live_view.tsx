@@ -2,7 +2,9 @@
 import { CaltraApiError, type CaltraClient } from "@caltra/client";
 import { ClipboardCopyIcon, ClipboardPasteIcon, LoaderCircleIcon, RefreshCwIcon } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { flushSync } from "react-dom";
+import { createPortal, flushSync } from "react-dom";
+import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogTitle } from "./upstream/components/ui/dialog.js";
+import { ThreadPortalContainer } from "./upstream/lib/portal-container.js";
 import { ComputerControl, type ClipboardFeedback } from "./computer_control.js";
 import { Button } from "./upstream/components/ui/button.js";
 
@@ -15,7 +17,16 @@ const defaults = {
   refresh: "Refresh",
   signedOut: "Desktop access was reset. Refresh to check access again.",
   connecting: "Connecting to the desktop…",
-  interactive: "Close this view to let the agent use the desktop again.",
+  interactive: "You control the desktop.",
+  watching: "Watching the desktop",
+  agentBusy: "The agent is using the desktop. Try again when it finishes.",
+  takeControl: "Take control",
+  handBack: "Hand back",
+  confirmTitle: "Take control of this desktop?",
+  confirmDescription: "Agent desktop actions will pause until you hand back control or close this view.",
+  cancel: "Cancel",
+  taking: "Taking control…",
+  returning: "Handing back…",
   releasing: "Disconnecting…",
   failed: "The desktop could not be loaded.",
   controlLost: "Desktop control ended. Refresh to reconnect.",
@@ -36,22 +47,28 @@ export interface ComputerLiveViewProps {
   client: CaltraClient;
   sessionId: string;
   className?: string;
+  /** Optional host element for the same control button in a custom header. */
+  actionContainer?: HTMLElement | null;
   labels?: Partial<ComputerLiveViewLabels>;
 }
 
-type Phase = "busy" | "unavailable" | "failed" | "connecting" | "interactive" | "releasing"
+type Phase = "busy" | "unavailable" | "failed" | "connecting" | "interactive" | "watching" | "taking" | "returning" | "releasing"
   | "draining" | "paused" | "signedOut" | "controlLost" | "releaseFailed";
 
-/** Mount only while the user is viewing the session desktop. Closing the view releases exclusive input. */
+/** Mount only while the user is viewing the session desktop. The default connection watches without blocking the agent. */
 export function ComputerLiveView(props: ComputerLiveViewProps) {
   const identity = useRef({ client: props.client, revision: 0 });
   if (identity.current.client !== props.client) identity.current = { client: props.client, revision: identity.current.revision + 1 };
   return <SessionComputer key={identity.current.revision + ":" + props.sessionId} {...props} />;
 }
 
-function SessionComputer({ client, sessionId, className, labels: overrides }: ComputerLiveViewProps) {
+function SessionComputer({ client, sessionId, className, actionContainer, labels: overrides }: ComputerLiveViewProps) {
   const labels = { ...defaults, ...overrides };
+  const [portal, setPortal] = useState<HTMLDivElement | null>(null);
   const display = useRef<HTMLDivElement>(null);
+  const [confirming, setConfirming] = useState(false);
+  const [agentBusy, setAgentBusy] = useState(false);
+  const switching = useRef(false);
   const control = useRef<ComputerControl | null>(null);
   const [phase, setPhase] = useState<Phase>("connecting");
   const [canCopy, setCanCopy] = useState(false);
@@ -68,6 +85,9 @@ function SessionComputer({ client, sessionId, className, labels: overrides }: Co
     clearTimeout(drain.current);
     const connection = control.current;
     control.current = null;
+    switching.current = false;
+    setConfirming(false);
+    setAgentBusy(false);
     setCanCopy(false);
     setFeedback(undefined);
     setTransferring(false);
@@ -118,7 +138,7 @@ function SessionComputer({ client, sessionId, className, labels: overrides }: Co
       });
       control.current = viewer;
       await viewer.connect(display.current, () => {
-        if (current === generation.current) setPhase("interactive");
+        if (current === generation.current) setPhase("watching");
       }, title.current);
     } catch (error) {
       if (error instanceof CaltraApiError) {
@@ -151,34 +171,79 @@ function SessionComputer({ client, sessionId, className, labels: overrides }: Co
     };
   }, [client, connect, disconnect]);
 
+  const changeControl = async (enable: boolean) => {
+    const viewer = control.current;
+    if (!viewer || switching.current) return;
+    switching.current = true;
+    setConfirming(false);
+    setAgentBusy(false);
+    setFeedback(undefined);
+    setCanCopy(false);
+    setTransferring(false);
+    setPhase(enable ? "taking" : "returning");
+    try {
+      await viewer.setControl(enable);
+      if (viewer !== control.current) return;
+      switching.current = false;
+      setPhase(enable ? "interactive" : "watching");
+    } catch (error) {
+      if (viewer !== control.current) return;
+      if (enable && error instanceof CaltraApiError && error.status === 409) {
+        switching.current = false;
+        setAgentBusy(true);
+        setPhase("watching");
+        return;
+      }
+      // A transport failure may conceal a successful mode change. Close both legs and require a fresh watch.
+      const pending = disconnect();
+      const closing = generation.current;
+      setPhase("releasing");
+      const released = await pending;
+      if (closing === generation.current) setPhase(released === false ? "releaseFailed" : "controlLost");
+    }
+  };
+
   const transfer = async (direction: "send" | "copy") => {
     const viewer = control.current;
-    if (!viewer || transferring) return;
+    if (!viewer || transferring || switching.current) return;
+    const epoch = viewer.inputEpoch;
     setTransferring(true);
     const message = await viewer.transfer(direction);
-    if (control.current !== viewer) return;
+    if (control.current !== viewer || viewer.inputEpoch !== epoch) return;
     setFeedback(message);
     setTransferring(false);
   };
 
   const live = phase === "interactive";
+  const changing = phase === "taking" || phase === "returning";
+  const viewing = live || phase === "watching" || changing;
+  const action = viewing && <Button size="sm" type="button" className="caltra-computer-control"
+    disabled={changing || confirming} aria-busy={changing || undefined}
+    onClick={() => void changeControl(!live)}>
+    {phase === "taking" ? labels.taking : phase === "returning" ? labels.returning : live ? labels.handBack : labels.takeControl}
+  </Button>;
   const pending = phase === "connecting" || phase === "releasing" || phase === "draining";
   return <div className={`caltra-chat caltra-computer-live-view${className ? " " + className : ""}`}
     role="region" aria-label={labels.title} data-color-mode="system">
-    {live && <div className="caltra-computer-actions">
-      <p className="caltra-chat__connection" role="status">{feedback ? labels[feedback] : labels.interactive}</p>
+    {action && (actionContainer ? createPortal(action, actionContainer) :
+      <div className="caltra-computer-header">{action}</div>)}
+    {viewing && <div className="caltra-computer-actions">
+      <p className="caltra-chat__connection" role="status">{agentBusy ? labels.agentBusy : live && feedback ? labels[feedback] : labels[phase]}</p>
       <Button size="icon" variant="ghost" type="button" aria-label={labels.sendClipboard} title={labels.sendClipboard}
-        disabled={transferring} onClick={() => void transfer("send")}>
+        disabled={!live || transferring} onClick={() => { if (live) void transfer("send"); }}>
         <ClipboardPasteIcon aria-hidden="true" />
       </Button>
       <Button size="icon" variant="ghost" type="button" aria-label={labels.copyClipboard} title={labels.copyClipboard}
-        disabled={!canCopy || transferring} onClick={() => void transfer("copy")}>
+        disabled={!live || !canCopy || transferring} onClick={() => { if (live) void transfer("copy"); }}>
         <ClipboardCopyIcon aria-hidden="true" />
       </Button>
     </div>}
     <div className="relative min-h-0 w-full flex-1 overflow-hidden" aria-busy={pending}>
-      <div className="absolute inset-0" ref={display} hidden={!live && phase !== "connecting"} />
-      {!live && <div className="caltra-computer-notice">
+      <div className="absolute inset-0" ref={display} hidden={!viewing && phase !== "connecting"} aria-hidden={live ? undefined : true} />
+      {viewing && !live && <Button type="button" variant="ghost" className="caltra-computer-shield"
+        aria-label={labels.watching} aria-disabled={changing || confirming} aria-haspopup="dialog"
+        onClick={() => { if (!changing && !confirming) setConfirming(true); }} />}
+      {!viewing && <div className="caltra-computer-notice">
         <p role={phase === "failed" || phase === "controlLost" || phase === "releaseFailed" ? "alert" : "status"}>
           {pending && <LoaderCircleIcon className="mr-2 inline size-4 animate-spin motion-reduce:animate-none" aria-hidden="true" />}
           {labels[phase]}
@@ -188,5 +253,18 @@ function SessionComputer({ client, sessionId, className, labels: overrides }: Co
         </Button>}
       </div>}
     </div>
+    <div ref={setPortal} />
+    {confirming && <ThreadPortalContainer.Provider value={portal}>
+      <Dialog open={confirming} onOpenChange={setConfirming}>
+        <DialogContent showCloseButton={false} finalFocus={false} className="caltra-computer-confirm">
+          <DialogTitle>{labels.confirmTitle}</DialogTitle>
+          <DialogDescription>{labels.confirmDescription}</DialogDescription>
+          <DialogFooter>
+            <DialogClose render={<Button type="button" variant="outline" />}>{labels.cancel}</DialogClose>
+            <Button type="button" onClick={() => void changeControl(true)}>{labels.takeControl}</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </ThreadPortalContainer.Provider>}
   </div>;
 }

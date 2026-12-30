@@ -36,6 +36,21 @@ export class CaltraDesktopsClient {
     return this.client.requestResource(this.endpoint(sessionId, "screenshot"), Screenshot, this.request(undefined, 45_000));
   }
 
+  /** Open the session desktop for viewing. Watching leaves the agent free to act. */
+  watch(sessionId: string): Promise<CaltraDesktopControl> {
+    return this.client.requestResource(this.endpoint(sessionId, "watch"), Control, this.request(undefined, 45_000));
+  }
+
+  /** Reserve exclusive input on this viewer’s existing socket. */
+  control(sessionId: string, leaseId: string): Promise<void> {
+    return this.client.requestNoContent(this.endpoint(sessionId, "control"), this.request(leaseId));
+  }
+
+  /** Return input to the agent without closing the existing viewer. */
+  handback(sessionId: string, leaseId: string): Promise<void> {
+    return this.client.requestNoContent(this.endpoint(sessionId, "handback"), this.request(leaseId));
+  }
+
   /** Reserve exclusive input. Forward the single-use grant to the relay over the socket, never in a URL. */
   takeover(sessionId: string): Promise<CaltraDesktopControl> {
     return this.client.requestResource(this.endpoint(sessionId, "takeover"), Control, this.request(undefined, 45_000));

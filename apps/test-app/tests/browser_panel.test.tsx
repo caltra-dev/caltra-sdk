@@ -139,7 +139,7 @@ it("only starts the hosted session desktop in the open computer drawer and cance
   let resolve!: (status: unknown) => void;
   const desktops = {
     status: vi.fn().mockReturnValueOnce(new Promise(value => { resolve = value; })),
-    takeover: vi.fn(),
+    watch: vi.fn(),
   };
   const client = { desktops, onTokenInvalidated: () => () => {} } as unknown as CaltraClient;
   render(<StrictMode><ComputerDrawer client={client} sessionId="selected-chat" /></StrictMode>);
@@ -149,6 +149,6 @@ it("only starts the hosted session desktop in the open computer drawer and cance
   await waitFor(() => expect(desktops.status.mock.calls).toEqual([["selected-chat"]]));
   fireEvent.click(screen.getByRole("button", { name: "Close computer use" }));
   await act(async () => resolve({ enabled: true, ready: false, controlled: false }));
-  expect(desktops.takeover).not.toHaveBeenCalled();
+  expect(desktops.watch).not.toHaveBeenCalled();
   await waitFor(() => expect(document.activeElement).toBe(trigger));
 });

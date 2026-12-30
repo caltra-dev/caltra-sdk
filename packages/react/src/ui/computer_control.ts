@@ -22,6 +22,9 @@ export class ComputerControl {
   private leaseId?: string;
   private stopped = false;
   private connected = false;
+  private controller = false;
+  private target?: HTMLElement;
+  private inputGeneration = 0;
   private canvas?: HTMLCanvasElement;
   private remoteText?: string;
   private readonly identity: number;
@@ -39,7 +42,7 @@ export class ComputerControl {
     // Defer all browser-only code until the viewer opens and load it before the single-use grant expires.
     const { default: Viewer } = await import("@novnc/novnc");
     if (this.stopped || this.client.tokenGeneration !== this.identity) return;
-    const lease = await this.client.desktops.takeover(this.sessionId);
+    const lease = await this.client.desktops.watch(this.sessionId);
     this.leaseId = lease.leaseId;
     if (this.stopped || this.client.tokenGeneration !== this.identity) return void this.release();
     if (lease.relayOrigin !== "https://app.caltra.dev" &&
@@ -50,6 +53,9 @@ export class ComputerControl {
     const endpoint = new URL("/desktop-relay", lease.relayOrigin);
     endpoint.protocol = "wss:";
     const viewer = new Viewer(target, endpoint.href, { wsProtocols: ["binary", "grant." + lease.grant] });
+    viewer.viewOnly = true;
+    this.target = target;
+    target.inert = true;
     this.viewer = viewer;
     viewer.scaleViewport = true;
     viewer.resizeSession = false;
@@ -59,10 +65,6 @@ export class ComputerControl {
       this.connected = true;
       this.canvas = target.querySelector("canvas") ?? undefined;
       this.canvas?.setAttribute("aria-label", title);
-      this.releaseModifiers();
-      this.canvas?.addEventListener("blur", this.releaseModifiers);
-      // noVNC binds keyboard events to its canvas. Never install a document-wide keyboard grab.
-      viewer.focus({ preventScroll: true });
       onConnected();
     });
     viewer.addEventListener("clipboard", this.receive);
@@ -73,7 +75,7 @@ export class ComputerControl {
   }
 
   private readonly releaseModifiers = () => {
-    if (!this.active) return;
+    if (!this.active || !this.controller) return;
     try {
       // The third argument must be false. Omitting it makes noVNC synthesize an entire key press.
       for (const [symbol, code] of modifiers) this.viewer?.sendKey(symbol, code, false);
@@ -81,6 +83,36 @@ export class ComputerControl {
       // A broken socket may already be closing. The next exclusive connection resets input again.
     }
   };
+
+  /** The existing stream stays connected. Input is disabled locally before asking the API to give it back. */
+  async setControl(enabled: boolean) {
+    const viewer = this.viewer;
+    const leaseId = this.leaseId;
+    if (!this.active || !viewer || !leaseId) throw new Error("Desktop unavailable.");
+    if (!enabled) {
+      this.disableInput();
+      await this.client.desktops.handback(this.sessionId, leaseId);
+      return;
+    }
+    await this.client.desktops.control(this.sessionId, leaseId);
+    if (!this.active || viewer !== this.viewer) return;
+    this.controller = true;
+    if (this.target) this.target.inert = false;
+    viewer.viewOnly = false;
+    this.releaseModifiers();
+    this.canvas?.addEventListener("blur", this.releaseModifiers);
+    viewer.focus({ preventScroll: true });
+  }
+
+  private disableInput() {
+    this.inputGeneration++;
+    this.canvas?.removeEventListener("blur", this.releaseModifiers);
+    this.releaseModifiers();
+    this.controller = false;
+    this.remoteText = undefined;
+    if (this.viewer) this.viewer.viewOnly = true;
+    if (this.target) this.target.inert = true;
+  }
 
   private async renew(leaseId: string) {
     try {
@@ -90,6 +122,8 @@ export class ComputerControl {
       if (!this.stopped) this.disconnected();
     }
   }
+
+  get inputEpoch() { return this.inputGeneration; }
 
   private get active() {
     return this.connected && !this.stopped && this.client.tokenGeneration === this.identity;
@@ -101,7 +135,7 @@ export class ComputerControl {
   }
 
   private readonly receive = (event: CustomEvent<{ text: string }>) => {
-    if (!this.active) return;
+    if (!this.active || !this.controller) return;
     const text = event.detail.text;
     const oversized = ComputerControl.oversized(text);
     this.remoteText = oversized || !text ? undefined : text;
@@ -111,12 +145,13 @@ export class ComputerControl {
   /** Only a user gesture can cross the system clipboard boundary. Recheck after each permission prompt. */
   async transfer(direction: "send" | "copy"): Promise<ClipboardFeedback | undefined> {
     const viewer = this.viewer;
-    if (!this.active || !viewer) return;
+    if (!this.active || !viewer || !this.controller) return;
+    const input = this.inputGeneration;
     try {
       if (direction === "send") {
         if (!navigator.clipboard?.readText) return "clipboardUnavailable";
         const text = await navigator.clipboard.readText();
-        if (!this.active || viewer !== this.viewer) return;
+        if (!this.active || viewer !== this.viewer || input !== this.inputGeneration) return;
         if (!text) return "emptyClipboard";
         if (ComputerControl.oversized(text)) return "clipboardTooLarge";
         // Legacy RFB converts code points above U+00FF to '?'. The viewer cannot inspect server support.
@@ -131,7 +166,7 @@ export class ComputerControl {
       if (!navigator.clipboard?.writeText) return "clipboardUnavailable";
       if (!this.remoteText) return "emptyClipboard";
       await navigator.clipboard.writeText(this.remoteText);
-      if (!this.active || viewer !== this.viewer) return;
+      if (!this.active || viewer !== this.viewer || input !== this.inputGeneration) return;
       viewer.focus({ preventScroll: true });
       return "clipboardCopied";
     } catch {
@@ -141,9 +176,9 @@ export class ComputerControl {
 
   /** Tear down the input path before awaiting the server, including when a grant is still in flight. */
   stop(release = true) {
-    this.canvas?.removeEventListener("blur", this.releaseModifiers);
+    this.disableInput();
+    this.target = undefined;
     this.canvas = undefined;
-    this.releaseModifiers();
     this.stopped = true;
     this.connected = false;
     this.remoteText = undefined;

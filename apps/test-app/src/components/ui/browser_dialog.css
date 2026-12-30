@@ -55,7 +55,24 @@
   border-radius: .5rem;
 }
 
-.browser-toolbar.computer-toolbar { grid-template-columns: minmax(0, 1fr) auto; }
+.browser-toolbar.computer-toolbar { grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); }
+.computer-toolbar .browser-dialog-title { min-width: 0; overflow-wrap: anywhere; }
+.computer-toolbar .demo-icon-button { justify-self: end; }
+.computer-toolbar .computer-action button {
+  min-height: 44px;
+  padding-inline: .85rem;
+  color: var(--ink);
+  background: var(--acid);
+  border: 0;
+  border-radius: .5rem;
+  font: inherit;
+  font-size: .8125rem;
+  font-weight: 650;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.computer-toolbar .computer-action button:disabled { opacity: .65; cursor: wait; }
+.computer-toolbar .computer-action button:focus-visible { outline: 2px solid var(--acid); outline-offset: 2px; }
 .browser-toolbar:not(.computer-toolbar) > .demo-icon-button:first-of-type { grid-column: 4; }
 
 .browser-options-positioner { z-index: 10; }

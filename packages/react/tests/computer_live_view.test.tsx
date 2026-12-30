@@ -16,6 +16,7 @@ vi.mock("@novnc/novnc", () => ({
       socket.open(endpoint, options);
       queueMicrotask(() => this.dispatchEvent(new Event("connect")));
     }
+    viewOnly = false;
     canvas = document.createElement("canvas");
     focus(options: FocusOptions) { socket.focus(options); this.canvas.focus(options); }
     sendKey = socket.sendKey;
@@ -29,7 +30,9 @@ function setup() {
   const desktops = {
     status: vi.fn().mockResolvedValue({ enabled: true, ready: true, controlled: false }),
     screenshot: vi.fn().mockResolvedValue({ screenshotBase64: "aW1hZ2U=" }),
-    takeover: vi.fn().mockResolvedValue(lease),
+    watch: vi.fn().mockResolvedValue(lease),
+    control: vi.fn().mockResolvedValue(undefined),
+    handback: vi.fn().mockResolvedValue(undefined),
     renew: vi.fn().mockResolvedValue({ leaseId: lease.leaseId }),
     release: vi.fn().mockResolvedValue(undefined),
   };
@@ -59,13 +62,27 @@ afterEach(() => {
 });
 
 
-it("automatically starts an idle VM once in StrictMode and accepts typing without a snapshot or second click", async () => {
+async function takeControl() {
+  const button = await screen.findByRole("button", { name: "Take control" });
+  fireEvent.click(button);
+  await screen.findByRole("button", { name: "Hand back" });
+}
+
+function readOnly() { return (socket.current as EventTarget & { viewOnly: boolean }).viewOnly; }
+
+it("starts an idle VM once in StrictMode, watches without input and uses the same socket for control", async () => {
   const { client, desktops } = setup();
   desktops.status.mockResolvedValue({ enabled: true, ready: false, controlled: false });
   const view = render(<StrictMode><ComputerLiveView client={client} sessionId="chat" /></StrictMode>);
-  await screen.findByRole("button", { name: "Send clipboard to desktop" });
+  await screen.findByRole("button", { name: "Take control" });
+  expect(readOnly()).toBe(true);
+  expect(desktops.control).not.toHaveBeenCalled();
+  expect(socket.sendKey).not.toHaveBeenCalled();
+  expect(socket.focus).not.toHaveBeenCalled();
+  await takeControl();
+  expect(readOnly()).toBe(false);
   expect(desktops.status).toHaveBeenCalledOnce();
-  expect(desktops.takeover.mock.calls).toEqual([["chat"]]);
+  expect(desktops.watch.mock.calls).toEqual([["chat"]]);
   expect(desktops.screenshot).not.toHaveBeenCalled();
   expect(socket.open).toHaveBeenCalledWith("wss://app.caltra.dev/desktop-relay", { wsProtocols: ["binary", "grant.sdk-opaque"] });
   expect(screen.queryByRole("img")).toBeNull();
@@ -83,7 +100,7 @@ it.each([403, 404])("offers a safe disabled state when access is denied (%i)", a
   desktops.status.mockRejectedValueOnce(await CaltraApiError.fromResponse(new Response(null, { status })));
   render(<ComputerLiveView client={client} sessionId="chat" labels={{ unavailable: "Off" }} />);
   await screen.findByText("Off");
-  expect(desktops.takeover).not.toHaveBeenCalled();
+  expect(desktops.watch).not.toHaveBeenCalled();
   expect(desktops.screenshot).not.toHaveBeenCalled();
 });
 
@@ -97,7 +114,7 @@ it("never opens a disabled desktop or overrides another controller after a bound
   await act(async () => vi.advanceTimersByTimeAsync(60_000));
   expect(screen.getByRole("status").textContent).toMatch(/desktop is busy/i);
   expect(desktops.status.mock.calls).toEqual([["off"], ["busy"], ["busy"]]);
-  expect(desktops.takeover).not.toHaveBeenCalled();
+  expect(desktops.watch).not.toHaveBeenCalled();
   expect(socket.open).not.toHaveBeenCalled();
 });
 
@@ -106,14 +123,14 @@ it("rechecks once after a quick reopen and connects when the previous viewer has
   desktops.status.mockResolvedValueOnce({ enabled: true, controlled: true });
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   await act(async () => { render(<ComputerLiveView client={client} sessionId="chat" />); });
-  expect(desktops.takeover).not.toHaveBeenCalled();
+  expect(desktops.watch).not.toHaveBeenCalled();
   await act(async () => {
     await vi.advanceTimersByTimeAsync(5_200);
     await vi.dynamicImportSettled();
   });
-  expect(screen.getByRole("button", { name: "Send clipboard to desktop" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Take control" })).toBeTruthy();
   expect(desktops.status).toHaveBeenCalledTimes(2);
-  expect(desktops.takeover).toHaveBeenCalledOnce();
+  expect(desktops.watch).toHaveBeenCalledOnce();
 });
 
 it("does not reserve a VM if the view closes while checking availability", async () => {
@@ -124,16 +141,16 @@ it("does not reserve a VM if the view closes while checking availability", async
   await waitFor(() => expect(desktops.status).toHaveBeenCalled());
   view.unmount();
   await act(async () => resolve({ enabled: true, controlled: false, ready: true }));
-  expect(desktops.takeover).not.toHaveBeenCalled();
+  expect(desktops.watch).not.toHaveBeenCalled();
   expect(socket.open).not.toHaveBeenCalled();
 });
 
 it("releases a late grant against the original chat after close without opening a socket", async () => {
   const { client, desktops } = setup();
   let resolve!: (grant: unknown) => void;
-  desktops.takeover.mockReturnValueOnce(new Promise(value => { resolve = value; }));
+  desktops.watch.mockReturnValueOnce(new Promise(value => { resolve = value; }));
   const view = render(<ComputerLiveView client={client} sessionId="old" />);
-  await waitFor(() => expect(desktops.takeover).toHaveBeenCalledWith("old"));
+  await waitFor(() => expect(desktops.watch).toHaveBeenCalledWith("old"));
   view.unmount();
   await act(async () => resolve(lease));
   expect(desktops.release).toHaveBeenCalledWith("old", lease.leaseId);
@@ -142,13 +159,13 @@ it("releases a late grant against the original chat after close without opening 
 
 it("rejects off-origin endpoints and releases the unused lease before explicit retry", async () => {
   const { client, desktops } = setup();
-  desktops.takeover.mockResolvedValueOnce({ ...lease, relayOrigin: "https://app.caltra.dev.other.example" });
+  desktops.watch.mockResolvedValueOnce({ ...lease, relayOrigin: "https://app.caltra.dev.other.example" });
   render(<ComputerLiveView client={client} sessionId="chat" />);
   await screen.findByRole("alert");
   expect(desktops.release).toHaveBeenCalledWith("chat", lease.leaseId);
   expect(socket.open).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
-  await screen.findByRole("button", { name: "Send clipboard to desktop" });
+  await takeControl();
   expect(socket.open).toHaveBeenCalledOnce();
 });
 
@@ -168,7 +185,7 @@ it("renews only while active, stops on revocation and connects to the newly sele
   expect(socket.stop).toHaveBeenCalledTimes(1);
   vi.useRealTimers();
   view.rerender(<ComputerLiveView client={client} sessionId="new" />);
-  await screen.findByRole("button", { name: "Send clipboard to desktop" });
+  await takeControl();
   view.unmount();
   expect(desktops.release).toHaveBeenCalledWith("new", lease.leaseId);
   expect(socket.stop).toHaveBeenCalledTimes(2);
@@ -177,7 +194,7 @@ it("renews only while active, stops on revocation and connects to the newly sele
 it("retains input across tab switches, but releases and disconnects on pagehide", async () => {
   const { client, desktops } = setup();
   render(<ComputerLiveView client={client} sessionId="chat" />);
-  await screen.findByRole("button", { name: "Send clipboard to desktop" });
+  await takeControl();
   const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
   fireEvent(document, new Event("visibilitychange"));
   hidden.mockRestore();
@@ -191,7 +208,7 @@ it("retains input across tab switches, but releases and disconnects on pagehide"
 it("disconnects immediately on logout without refreshing credentials to release, renew or reconnect", async () => {
   const { client, desktops } = setup();
   const view = render(<ComputerLiveView client={client} sessionId="chat" />);
-  await screen.findByRole("button", { name: "Send clipboard to desktop" });
+  await takeControl();
   expect(view.container.querySelector("canvas")).toBeTruthy();
   act(() => { void client.invalidateToken(); });
   expect(socket.stop).toHaveBeenCalledTimes(1);
@@ -203,16 +220,16 @@ it("disconnects immediately on logout without refreshing credentials to release,
   expect(desktops.renew).not.toHaveBeenCalled();
   expect(desktops.status).toHaveBeenCalledTimes(1);
   fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
-  await screen.findByRole("button", { name: "Send clipboard to desktop" });
+  await takeControl();
   expect(desktops.status).toHaveBeenCalledTimes(2);
 });
 
 it("never opens or releases a previous identity’s late grant", async () => {
   const { client, desktops } = setup();
   let resolve!: (grant: unknown) => void;
-  desktops.takeover.mockReturnValueOnce(new Promise(value => { resolve = value; }));
+  desktops.watch.mockReturnValueOnce(new Promise(value => { resolve = value; }));
   render(<ComputerLiveView client={client} sessionId="chat" />);
-  await waitFor(() => expect(desktops.takeover).toHaveBeenCalled());
+  await waitFor(() => expect(desktops.watch).toHaveBeenCalled());
   act(() => { void client.invalidateToken(); });
   desktops.status.mockResolvedValueOnce({ enabled: false });
   fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
@@ -223,7 +240,8 @@ it("never opens or releases a previous identity’s late grant", async () => {
 it("releases both sides of standard modifiers before focus, on canvas blur and before socket close", async () => {
   const { client } = setup();
   const view = render(<ComputerLiveView client={client} sessionId="chat" />);
-  const button = await screen.findByRole("button", { name: "Send clipboard to desktop" });
+  await takeControl();
+  const button = screen.getByRole("button", { name: "Send clipboard to desktop" });
   const expected = [
     [0xffe3, "ControlLeft", false], [0xffe4, "ControlRight", false],
     [0xffe9, "AltLeft", false], [0xffea, "AltRight", false],
@@ -244,7 +262,7 @@ it("releases both sides of standard modifiers before focus, on canvas blur and b
 it("still releases the lease when the input socket breaks before closing", async () => {
   const { client, desktops } = setup();
   const view = render(<ComputerLiveView client={client} sessionId="chat" />);
-  await screen.findByRole("button", { name: "Send clipboard to desktop" });
+  await takeControl();
   socket.sendKey.mockImplementationOnce(() => { throw new Error("closed"); });
   view.unmount();
   expect(socket.stop).toHaveBeenCalledOnce();
@@ -265,7 +283,8 @@ it("transfers only text from an explicit click, keeps it out of the DOM and focu
   const { client } = setup();
   const clipboard = mockClipboard();
   const view = render(<ComputerLiveView client={client} sessionId="chat" />);
-  const send = await screen.findByRole("button", { name: "Send clipboard to desktop" });
+  await takeControl();
+  const send = screen.getByRole("button", { name: "Send clipboard to desktop" });
   const copy = screen.getByRole("button", { name: "Copy from desktop" }) as HTMLButtonElement;
   expect(copy.disabled).toBe(true);
   expect(clipboard.readText).not.toHaveBeenCalled();
@@ -284,7 +303,7 @@ it("transfers only text from an explicit click, keeps it out of the DOM and focu
   expect(view.container.textContent).not.toMatch(/hello|remote private text/);
   expect(screen.getByRole("status").textContent).toMatch(/Ctrl\+V/);
   view.rerender(<ComputerLiveView client={client} sessionId="next" />);
-  await screen.findByRole("button", { name: "Send clipboard to desktop" });
+  await takeControl();
   expect((screen.getByRole("button", { name: "Copy from desktop" }) as HTMLButtonElement).disabled).toBe(true);
 });
 
@@ -292,7 +311,8 @@ it("drops oversized guest data and rejects denied, unsupported and oversized loc
   const { client } = setup();
   const clipboard = mockClipboard();
   render(<ComputerLiveView client={client} sessionId="chat" />);
-  const send = await screen.findByRole("button", { name: "Send clipboard to desktop" });
+  await takeControl();
+  const send = screen.getByRole("button", { name: "Send clipboard to desktop" });
   const copy = screen.getByRole("button", { name: "Copy from desktop" }) as HTMLButtonElement;
   received("previous");
   received("é".repeat(33_000));
@@ -316,12 +336,13 @@ it("does not deliver delayed clipboard reads across sign-out, and forgets the pr
   let resolve!: (text: string) => void;
   clipboard.readText.mockReturnValueOnce(new Promise(value => { resolve = value; }));
   render(<ComputerLiveView client={client} sessionId="chat" />);
-  const send = await screen.findByRole("button", { name: "Send clipboard to desktop" });
+  await takeControl();
+  const send = screen.getByRole("button", { name: "Send clipboard to desktop" });
   received("copied in old chat");
   fireEvent.click(send);
   act(() => { void client.invalidateToken(); });
   fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
-  await screen.findByRole("button", { name: "Send clipboard to desktop" });
+  await takeControl();
   await act(async () => resolve("private previous text"));
   expect(socket.paste).not.toHaveBeenCalled();
   expect(clipboard.writeText).not.toHaveBeenCalled();
@@ -334,7 +355,8 @@ it("leaves keyboard focus alone when a clipboard write resolves after the sessio
   let resolve!: () => void;
   clipboard.writeText.mockReturnValueOnce(new Promise<void>(value => { resolve = value; }));
   const view = render(<ComputerLiveView client={client} sessionId="chat" />);
-  const copy = await screen.findByRole("button", { name: "Copy from desktop" });
+  await takeControl();
+  const copy = screen.getByRole("button", { name: "Copy from desktop" });
   received("remote");
   fireEvent.click(copy);
   expect(clipboard.writeText).toHaveBeenCalledWith("remote");
@@ -342,4 +364,102 @@ it("leaves keyboard focus alone when a clipboard write resolves after the sessio
   socket.focus.mockClear();
   await act(async () => resolve());
   expect(socket.focus).not.toHaveBeenCalled();
+});
+
+it("cancels the watch overlay prompt and transfers control on the original canvas only after confirmation", async () => {
+  const { client, desktops } = setup();
+  const header = document.createElement("header");
+  document.body.appendChild(header);
+  try {
+    const view = render(<ComputerLiveView client={client} sessionId="chat" actionContainer={header} />);
+    const overlay = await screen.findByRole("button", { name: "Watching the desktop" });
+    const canvas = view.container.querySelector("canvas");
+    expect(header.querySelector("button")?.textContent).toBe("Take control");
+    fireEvent.click(overlay);
+    const dialog = await screen.findByRole("dialog");
+    expect(dialog.textContent).toMatch(/agent/i);
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(desktops.control).not.toHaveBeenCalled();
+    expect(readOnly()).toBe(true);
+    fireEvent.click(overlay);
+    const modal = await screen.findByRole("dialog");
+    const confirm = Array.from(modal.querySelectorAll("button")).find(button => button.textContent === "Take control")!;
+    fireEvent.click(confirm);
+    await screen.findByRole("button", { name: "Hand back" });
+    expect(desktops.control.mock.calls).toEqual([["chat", lease.leaseId]]);
+    expect(readOnly()).toBe(false);
+    expect(document.activeElement).toBe(canvas);
+    fireEvent.click(screen.getByRole("button", { name: "Hand back" }));
+    expect(readOnly()).toBe(true);
+    await screen.findByRole("button", { name: "Watching the desktop" });
+    expect(desktops.handback.mock.calls).toEqual([["chat", lease.leaseId]]);
+    expect(view.container.querySelector("canvas")).toBe(canvas);
+    expect(socket.open).toHaveBeenCalledOnce();
+    expect(socket.stop).not.toHaveBeenCalled();
+    expect(desktops.release).not.toHaveBeenCalled();
+    expect((screen.getByRole("button", { name: "Copy from desktop" }) as HTMLButtonElement).disabled).toBe(true);
+    view.unmount();
+  } finally { header.remove(); }
+});
+
+it("keeps the socket read-only during a delayed control request and discards a late acknowledgement on logout", async () => {
+  const { client, desktops } = setup();
+  let resolve!: () => void;
+  desktops.control.mockReturnValueOnce(new Promise<void>(value => { resolve = value; }));
+  render(<ComputerLiveView client={client} sessionId="chat" />);
+  fireEvent.click(await screen.findByRole("button", { name: "Take control" }));
+  expect(readOnly()).toBe(true);
+  expect((screen.getByRole("button", { name: "Taking control…" }) as HTMLButtonElement).disabled).toBe(true);
+  act(() => { void client.invalidateToken(); });
+  await act(async () => resolve());
+  expect(socket.focus).not.toHaveBeenCalled();
+  expect(socket.sendKey).not.toHaveBeenCalled();
+  expect(socket.stop).toHaveBeenCalledOnce();
+  expect(desktops.release).not.toHaveBeenCalled();
+});
+
+it("disconnects and requires an explicit retry after an ambiguous handback", async () => {
+  const { client, desktops } = setup();
+  desktops.handback.mockRejectedValueOnce(new Error("network"));
+  render(<ComputerLiveView client={client} sessionId="chat" />);
+  await takeControl();
+  fireEvent.click(screen.getByRole("button", { name: "Hand back" }));
+  await screen.findByRole("alert");
+  expect(readOnly()).toBe(true);
+  expect(desktops.release).toHaveBeenCalledWith("chat", lease.leaseId);
+  expect(socket.stop).toHaveBeenCalledOnce();
+  expect(screen.getByRole("button", { name: "Refresh" })).toBeTruthy();
+});
+
+it("drops a pending clipboard read even if control returns on the same connection", async () => {
+  const { client, desktops } = setup();
+  const clipboard = mockClipboard();
+  let resolve!: (value: string) => void;
+  clipboard.readText.mockReturnValueOnce(new Promise(value => { resolve = value; }));
+  render(<ComputerLiveView client={client} sessionId="chat" />);
+  await takeControl();
+  received("secret");
+  fireEvent.click(screen.getByRole("button", { name: "Send clipboard to desktop" }));
+  fireEvent.click(screen.getByRole("button", { name: "Hand back" }));
+  await takeControl();
+  await act(async () => resolve("private previous text"));
+  expect(socket.paste).not.toHaveBeenCalled();
+  expect((screen.getByRole("button", { name: "Copy from desktop" }) as HTMLButtonElement).disabled).toBe(true);
+  expect(desktops.watch).toHaveBeenCalledOnce();
+});
+
+it("continues watching when the agent is busy and allows a second request over the same socket", async () => {
+  const { client, desktops } = setup();
+  desktops.control.mockRejectedValueOnce(await CaltraApiError.fromResponse(new Response(null, { status: 409 })));
+  render(<ComputerLiveView client={client} sessionId="chat" />);
+  fireEvent.click(await screen.findByRole("button", { name: "Take control" }));
+  await screen.findByText(/agent is using the desktop/i);
+  expect(readOnly()).toBe(true);
+  expect(socket.sendKey).not.toHaveBeenCalled();
+  expect(socket.stop).not.toHaveBeenCalled();
+  expect(desktops.release).not.toHaveBeenCalled();
+  await takeControl();
+  expect(readOnly()).toBe(false);
+  expect(desktops.watch).toHaveBeenCalledOnce();
+  expect(socket.open).toHaveBeenCalledOnce();
 });

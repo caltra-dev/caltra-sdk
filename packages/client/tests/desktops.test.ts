@@ -32,7 +32,10 @@ describe("authenticated session desktops", () => {
       switch (action) {
         case "status": return Response.json(status);
         case "screenshot": return Response.json(screenshot);
+        case "watch":
         case "takeover": return Response.json(control);
+        case "control":
+        case "handback": return new Response(null, { status: 204 });
         case "renew": return Response.json(lease);
         case "release": return new Response(null, { status: 204 });
         default: throw new Error("Unexpected action");
@@ -41,12 +44,15 @@ describe("authenticated session desktops", () => {
     const id = "session/with spaces";
     await expect(desktops.status(id)).resolves.toEqual(status);
     await expect(desktops.screenshot(id)).resolves.toEqual(screenshot);
+    await expect(desktops.watch(id)).resolves.toEqual(control);
+    await expect(desktops.control(id, lease.leaseId)).resolves.toBeUndefined();
+    await expect(desktops.handback(id, lease.leaseId)).resolves.toBeUndefined();
     await expect(desktops.takeover(id)).resolves.toEqual(control);
     await expect(desktops.renew(id, lease.leaseId)).resolves.toEqual(lease);
     await expect(desktops.release(id, lease.leaseId)).resolves.toBeUndefined();
-    expect(calls).toEqual(["status", "screenshot", "takeover", "renew", "release"].map(action => ({
+    expect(calls).toEqual(["status", "screenshot", "watch", "control", "handback", "takeover", "renew", "release"].map(action => ({
       path: `/client/v1/sessions/session%2Fwith%20spaces/desktop/${action}`,
-      input: ["renew", "release"].includes(action) ? { leaseId: lease.leaseId } : {},
+      input: ["control", "handback", "renew", "release"].includes(action) ? { leaseId: lease.leaseId } : {},
       keepalive: action === "release",
     })));
   });
