@@ -6,6 +6,53 @@ const sample = "/?session=70000000-0000-4000-8000-000000000001";
 
 test.use({ launchOptions: { args: ["--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream"] } });
 
+test("keeps the user message anchored as a typed vault request resolves after streaming", async ({ page }) => {
+  test.skip(process.env.CALTRA_DEMO_MODE !== "stub", "Uses the local queue simulation.");
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(sample);
+  await page.getByRole("button", { name: "Chats", exact: true }).click();
+  await page.getByRole("button", { name: "New chat", exact: true }).click();
+  const requestId = "40000000-0000-4000-8000-000000000002";
+  await page.route(url => /\/sessions\/[^/]+\/(?:messages|bootstrap)$/.test(url.pathname), async route => {
+    if (route.request().method() !== "GET") return route.continue();
+    const response = await route.fetch();
+    const result = await response.json() as { messages?: { data: CaltraSessionMessage[] }; data?: CaltraSessionMessage[] };
+    const messages = result.messages?.data ?? result.data ?? [];
+    const answer = messages.find(message => message.role === "assistant" && message.status === "completed" && message.text === "The total is 24 items.");
+    if (answer) answer.parts = [{ type: "vault_password_request", request_id: requestId }];
+    return route.fulfill({ response, json: result });
+  });
+  const target = Promise.withResolvers<void>();
+  await page.route(`**/vault-password-requests/${requestId}`, async route => {
+    await target.promise;
+    await route.fulfill({ json: { id: requestId, vault_item_id: requestId, status: "pending", vault_name: "Scheduling",
+      label: "Daily bookings", username: "operator", origins: ["https://example.test"], expires_at: new Date(Date.now() + 60000).toISOString() } });
+  });
+  const input = page.getByRole("textbox", { name: "Message input", exact: true });
+  const viewport = page.locator("[data-slot=aui_thread-viewport]");
+  const latest = viewport.locator("[data-role=user]").last();
+  const offset = () => latest.evaluate(el =>
+    el.getBoundingClientRect().top - el.closest("[data-slot=aui_thread-viewport]")!.getBoundingClientRect().top);
+  await input.fill("/activity");
+  await input.press("Enter");
+  await expect(latest).toHaveText("/activity");
+  await expect(latest).toBeInViewport({ ratio: 1 });
+  const initial = await offset();
+  try {
+    await expect(viewport.locator("[data-slot=aui_assistant-message-indicator]").last()).toBeVisible();
+    expect(Math.abs(await offset() - initial)).toBeLessThan(2);
+    await expect(viewport.getByText(/There are four groups of six items each/)).toBeVisible({ timeout: 15000 });
+    expect(Math.abs(await offset() - initial)).toBeLessThan(2);
+    await expect(page.getByText("Checking password request…")).toBeVisible({ timeout: 15000 });
+    expect(Math.abs(await offset() - initial)).toBeLessThan(2);
+  } finally {
+    target.resolve();
+  }
+  await expect(viewport.getByLabel("New password")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Stop generating", exact: true })).toBeHidden();
+  expect(Math.abs(await offset() - initial)).toBeLessThan(2);
+});
+
 test("keeps the latest message anchored with a compact question above the composer", async ({ page }) => {
   test.skip(process.env.CALTRA_DEMO_MODE !== "stub", "Uses the local activity simulation.");
   await page.setViewportSize({ width: 390, height: 844 });

@@ -438,6 +438,7 @@ describe("session bootstrap", () => {
       const headers = new Headers(init?.headers);
       expect(headers.get("authorization")).toBe("Bearer token");
       expect(headers.get("accept")).toContain("application/vnd.caltra.message-parts+json");
+      expect(headers.get("accept")).toContain("application/vnd.caltra.vault-password-requests+json");
       expect(headers.get("accept")).toContain("application/vnd.caltra.compaction-status+json");
       expect(headers.get("accept")).toContain("application/vnd.caltra.turn-activity+json");
       expect(headers.get("accept")).toContain("application/vnd.caltra.turn-activity-details+json");

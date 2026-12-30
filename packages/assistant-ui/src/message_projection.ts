@@ -3,7 +3,7 @@ import type { CaltraSessionMessage, CaltraToolCall, CaltraTurnActivityDetails } 
 import { AssistantAttachmentReferences } from "./attachment_references.js";
 
 type TranscriptPart = Exclude<NonNullable<ThreadMessageLike["content"]>, string>[number];
-type TranscriptOptions = { questionParts?: boolean; compactionParts?: boolean; turnActivity?: boolean };
+type TranscriptOptions = { questionParts?: boolean; vaultPasswordParts?: boolean; compactionParts?: boolean; turnActivity?: boolean };
 
 export type CountedToolMessage = {
   messageId: string;
@@ -165,7 +165,7 @@ export class MessageProjection {
     } : undefined;
     const isQuestionOnly = options.questionParts && group.some(message => message.has_question_tool || message.tool_calls?.some(tool => tool.name === "ask_user_questions"))
       && group.every(message => !message.text && !message.turn_activity?.commentary && !message.reasoning && !message.tool_call_count
-        && !message.compaction_status && !message.attachments?.length
+        && !message.compaction_status && !message.attachments?.length && !message.parts?.length
         && !message.tool_calls?.some(tool => tool.name !== "ask_user_questions"));
     return {
       // Keep the ID stable while later tool steps stream into this group.
@@ -199,7 +199,7 @@ export class MessageProjection {
   }
 
   private static content(
-    group: readonly CaltraSessionMessage[], isRunning: boolean, { questionParts, compactionParts, turnActivity }: TranscriptOptions,
+    group: readonly CaltraSessionMessage[], isRunning: boolean, { questionParts, vaultPasswordParts, compactionParts, turnActivity }: TranscriptOptions,
     activitySource: readonly CaltraSessionMessage[] | undefined, activityLive: boolean,
   ): TranscriptPart[] {
     const last = group.at(-1)!;
@@ -233,12 +233,14 @@ export class MessageProjection {
     };
     for (const message of group) {
       const text = attachments?.text(message) ?? message.text;
+      const answers = questionParts && message.role === "user"
+        ? message.parts?.flatMap(part => part.type === "question_answers" ? part.answers : []) : undefined;
       if (compactionParts && message.compaction_status) {
         flushTools();
         parts.push({ type: "data", id: message.id, name: "caltra-compaction", data: { status: message.compaction_status } });
-      } else if (questionParts && message.role === "user" && message.parts?.length) {
+      } else if (answers?.length) {
         flushTools();
-        parts.push({ type: "data", name: "caltra-question-answers", data: { answers: message.parts.flatMap(part => part.answers) } });
+        parts.push({ type: "data", name: "caltra-question-answers", data: { answers } });
       } else if (text || (!turnActivity && message.turn_activity?.commentary)) {
         flushTools();
         if (!turnActivity && message.turn_activity?.commentary) {
@@ -249,6 +251,13 @@ export class MessageProjection {
       if (!turnActivity || !message.turn_activity) {
         const tools = MessageProjection.tools(message, questionParts);
         if (tools) toolGroup.push(tools);
+      }
+      if (vaultPasswordParts && message.role === "assistant") {
+        for (const part of message.parts ?? []) {
+          if (part.type !== "vault_password_request") continue;
+          flushTools();
+          parts.push({ type: "data", id: part.request_id, name: "caltra-vault-password-request", data: { requestId: part.request_id } });
+        }
       }
       if (attachments && message.attachments?.length) {
         flushTools();

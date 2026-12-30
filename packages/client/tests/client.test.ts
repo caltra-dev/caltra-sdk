@@ -5,6 +5,39 @@ const sessionId = "40000000-0000-4000-8000-000000000001";
 const agentIdentityId = "50000000-0000-4000-8000-000000000001";
 
 describe("CaltraClient", () => {
+  it("negotiates opaque password parts and only writes to the authenticated, non-redirecting vault route", async () => {
+    const requestId = "40000000-0000-4000-8000-000000000002";
+    const request = { id: requestId, status: "pending", vault_item_id: agentIdentityId, vault_name: "Accounts",
+      username: "lea", label: "Scheduling", origins: ["https://example.test"], expires_at: "2030-01-01T00:00:00Z" };
+    const part = { type: "vault_password_request", request_id: requestId };
+    const password = "  fixture-only  ";
+    const writes: unknown[] = [];
+    let reflect = false;
+    const client = new CaltraClient({ apiUrl: "https://api.example.test", authorizationCodeProvider: async () => "code", fetch: async (input, init) => {
+      const path = new URL(String(input)).pathname;
+      if (path.endsWith("/auth/authenticate")) return Response.json({ client_token: "token",
+        expires_at: new Date(Date.now()+600000).toISOString(), refresh_after: new Date(Date.now()+500000).toISOString() });
+      if (path.endsWith("/messages")) {
+        expect(new Headers(init?.headers).get("accept")).toContain("application/vnd.caltra.vault-password-requests+json");
+        return Response.json({ data: [{ id: sessionId, created_at: request.expires_at, role: "assistant", status: "completed",
+          text: "", parts: [part] }], next_cursor: null });
+      }
+      expect(path).toBe(`/client/v1/sessions/${sessionId}/vault-password-requests/${requestId}`);
+      expect(new Headers(init?.headers).get("authorization")).toBe("Bearer token");
+      expect(init).toMatchObject({ cache: "no-store", redirect: "error" });
+      if (init?.method !== "POST") return Response.json(request);
+      writes.push(JSON.parse(String(init.body)));
+      if (reflect) return Response.json({ detail: password }, { status: 409 });
+      return Response.json({ status: "updated", submission_message_id: agentIdentityId });
+    } });
+    expect((await client.listSessionMessages(sessionId)).data[0]?.parts).toEqual([part]);
+    expect(await client.getVaultPasswordRequest(sessionId, requestId)).toEqual(request);
+    await client.submitVaultPasswordRequest(sessionId, requestId, { password });
+    reflect = true;
+    await expect(client.submitVaultPasswordRequest(sessionId, requestId, { cancel: true })).rejects.toThrow("Vault password request failed.");
+    expect(writes).toEqual([{ password }, { cancel: true }]);
+  });
+
   it.each([undefined, true])("negotiates location support with attachment APIs that return capability %s", async capability => {
     const client = new CaltraClient({ apiUrl: "https://api.example.test", authorizationCodeProvider: async () => "code", fetch: async (input, init) => {
       if (String(input).endsWith("/auth/authenticate")) return Response.json({ client_token: "token", expires_at: new Date(Date.now()+600000).toISOString(), refresh_after: new Date(Date.now()+500000).toISOString() });

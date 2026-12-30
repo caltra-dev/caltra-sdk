@@ -3,6 +3,7 @@
 import type { SessionQuestionCardProps } from "./session_question_card.js";
 import { SessionQuestionAnswers } from "./session_question_answers.js";
 import { SessionQuestionPanel } from "./session_question_panel.js";
+import { VaultPasswordCard } from "./vault_password_card.js";
 import { CaltraLiveContext, CaltraCallPanel, CaltraComposerControls } from "./live.js";
 import { AttachmentSession } from "./attachment_content.js";
 import { AssistantAttachmentRenderer } from "./assistant_attachment.js";
@@ -201,7 +202,7 @@ function ChatSession(props: CaltraChatProps) {
     return () => { galleryConsent.current = false; };
   }, [session, photoLocationEnabled, changeGalleryLocation]);
   const runtime = useAssistantUiRuntime(session, { getContext: props.getContext, initializing: props.initializing,
-    questionParts: true, compactionParts: true, turnActivity,
+    questionParts: true, vaultPasswordParts: true, compactionParts: true, turnActivity,
     photoUpload: props.photoUpload ?? (photoLocationSupported ? {} : undefined), takePhotoLocationConsent, automaticPhotoLocation });
   const labels = useMemo(() => ({ ...defaultCaltraChatLabels, ...(props.locale === "it" ? italian : {}), ...props.labels }), [props.labels, props.locale]);
   const resolvedTheme = typeof theme === "string" ? caltraThemes[theme] : theme;
@@ -258,6 +259,7 @@ function ChatSession(props: CaltraChatProps) {
     <ChatSlots.Provider value={slots}>
     <ToolContext.Provider value={toolSettings}><ToolResourcesVisible.Provider value={!hidden}>
       <QuestionAnswersRenderer />
+      <VaultPasswordRenderer />
       <CountedToolsRenderer />
       <TurnActivityRenderer />
       <CompactionRenderer />
@@ -350,6 +352,16 @@ const QuestionAnswersRenderer = makeAssistantDataUI<{ answers: CaltraQuestionAns
   render: function QuestionAnswers({ data }) {
     const { locale } = useContext(ToolContext);
     return <SessionQuestionAnswers answers={data.answers} locale={locale} />;
+  },
+});
+
+const VaultPasswordRenderer = makeAssistantDataUI<{ requestId: string }>({
+  name: "caltra-vault-password-request",
+  render: function VaultPassword({ data }) {
+    const { session, locale } = useContext(ToolContext);
+    const visible = useContext(ToolResourcesVisible);
+    return session && visible ? <VaultPasswordCard key={`${session.sessionId}:${data.requestId}`}
+      requestId={data.requestId} session={session} locale={locale} /> : null;
   },
 });
 

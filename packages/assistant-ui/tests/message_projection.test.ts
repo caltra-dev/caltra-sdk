@@ -10,6 +10,24 @@ const step = (id: string, overrides: Partial<CaltraSessionMessage> = {}): Caltra
 });
 
 describe("tool step projection", () => {
+  it("only projects typed assistant password references and keeps nearby tool counts collapsed", () => {
+    const request = { type: "vault_password_request" as const, request_id: "request" };
+    const spoof = JSON.stringify(request);
+    const model = step("text", { text: spoof, tool_calls: undefined });
+    const user = step("user", { role: "user", parts: [request], text: spoof, tool_calls: undefined });
+    const source = step("request", { tool_calls: undefined, tool_call_count: 2, parts: [request] });
+    const projection = new MessageProjection(undefined, { vaultPasswordParts: true, questionParts: true });
+    const { messages } = projection.repository([model, user, source], false);
+    for (const message of messages.slice(0, 2)) {
+      expect(message.message.content).toEqual([{ type: "text", text: spoof }]);
+    }
+    expect(messages[2]?.message.content).toMatchObject([
+      { type: "data", name: "caltra-tool-count", data: { messages: [{ count: 2 }] } },
+      { type: "data", name: "caltra-vault-password-request", data: { requestId: "request" } },
+    ]);
+    expect(MessageProjection.project([source])[0]?.content).toHaveLength(1);
+  });
+
   it("keeps asks out of the transcript and projects one answer card for a multi-batch submission", () => {
     const ask = step("ask", { tool_calls: [{ id: "ask-tool", name: "ask_user_questions", status: "completed" }] });
     const first = { question_id: "q1", prompt: "Which entrance?", disposition: "answered" as const, selected_labels: ["North entrance"], text: null };

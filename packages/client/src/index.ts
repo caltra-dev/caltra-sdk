@@ -63,6 +63,7 @@ export type {
   CaltraWebCredentialCreateInput,
 } from "./types.js";
 
+export type { CaltraVaultPasswordRequestPart, CaltraVaultPasswordRequest, CaltraVaultPasswordReceipt, CaltraVaultPasswordReply } from "./vault_password_requests.js";
 export type { CaltraOpenSessionQuestions, CaltraQuestionAnswersPart, CaltraSessionQuestion, CaltraSessionQuestionBatch, CaltraSessionQuestionAnswer, CaltraSessionQuestionHistory } from "./session_questions.js";
 
 export type { CaltraToolConnection, CaltraToolSummaryEvent, CaltraToolDetailEvent } from "./tool_events.js";

@@ -1,3 +1,4 @@
+import type { CaltraVaultPasswordReply } from "./vault_password_requests.js";
 import type { CaltraSessionQuestionAnswer } from "./session_questions.js";
 import { CaltraLive } from "./live.js";
 import type { CaltraAttachment, CaltraMessageContext, CaltraModelSelection, CaltraPhotoLocation } from "./types.js";
@@ -47,7 +48,7 @@ export interface CaltraSessionRuntimeOptions {
 
 /** Minimal transport contract; useful for deterministic fixtures and custom transports. */
 export type CaltraSessionTransport = Pick<CaltraClient,
-  "listSessionMessages" | "getSessionById" | "sendMessage" | "cancelSession" | "invalidateToken"> & Partial<Pick<CaltraClient, "sessionAccessSignal" | "getSessionBootstrap" | "downloadAttachment" | "getAttachmentSettings" | "stageAttachment" | "finalizeAttachment" | "removeAttachment" | "getLiveConnection" | "startLiveConnection" | "stopLiveConnection" | "startLiveRelay" | "getLiveRelayAccess" | "reportLiveVideoUsage" | "reportLiveDisconnect" | "reportLiveStartup" | "completeLivePhotoCapture" | "uploadLivePhoto" | "listSessionToolSummaries" | "getSessionToolDetails" | "openSessionToolSummaryEvents" | "openSessionToolDetailEvents" | "getSessionReasoning" | "openSessionReasoningEvents" | "getSessionQuestionBatch" | "submitSessionQuestionBatch" | "listOpenSessionQuestions" | "submitOpenSessionQuestions">> & {
+  "listSessionMessages" | "getSessionById" | "sendMessage" | "cancelSession" | "invalidateToken"> & Partial<Pick<CaltraClient, "sessionAccessSignal" | "getSessionBootstrap" | "downloadAttachment" | "getAttachmentSettings" | "stageAttachment" | "finalizeAttachment" | "removeAttachment" | "getLiveConnection" | "startLiveConnection" | "stopLiveConnection" | "startLiveRelay" | "getLiveRelayAccess" | "reportLiveVideoUsage" | "reportLiveDisconnect" | "reportLiveStartup" | "completeLivePhotoCapture" | "uploadLivePhoto" | "listSessionToolSummaries" | "getSessionToolDetails" | "openSessionToolSummaryEvents" | "openSessionToolDetailEvents" | "getSessionReasoning" | "openSessionReasoningEvents" | "getSessionQuestionBatch" | "submitSessionQuestionBatch" | "listOpenSessionQuestions" | "submitOpenSessionQuestions" | "getVaultPasswordRequest" | "submitVaultPasswordRequest">> & {
     openSessionEvents(...args: Parameters<CaltraClient["openSessionEvents"]>): Promise<{
       readonly supportsBootstrap?: boolean;
       readonly supportsToolStreams?: boolean;
@@ -234,6 +235,20 @@ export class CaltraSessionRuntime {
     this.scheduleRefresh();
     return submission;
   }
+  async getVaultPasswordRequest(requestId: string, signal?: AbortSignal) {
+    if (!this.client.getVaultPasswordRequest) throw new Error("Vault password requests are unavailable.");
+    return this.client.getVaultPasswordRequest(this.sessionId, requestId, signal);
+  }
+
+  async submitVaultPasswordRequest(requestId: string, reply: CaltraVaultPasswordReply, signal?: AbortSignal) {
+    if (!this.client.submitVaultPasswordRequest) throw new Error("Vault password requests are unavailable.");
+    const generation = this.generation;
+    const receipt = await this.client.submitVaultPasswordRequest(this.sessionId, requestId, reply, signal);
+    // The API publishes its own receipt. Never send an optimistic chat message or retain a draft.
+    if (generation === this.generation) this.scheduleRefresh();
+    return receipt;
+  }
+
   /** Creates an independent, inert reasoning resource. Its consumer owns start/stop. */
   reasoning(messageId: string): CaltraReasoningRuntime {
     return new CaltraReasoningRuntime(this.client, this.sessionId, messageId, (resource, active) => {
