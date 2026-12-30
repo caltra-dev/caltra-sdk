@@ -27,7 +27,21 @@ function setup() {
     renew: vi.fn().mockResolvedValue({ leaseId: lease.leaseId }),
     release: vi.fn().mockResolvedValue(undefined),
   };
-  return { client: { desktops } as unknown as CaltraClient, desktops };
+  const invalidations = new Set<() => void>();
+  const client = {
+    desktops,
+    tokenGeneration: 0,
+    onTokenInvalidated(callback: () => void) {
+      invalidations.add(callback);
+      return () => invalidations.delete(callback);
+    },
+    invalidateToken() {
+      this.tokenGeneration++;
+      invalidations.forEach(reset => reset());
+      return Promise.resolve();
+    },
+  };
+  return { client: client as unknown as CaltraClient, desktops };
 }
 
 afterEach(() => {
@@ -135,4 +149,68 @@ it("stops input on renewal denial and releases on session change", async () => {
   view.unmount();
   expect(desktops.release).toHaveBeenCalledWith("new", lease.leaseId);
   expect(socket.stop).toHaveBeenCalledTimes(2);
+});
+
+it("clears the snapshot synchronously and stays signed out until an explicit refresh", async () => {
+  const { client, desktops } = setup();
+  render(<ComputerLiveView client={client} sessionId="chat" />);
+  await screen.findByRole("img");
+  act(() => { void client.invalidateToken(); });
+  expect(screen.queryByRole("img")).toBeNull();
+  expect(screen.queryByRole("button", { name: "Take over" })).toBeNull();
+  fireEvent(window, new PageTransitionEvent("pagehide", { persisted: true }));
+  fireEvent(window, new PageTransitionEvent("pageshow", { persisted: true }));
+  expect(desktops.status).toHaveBeenCalledTimes(1);
+  fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+  await screen.findByRole("img");
+  expect(desktops.status).toHaveBeenCalledTimes(2);
+});
+
+it("discards a snapshot returned after invalidation even if the same chat is refreshed", async () => {
+  const { client, desktops } = setup();
+  let resolve!: (image: unknown) => void;
+  desktops.screenshot.mockReturnValueOnce(new Promise(value => { resolve = value; }));
+  render(<ComputerLiveView client={client} sessionId="chat" />);
+  await waitFor(() => expect(desktops.screenshot).toHaveBeenCalledOnce());
+  act(() => { void client.invalidateToken(); });
+  desktops.status.mockResolvedValueOnce({ enabled: false });
+  fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+  await act(async () => resolve({ screenshotBase64: "cHJpdmF0ZQ==" }));
+  expect(screen.queryByRole("img")).toBeNull();
+  expect(screen.queryByRole("button", { name: "Take over" })).toBeNull();
+});
+
+it("disconnects immediately on logout without refreshing credentials to release or renew", async () => {
+  const { client, desktops } = setup();
+  const view = render(<ComputerLiveView client={client} sessionId="chat" />);
+  const button = await screen.findByRole("button", { name: "Take over" });
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  await act(async () => { fireEvent.click(button); await vi.dynamicImportSettled(); });
+  expect(view.container.querySelector("canvas")).toBeTruthy();
+  fireEvent.change(screen.getByRole("textbox"), { target: { value: "private input" } });
+  act(() => { void client.invalidateToken(); });
+  expect(socket.stop).toHaveBeenCalledTimes(1);
+  expect(view.container.querySelector("canvas")).toBeNull();
+  expect(screen.queryByRole("textbox")).toBeNull();
+  view.unmount();
+  await act(async () => vi.advanceTimersByTimeAsync(60_000));
+  expect(desktops.release).not.toHaveBeenCalled();
+  expect(desktops.renew).not.toHaveBeenCalled();
+  expect(desktops.status).toHaveBeenCalledTimes(1);
+});
+
+it("never opens or releases a previous identity’s late grant", async () => {
+  const { client, desktops } = setup();
+  let resolve!: (grant: unknown) => void;
+  desktops.takeover.mockReturnValueOnce(new Promise(value => { resolve = value; }));
+  render(<ComputerLiveView client={client} sessionId="chat" />);
+  fireEvent.click(await screen.findByRole("button", { name: "Take over" }));
+  await waitFor(() => expect(desktops.takeover).toHaveBeenCalled());
+  act(() => { void client.invalidateToken(); });
+  fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+  await screen.findByRole("img");
+  await act(async () => resolve(lease));
+  expect(socket.open).not.toHaveBeenCalled();
+  expect(desktops.release).not.toHaveBeenCalled();
+  expect(screen.getByRole("img")).toBeTruthy();
 });

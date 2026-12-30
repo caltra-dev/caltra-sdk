@@ -6,6 +6,7 @@ export class ComputerControl {
   private viewer?: RFB;
   private leaseId?: string;
   private stopped = false;
+  private readonly identity: number;
   private heartbeat?: ReturnType<typeof setTimeout>;
   private deadline?: ReturnType<typeof setTimeout>;
 
@@ -13,15 +14,15 @@ export class ComputerControl {
     private readonly client: CaltraClient,
     private readonly sessionId: string,
     private readonly disconnected: () => void,
-  ) {}
+  ) { this.identity = client.tokenGeneration; }
 
   async connect(target: HTMLElement, onConnected: () => void, title: string) {
     // Defer all browser-only code until explicit consent and load it before the single-use grant expires.
     const { default: Viewer } = await import("@novnc/novnc");
-    if (this.stopped) return;
+    if (this.stopped || this.client.tokenGeneration !== this.identity) return;
     const lease = await this.client.desktops.takeover(this.sessionId);
     this.leaseId = lease.leaseId;
-    if (this.stopped) return void this.release();
+    if (this.stopped || this.client.tokenGeneration !== this.identity) return void this.release();
     if (lease.relayOrigin !== "https://app.caltra.dev" &&
         (window.location.protocol !== "https:" || lease.relayOrigin !== window.location.origin)) {
       throw new Error("Untrusted desktop relay.");
@@ -65,7 +66,7 @@ export class ComputerControl {
   }
 
   /** Tear down the input path before awaiting the server, including when a grant is still in flight. */
-  stop() {
+  stop(release = true) {
     this.stopped = true;
     clearTimeout(this.deadline);
     clearTimeout(this.heartbeat);
@@ -73,13 +74,15 @@ export class ComputerControl {
     this.viewer?.removeEventListener("credentialsrequired", this.disconnected);
     this.viewer?.disconnect();
     this.viewer = undefined;
+    if (!release) this.leaseId = undefined;
     return this.release();
   }
 
   private async release() {
     const id = this.leaseId;
     this.leaseId = undefined;
-    if (!id) return true;
+    // The old instance can unmount while takeover is still in flight. Never clean up across identities.
+    if (!id || this.client.tokenGeneration !== this.identity) return true;
     try {
       await this.client.desktops.release(this.sessionId, id);
       return true;

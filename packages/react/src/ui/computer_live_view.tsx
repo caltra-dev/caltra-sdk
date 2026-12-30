@@ -2,6 +2,7 @@
 import { CaltraApiError, type CaltraClient } from "@caltra/client";
 import { LoaderCircleIcon, RefreshCwIcon } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import { ComputerControl } from "./computer_control.js";
 import { Button } from "./upstream/components/ui/button.js";
 
@@ -13,6 +14,7 @@ const defaults = {
   busy: "The desktop is busy. Refresh when control becomes available.",
   snapshot: "Desktop snapshot",
   refresh: "Refresh",
+  signedOut: "Desktop access was reset. Refresh to check access again.",
   takeOver: "Take over",
   connecting: "Connecting…",
   interactive: "You have control. Agent desktop actions are blocked while you have control.",
@@ -37,7 +39,7 @@ export interface ComputerLiveViewProps {
 }
 
 type Phase = "loading" | "idle" | "preview" | "busy" | "unavailable" | "failed"
-  | "connecting" | "interactive" | "releasing";
+  | "connecting" | "interactive" | "releasing" | "signedOut";
 
 /** Loads a read-only snapshot for the selected session. Only explicit takeover creates an input lease. */
 export function ComputerLiveView(props: ComputerLiveViewProps) {
@@ -54,6 +56,7 @@ function SessionComputer({ client, sessionId, className, labels: overrides }: Co
   const [snapshot, setSnapshot] = useState<string>();
   const [notice, setNotice] = useState<"controlFailed" | "controlLost" | "releaseFailed">();
   const generation = useRef(0);
+  const requiresRefresh = useRef(false);
   const drain = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 
   const inspect = useCallback(async () => {
@@ -77,29 +80,40 @@ function SessionComputer({ client, sessionId, className, labels: overrides }: Co
     }
   }, [client, sessionId]);
 
-  const disconnect = useCallback(() => {
+  const disconnect = useCallback((release = true) => {
     generation.current++;
     clearTimeout(drain.current);
     const connection = control.current;
     control.current = null;
-    const pending = connection?.stop();
+    const pending = connection?.stop(release);
     display.current?.replaceChildren();
     return pending;
   }, []);
 
   useEffect(() => {
-    void inspect();
+    const unsubscribe = client.onTokenInvalidated(() => {
+      // Detach input immediately. Releasing through a signed-out client could mint a fresh token.
+      requiresRefresh.current = true;
+      void disconnect(false);
+      flushSync(() => {
+        setSnapshot(undefined);
+        setNotice(undefined);
+        setPhase("signedOut");
+      });
+    });
+    if (!requiresRefresh.current) void inspect();
     // Closing a page can suspend its React tree in the back-forward cache.
-    const hide = () => { void disconnect(); setNotice(undefined); setSnapshot(undefined); setPhase("loading"); };
-    const show = (event: PageTransitionEvent) => { if (event.persisted) void inspect(); };
+    const hide = () => { if (requiresRefresh.current) return; void disconnect(); setNotice(undefined); setSnapshot(undefined); setPhase("loading"); };
+    const show = (event: PageTransitionEvent) => { if (event.persisted && !requiresRefresh.current) void inspect(); };
     window.addEventListener("pagehide", hide);
     window.addEventListener("pageshow", show);
     return () => {
+      unsubscribe();
       window.removeEventListener("pagehide", hide);
       window.removeEventListener("pageshow", show);
       void disconnect();
     };
-  }, [disconnect, inspect]);
+  }, [client, disconnect, inspect]);
 
   const handBack = async (reason?: "controlFailed" | "controlLost") => {
     setSnapshot(undefined);
@@ -115,7 +129,7 @@ function SessionComputer({ client, sessionId, className, labels: overrides }: Co
   };
 
   const takeOver = async () => {
-    if (!display.current || control.current) return;
+    if (requiresRefresh.current || !display.current || control.current) return;
     setNotice(undefined);
     setPhase("connecting");
     const current = ++generation.current;
@@ -153,7 +167,7 @@ function SessionComputer({ client, sessionId, className, labels: overrides }: Co
         <Button size="sm" variant="outline" type="button" onClick={() => control.current?.key(0xff09, "Tab")}>{labels.tab}</Button>
       </form>}
       {!controlling && <Button size="sm" variant="ghost" disabled={pending}
-        onClick={() => { setNotice(undefined); void inspect(); }}>
+        onClick={() => { requiresRefresh.current = false; setNotice(undefined); void inspect(); }}>
         <RefreshCwIcon aria-hidden="true" />{labels.refresh}
       </Button>}
       {(controlling || phase === "idle" || phase === "preview") &&
