@@ -17,7 +17,7 @@ export class ComputerControl {
   ) { this.identity = client.tokenGeneration; }
 
   async connect(target: HTMLElement, onConnected: () => void, title: string) {
-    // Defer all browser-only code until explicit consent and load it before the single-use grant expires.
+    // Defer all browser-only code until the viewer opens and load it before the single-use grant expires.
     const { default: Viewer } = await import("@novnc/novnc");
     if (this.stopped || this.client.tokenGeneration !== this.identity) return;
     const lease = await this.client.desktops.takeover(this.sessionId);

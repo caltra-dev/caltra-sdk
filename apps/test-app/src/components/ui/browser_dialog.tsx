@@ -5,13 +5,14 @@ import type { ReactNode, Ref, RefObject } from "react";
 import "./browser_dialog.css";
 
 /** Both desktop viewers share the fullscreen modal, focus restoration and close affordance. */
-export function BrowserDialog({ children, closeRef, popupRef, title = "Browser" }: {
+export function BrowserDialog({ children, closeRef, popupRef, title = "Browser", onOpenChange }: {
   children: ReactNode;
   title?: "Browser" | "Computer use";
+  onOpenChange?: (open: boolean) => void;
   closeRef: RefObject<HTMLButtonElement | null>;
   popupRef: RefObject<HTMLDivElement | null>;
 }) {
-  return <Dialog.Root>
+  return <Dialog.Root onOpenChange={onOpenChange}>
     <Dialog.Trigger className="demo-icon-button" aria-label={title} title={title} data-success-toast-avoid>
       {title === "Browser" ? <Globe size={20} aria-hidden="true" /> : <Monitor size={20} aria-hidden="true" />}
     </Dialog.Trigger>

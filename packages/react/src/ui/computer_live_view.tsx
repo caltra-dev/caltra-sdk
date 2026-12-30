@@ -8,22 +8,18 @@ import { Button } from "./upstream/components/ui/button.js";
 
 const defaults = {
   title: "Session desktop",
-  loading: "Loading desktop…",
-  idle: "The agent hasn’t started this desktop. Take over to start it yourself.",
   unavailable: "Computer use is unavailable for this chat. Select a chat you own with Sandbox / VM enabled.",
   busy: "The desktop is busy. Refresh when control becomes available.",
-  snapshot: "Desktop snapshot",
+  draining: "Waiting for the previous connection to close…",
+  paused: "Desktop disconnected. Refresh to reconnect.",
   refresh: "Refresh",
   signedOut: "Desktop access was reset. Refresh to check access again.",
-  takeOver: "Take over",
-  connecting: "Connecting…",
-  interactive: "You have control. Agent desktop actions are blocked while you have control.",
-  handBack: "Hand back",
-  releasing: "Handing back…",
+  connecting: "Connecting to the desktop…",
+  interactive: "Close this view to let the agent use the desktop again.",
+  releasing: "Disconnecting…",
   failed: "The desktop could not be loaded.",
-  controlFailed: "Could not take over this desktop. Try again.",
   controlLost: "Desktop control ended. Refresh to reconnect.",
-  releaseFailed: "Could not confirm handback. Control expires automatically within a minute.",
+  releaseFailed: "Could not confirm disconnection. Control expires automatically within a minute.",
   keyboard: "Text to type on the desktop",
   type: "Type",
   enter: "Enter",
@@ -38,10 +34,10 @@ export interface ComputerLiveViewProps {
   labels?: Partial<ComputerLiveViewLabels>;
 }
 
-type Phase = "loading" | "idle" | "preview" | "busy" | "unavailable" | "failed"
-  | "connecting" | "interactive" | "releasing" | "signedOut";
+type Phase = "busy" | "unavailable" | "failed" | "connecting" | "interactive" | "releasing"
+  | "draining" | "paused" | "signedOut" | "controlLost" | "releaseFailed";
 
-/** Loads a read-only snapshot for the selected session. Only explicit takeover creates an input lease. */
+/** Mount only while the user is viewing the session desktop. Closing the view releases exclusive input. */
 export function ComputerLiveView(props: ComputerLiveViewProps) {
   const identity = useRef({ client: props.client, revision: 0 });
   if (identity.current.client !== props.client) identity.current = { client: props.client, revision: identity.current.revision + 1 };
@@ -52,33 +48,12 @@ function SessionComputer({ client, sessionId, className, labels: overrides }: Co
   const labels = { ...defaults, ...overrides };
   const display = useRef<HTMLDivElement>(null);
   const control = useRef<ComputerControl | null>(null);
-  const [phase, setPhase] = useState<Phase>("loading");
-  const [snapshot, setSnapshot] = useState<string>();
-  const [notice, setNotice] = useState<"controlFailed" | "controlLost" | "releaseFailed">();
+  const [phase, setPhase] = useState<Phase>("connecting");
   const generation = useRef(0);
+  const title = useRef(labels.title);
+  title.current = labels.title;
   const requiresRefresh = useRef(false);
   const drain = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-
-  const inspect = useCallback(async () => {
-    const current = ++generation.current;
-    setPhase("loading");
-    setSnapshot(undefined);
-    try {
-      const status = await client.desktops.status(sessionId);
-      if (current !== generation.current) return;
-      if (!status.enabled) return setPhase("unavailable");
-      if (status.controlled) return setPhase("busy");
-      if (!status.ready) return setPhase("idle");
-      const image = await client.desktops.screenshot(sessionId);
-      if (current !== generation.current) return;
-      setSnapshot(image.screenshotBase64);
-      setPhase("preview");
-    } catch (error) {
-      if (current !== generation.current) return;
-      const denied = error instanceof CaltraApiError && (error.status === 403 || error.status === 404);
-      setPhase(denied ? "unavailable" : "failed");
-    }
-  }, [client, sessionId]);
 
   const disconnect = useCallback((release = true) => {
     generation.current++;
@@ -90,71 +65,83 @@ function SessionComputer({ client, sessionId, className, labels: overrides }: Co
     return pending;
   }, []);
 
+  const connect = useCallback(async () => {
+    if (!display.current || control.current) return;
+    requiresRefresh.current = false;
+    const current = ++generation.current;
+    setPhase("connecting");
+
+    const fail = async (reason: "controlLost" | "failed" | "busy" | "unavailable") => {
+      if (current !== generation.current) return;
+      const release = disconnect();
+      const closing = generation.current;
+      setPhase("releasing");
+      const released = await release;
+      if (closing === generation.current) setPhase(released === false ? "releaseFailed" : reason);
+    };
+
+    try {
+      // Defer the first request past Strict Mode’s mount/cleanup pair. Neither a stale status nor a
+      // closed drawer may start a new VM. A ready=false desktop starts on the same connection path.
+      await Promise.resolve();
+      if (current !== generation.current) return;
+      const status = await client.desktops.status(sessionId);
+      if (current !== generation.current) return;
+      if (!status.enabled) return setPhase("unavailable");
+      if (status.controlled) {
+        // A recent close has a five-second drain window. Retry once, preserving exclusive access.
+        setPhase("draining");
+        await new Promise<void>(resolve => { drain.current = setTimeout(resolve, 5_200); });
+        if (current !== generation.current) return;
+        const next = await client.desktops.status(sessionId);
+        if (current !== generation.current) return;
+        if (!next.enabled) return setPhase("unavailable");
+        if (next.controlled) return setPhase("busy");
+        setPhase("connecting");
+      }
+      if (!display.current) return;
+      const viewer = new ComputerControl(client, sessionId, () => void fail("controlLost"));
+      control.current = viewer;
+      await viewer.connect(display.current, () => {
+        if (current === generation.current) setPhase("interactive");
+      }, title.current);
+    } catch (error) {
+      if (error instanceof CaltraApiError) {
+        if (error.status === 403 || error.status === 404) return void fail("unavailable");
+        if (error.status === 409) return void fail("busy");
+      }
+      void fail("failed");
+    }
+  }, [client, disconnect, sessionId]);
+
   useEffect(() => {
     const unsubscribe = client.onTokenInvalidated(() => {
-      // Detach input immediately. Releasing through a signed-out client could mint a fresh token.
+      // A server release after logout could acquire another credential. Let the server expire this lease.
       requiresRefresh.current = true;
       void disconnect(false);
-      flushSync(() => {
-        setSnapshot(undefined);
-        setNotice(undefined);
-        setPhase("signedOut");
-      });
+      flushSync(() => setPhase("signedOut"));
     });
-    if (!requiresRefresh.current) void inspect();
-    // Closing a page can suspend its React tree in the back-forward cache.
-    const hide = () => { if (requiresRefresh.current) return; void disconnect(); setNotice(undefined); setSnapshot(undefined); setPhase("loading"); };
-    const show = (event: PageTransitionEvent) => { if (event.persisted && !requiresRefresh.current) void inspect(); };
+    if (!requiresRefresh.current) void connect();
+    const hide = () => {
+      if (requiresRefresh.current) return;
+      requiresRefresh.current = true;
+      void disconnect();
+      setPhase("paused");
+    };
     window.addEventListener("pagehide", hide);
-    window.addEventListener("pageshow", show);
     return () => {
       unsubscribe();
       window.removeEventListener("pagehide", hide);
-      window.removeEventListener("pageshow", show);
       void disconnect();
     };
-  }, [client, disconnect, inspect]);
-
-  const handBack = async (reason?: "controlFailed" | "controlLost") => {
-    setSnapshot(undefined);
-    setPhase("releasing");
-    const release = disconnect();
-    const current = generation.current;
-    const released = await release;
-    if (current !== generation.current) return;
-    setNotice(released === false ? "releaseFailed" : reason);
-    if (!released || reason) return setPhase("failed");
-    // A disconnected socket has five seconds to drain before another actor can take over.
-    drain.current = setTimeout(() => void inspect(), 5_200);
-  };
-
-  const takeOver = async () => {
-    if (requiresRefresh.current || !display.current || control.current) return;
-    setNotice(undefined);
-    setPhase("connecting");
-    const current = ++generation.current;
-    const viewer = new ComputerControl(client, sessionId, () => {
-      if (current === generation.current) void handBack("controlLost");
-    });
-    control.current = viewer;
-    try {
-      await viewer.connect(display.current, () => {
-        if (current !== generation.current) return;
-        setSnapshot(undefined);
-        setPhase("interactive");
-      }, labels.title);
-    } catch {
-      if (current === generation.current) void handBack("controlFailed");
-    }
-  };
+  }, [client, connect, disconnect]);
 
   const live = phase === "interactive";
-  const controlling = live || phase === "connecting" || phase === "releasing";
-  const pending = phase === "loading" || phase === "connecting" || phase === "releasing";
+  const pending = phase === "connecting" || phase === "releasing" || phase === "draining";
   return <div className={`caltra-chat caltra-computer-live-view${className ? " " + className : ""}`}
     role="region" aria-label={labels.title} data-color-mode="system">
-    <div className="caltra-computer-actions flex flex-wrap items-center justify-end gap-2 px-4 pb-2">
-      {live && <form className="caltra-computer-keyboard" onSubmit={event => {
+    {live && <div className="caltra-computer-actions flex flex-wrap items-center justify-end gap-2 px-4 pb-2">
+      <form className="caltra-computer-keyboard" onSubmit={event => {
         event.preventDefault();
         const field = event.currentTarget.elements.namedItem("text") as HTMLInputElement;
         control.current?.type(field.value);
@@ -165,23 +152,19 @@ function SessionComputer({ client, sessionId, className, labels: overrides }: Co
         <Button size="sm" variant="outline" type="submit">{labels.type}</Button>
         <Button size="sm" variant="outline" type="button" onClick={() => control.current?.key(0xff0d, "Enter")}>{labels.enter}</Button>
         <Button size="sm" variant="outline" type="button" onClick={() => control.current?.key(0xff09, "Tab")}>{labels.tab}</Button>
-      </form>}
-      {!controlling && <Button size="sm" variant="ghost" disabled={pending}
-        onClick={() => { requiresRefresh.current = false; setNotice(undefined); void inspect(); }}>
-        <RefreshCwIcon aria-hidden="true" />{labels.refresh}
-      </Button>}
-      {(controlling || phase === "idle" || phase === "preview") &&
-        <Button size="sm" variant={controlling ? "secondary" : "default"} aria-busy={pending || undefined}
-          disabled={phase === "releasing"} onClick={() => controlling ? void handBack() : void takeOver()}>
-          {pending && <LoaderCircleIcon className="size-3.5 animate-spin motion-reduce:animate-none" aria-hidden="true" />}
-          {controlling ? labels.handBack : labels.takeOver}
-        </Button>}
-    </div>
+      </form>
+    </div>}
     <div className="relative min-h-0 w-full flex-1 overflow-hidden" aria-busy={pending}>
-      {snapshot && <img className="absolute inset-0 size-full object-contain" src={`data:image/png;base64,${snapshot}`} alt={labels.snapshot} />}
       <div className="absolute inset-0" ref={display} hidden={!live && phase !== "connecting"} />
-      {!live && phase !== "preview" && <div className="caltra-computer-notice"
-        role={phase === "failed" ? "alert" : "status"}>{notice ? labels[notice] : labels[phase]}</div>}
+      {!live && <div className="caltra-computer-notice">
+        <p role={phase === "failed" || phase === "controlLost" || phase === "releaseFailed" ? "alert" : "status"}>
+          {pending && <LoaderCircleIcon className="mr-2 inline size-4 animate-spin motion-reduce:animate-none" aria-hidden="true" />}
+          {labels[phase]}
+        </p>
+        {!pending && <Button size="sm" variant="outline" onClick={() => void connect()}>
+          <RefreshCwIcon aria-hidden="true" />{labels.refresh}
+        </Button>}
+      </div>}
     </div>
     {live && <p className="caltra-chat__connection" role="status">{labels.interactive}</p>}
   </div>;

@@ -1,19 +1,20 @@
 import type { CaltraClient } from "@caltra/client";
 import { ComputerLiveView } from "@caltra/react/ui";
-import { useRef } from "react";
+import { useRef, useState } from "react";
 import { BrowserDialog, BrowserDialogClose, BrowserDialogTitle } from "./ui/browser_dialog.js";
 
 /** Only an open drawer mounts the viewer. Changing the selected session releases any old input lease. */
 export function ComputerDrawer({ client, sessionId }: { client: CaltraClient; sessionId?: string }) {
+  const [open, setOpen] = useState(false);
   const closeRef = useRef<HTMLButtonElement>(null);
   const popupRef = useRef<HTMLDivElement>(null);
-  return <BrowserDialog title="Computer use" closeRef={closeRef} popupRef={popupRef}>
+  return <BrowserDialog title="Computer use" onOpenChange={setOpen} closeRef={closeRef} popupRef={popupRef}>
     <header className="browser-toolbar computer-toolbar">
       <BrowserDialogTitle title="Computer use" />
       <BrowserDialogClose buttonRef={closeRef} label="Close computer use" />
     </header>
     <div className="browser-stage">
-      {sessionId ? <ComputerLiveView client={client} sessionId={sessionId} /> :
+      {!open ? null : sessionId ? <ComputerLiveView client={client} sessionId={sessionId} /> :
         <div className="browser-stage-note"><p role="status">Open a chat to view its desktop.</p></div>}
     </div>
   </BrowserDialog>;

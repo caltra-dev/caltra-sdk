@@ -613,7 +613,9 @@
 .caltra-computer-live-view .caltra-computer-notice {
   position: relative;
   display: grid;
-  place-items: center;
+  place-content: center;
+  justify-items: center;
+  gap: .75rem;
   height: 100%;
   overflow: auto;
   padding: 1rem;
@@ -622,4 +624,4 @@
   color: var(--muted-foreground);
   font-size: .875rem;
 }
-.caltra-computer-live-view .caltra-computer-notice[role="alert"] { color: var(--destructive); }
+.caltra-computer-live-view .caltra-computer-notice [role="alert"] { color: var(--destructive); }

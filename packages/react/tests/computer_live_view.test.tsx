@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { CaltraApiError, type CaltraClient } from "@caltra/client";
+import { StrictMode } from "react";
 import { afterEach, expect, it, vi } from "vitest";
 import { ComputerLiveView } from "../src/ui/computer_live_view.js";
 
@@ -50,153 +51,153 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
-it("only reads the selected chat on mount and never starts a disabled, idle or already controlled computer", async () => {
+
+it("automatically starts an idle VM once in StrictMode and accepts typing without a snapshot or second click", async () => {
   const { client, desktops } = setup();
-  desktops.status.mockResolvedValueOnce({ enabled: false }).mockResolvedValueOnce({ enabled: true, ready: false })
-    .mockResolvedValueOnce({ enabled: true, ready: true, controlled: true });
-  const { rerender } = render(<ComputerLiveView client={client} sessionId="a" labels={{ unavailable: "Off" }} />);
-  await screen.findByText("Off");
-  expect(screen.queryByRole("button", { name: "Take over" })).toBeNull();
-  rerender(<ComputerLiveView client={client} sessionId="b" />);
-  await screen.findByRole("button", { name: "Take over" });
-  rerender(<ComputerLiveView client={client} sessionId="c" />);
-  await screen.findByText(/desktop is busy/i);
-  expect(desktops.status.mock.calls).toEqual([["a"], ["b"], ["c"]]);
+  desktops.status.mockResolvedValue({ enabled: true, ready: false, controlled: false });
+  const view = render(<StrictMode><ComputerLiveView client={client} sessionId="chat" /></StrictMode>);
+  await screen.findByRole("textbox");
+  expect(desktops.status).toHaveBeenCalledOnce();
+  expect(desktops.takeover.mock.calls).toEqual([["chat"]]);
   expect(desktops.screenshot).not.toHaveBeenCalled();
-  expect(desktops.takeover).not.toHaveBeenCalled();
-  expect(socket.open).not.toHaveBeenCalled();
+  expect(socket.open).toHaveBeenCalledWith("wss://app.caltra.dev/desktop-relay", { wsProtocols: ["binary", "grant.sdk-opaque"] });
+  expect(screen.queryByRole("img")).toBeNull();
+  fireEvent.change(screen.getByRole("textbox"), { target: { value: "A" } });
+  fireEvent.click(screen.getByRole("button", { name: "Type" }));
+  expect(socket.sendKey).toHaveBeenCalledWith(65, "");
+  view.unmount();
+  expect(socket.stop).toHaveBeenCalledOnce();
+  expect(desktops.release).toHaveBeenCalledWith("chat", lease.leaseId);
 });
 
 it.each([403, 404])("offers a safe disabled state when access is denied (%i)", async status => {
   const { client, desktops } = setup();
   desktops.status.mockRejectedValueOnce(await CaltraApiError.fromResponse(new Response(null, { status })));
-  render(<ComputerLiveView client={client} sessionId="chat" labels={{ unavailable: "Unavailable" }} />);
-  await screen.findByText("Unavailable");
-  expect(screen.queryByRole("button", { name: "Take over" })).toBeNull();
+  render(<ComputerLiveView client={client} sessionId="chat" labels={{ unavailable: "Off" }} />);
+  await screen.findByText("Off");
+  expect(desktops.takeover).not.toHaveBeenCalled();
   expect(desktops.screenshot).not.toHaveBeenCalled();
 });
 
-it("shows a snapshot, sends the one-time grant only as a subprotocol, renews and stops before handing back", async () => {
+it("never opens a disabled desktop or overrides another controller after a bounded wait", async () => {
   const { client, desktops } = setup();
-  const view = render(<ComputerLiveView client={client} sessionId="chat" />);
-  expect((await screen.findByRole("img") as HTMLImageElement).src).toBe("data:image/png;base64,aW1hZ2U=");
-  expect(desktops.screenshot).toHaveBeenCalledWith("chat");
-  expect(desktops.takeover).not.toHaveBeenCalled();
+  desktops.status.mockResolvedValueOnce({ enabled: false }).mockResolvedValue({ enabled: true, controlled: true });
+  const view = render(<ComputerLiveView client={client} sessionId="off" labels={{ unavailable: "Off" }} />);
+  await screen.findByText("Off");
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-  await act(async () => {
-    fireEvent.click(screen.getByRole("button", { name: "Take over" }));
-    await vi.dynamicImportSettled();
-  });
-  const back = screen.getByRole("button", { name: "Hand back" });
-  expect(socket.open).toHaveBeenCalledWith("wss://app.caltra.dev/desktop-relay", { wsProtocols: ["binary", "grant.sdk-opaque"] });
-  expect(screen.queryByRole("img")).toBeNull();
-  await act(async () => vi.advanceTimersByTimeAsync(15_000));
-  expect(desktops.renew).toHaveBeenCalledWith("chat", lease.leaseId);
-  fireEvent.change(screen.getByRole("textbox"), { target: { value: "A" } });
-  fireEvent.click(screen.getByRole("button", { name: "Type" }));
-  expect(socket.sendKey).toHaveBeenCalledWith(65, "");
-  await act(async () => { fireEvent.click(back); });
-  expect(socket.stop).toHaveBeenCalledTimes(1);
-  expect(desktops.release).toHaveBeenCalledWith("chat", lease.leaseId);
-  expect(desktops.screenshot).toHaveBeenCalledTimes(1);
-  await act(async () => vi.advanceTimersByTimeAsync(5_200));
-  expect(desktops.screenshot).toHaveBeenCalledTimes(2);
-  view.unmount();
-  await act(async () => vi.advanceTimersByTimeAsync(45_000));
-  expect(desktops.renew).toHaveBeenCalledTimes(1);
-  expect(desktops.release).toHaveBeenCalledTimes(1);
+  await act(async () => { view.rerender(<ComputerLiveView client={client} sessionId="busy" />); });
+  await act(async () => vi.advanceTimersByTimeAsync(60_000));
+  expect(screen.getByRole("status").textContent).toMatch(/desktop is busy/i);
+  expect(desktops.status.mock.calls).toEqual([["off"], ["busy"], ["busy"]]);
+  expect(desktops.takeover).not.toHaveBeenCalled();
+  expect(socket.open).not.toHaveBeenCalled();
 });
 
-it("returns late grants to their original chat without opening a socket", async () => {
+it("rechecks once after a quick reopen and connects when the previous viewer has drained", async () => {
   const { client, desktops } = setup();
-  let resolve!: (lease: unknown) => void;
+  desktops.status.mockResolvedValueOnce({ enabled: true, controlled: true });
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  await act(async () => { render(<ComputerLiveView client={client} sessionId="chat" />); });
+  expect(desktops.takeover).not.toHaveBeenCalled();
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(5_200);
+    await vi.dynamicImportSettled();
+  });
+  expect(screen.getByRole("textbox")).toBeTruthy();
+  expect(desktops.status).toHaveBeenCalledTimes(2);
+  expect(desktops.takeover).toHaveBeenCalledOnce();
+});
+
+it("does not reserve a VM if the view closes while checking availability", async () => {
+  const { client, desktops } = setup();
+  let resolve!: (value: unknown) => void;
+  desktops.status.mockReturnValueOnce(new Promise(value => { resolve = value; }));
+  const view = render(<ComputerLiveView client={client} sessionId="chat" />);
+  await waitFor(() => expect(desktops.status).toHaveBeenCalled());
+  view.unmount();
+  await act(async () => resolve({ enabled: true, controlled: false, ready: true }));
+  expect(desktops.takeover).not.toHaveBeenCalled();
+  expect(socket.open).not.toHaveBeenCalled();
+});
+
+it("releases a late grant against the original chat after close without opening a socket", async () => {
+  const { client, desktops } = setup();
+  let resolve!: (grant: unknown) => void;
   desktops.takeover.mockReturnValueOnce(new Promise(value => { resolve = value; }));
   const view = render(<ComputerLiveView client={client} sessionId="old" />);
-  fireEvent.click(await screen.findByRole("button", { name: "Take over" }));
   await waitFor(() => expect(desktops.takeover).toHaveBeenCalledWith("old"));
-  view.rerender(<ComputerLiveView client={client} sessionId="new" />);
+  view.unmount();
   await act(async () => resolve(lease));
   expect(desktops.release).toHaveBeenCalledWith("old", lease.leaseId);
   expect(socket.open).not.toHaveBeenCalled();
-  expect(desktops.screenshot).toHaveBeenLastCalledWith("new");
 });
 
-it("rejects off-origin endpoints and releases the unused lease before retry", async () => {
+it("rejects off-origin endpoints and releases the unused lease before explicit retry", async () => {
   const { client, desktops } = setup();
   desktops.takeover.mockResolvedValueOnce({ ...lease, relayOrigin: "https://app.caltra.dev.other.example" });
   render(<ComputerLiveView client={client} sessionId="chat" />);
-  fireEvent.click(await screen.findByRole("button", { name: "Take over" }));
   await screen.findByRole("alert");
   expect(desktops.release).toHaveBeenCalledWith("chat", lease.leaseId);
   expect(socket.open).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+  await screen.findByRole("textbox");
+  expect(socket.open).toHaveBeenCalledOnce();
 });
 
-it("stops input on renewal denial and releases on session change", async () => {
+it("renews only while active, stops on revocation and connects to the newly selected session", async () => {
   const { client, desktops } = setup();
   desktops.renew.mockRejectedValueOnce(new Error("revoked"));
-  const view = render(<ComputerLiveView client={client} sessionId="chat" />);
-  const button = await screen.findByRole("button", { name: "Take over" });
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-  await act(async () => { fireEvent.click(button); await vi.dynamicImportSettled(); });
+  let view!: ReturnType<typeof render>;
+  await act(async () => {
+    view = render(<ComputerLiveView client={client} sessionId="chat" />);
+  });
+  await act(async () => { await vi.dynamicImportSettled(); });
   await act(async () => vi.advanceTimersByTimeAsync(15_000));
   expect(screen.getByRole("alert")).toBeTruthy();
+  expect(desktops.renew).toHaveBeenCalledWith("chat", lease.leaseId);
   expect(desktops.release).toHaveBeenCalledWith("chat", lease.leaseId);
   expect(socket.stop).toHaveBeenCalledTimes(1);
   vi.useRealTimers();
   view.rerender(<ComputerLiveView client={client} sessionId="new" />);
-  fireEvent.click(await screen.findByRole("button", { name: "Take over" }));
   await screen.findByRole("textbox");
   view.unmount();
   expect(desktops.release).toHaveBeenCalledWith("new", lease.leaseId);
   expect(socket.stop).toHaveBeenCalledTimes(2);
 });
 
-it("clears the snapshot synchronously and stays signed out until an explicit refresh", async () => {
+it("retains input across tab switches, but releases and disconnects on pagehide", async () => {
   const { client, desktops } = setup();
   render(<ComputerLiveView client={client} sessionId="chat" />);
-  await screen.findByRole("img");
-  act(() => { void client.invalidateToken(); });
-  expect(screen.queryByRole("img")).toBeNull();
-  expect(screen.queryByRole("button", { name: "Take over" })).toBeNull();
+  await screen.findByRole("textbox");
+  const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
+  fireEvent(document, new Event("visibilitychange"));
+  hidden.mockRestore();
+  expect(socket.stop).not.toHaveBeenCalled();
   fireEvent(window, new PageTransitionEvent("pagehide", { persisted: true }));
-  fireEvent(window, new PageTransitionEvent("pageshow", { persisted: true }));
-  expect(desktops.status).toHaveBeenCalledTimes(1);
-  fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
-  await screen.findByRole("img");
-  expect(desktops.status).toHaveBeenCalledTimes(2);
+  expect(socket.stop).toHaveBeenCalledOnce();
+  expect(desktops.release).toHaveBeenCalledWith("chat", lease.leaseId);
+  expect(screen.queryByRole("textbox")).toBeNull();
 });
 
-it("discards a snapshot returned after invalidation even if the same chat is refreshed", async () => {
-  const { client, desktops } = setup();
-  let resolve!: (image: unknown) => void;
-  desktops.screenshot.mockReturnValueOnce(new Promise(value => { resolve = value; }));
-  render(<ComputerLiveView client={client} sessionId="chat" />);
-  await waitFor(() => expect(desktops.screenshot).toHaveBeenCalledOnce());
-  act(() => { void client.invalidateToken(); });
-  desktops.status.mockResolvedValueOnce({ enabled: false });
-  fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
-  await act(async () => resolve({ screenshotBase64: "cHJpdmF0ZQ==" }));
-  expect(screen.queryByRole("img")).toBeNull();
-  expect(screen.queryByRole("button", { name: "Take over" })).toBeNull();
-});
-
-it("disconnects immediately on logout without refreshing credentials to release or renew", async () => {
+it("disconnects immediately on logout without refreshing credentials to release, renew or reconnect", async () => {
   const { client, desktops } = setup();
   const view = render(<ComputerLiveView client={client} sessionId="chat" />);
-  const button = await screen.findByRole("button", { name: "Take over" });
-  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-  await act(async () => { fireEvent.click(button); await vi.dynamicImportSettled(); });
+  await screen.findByRole("textbox");
   expect(view.container.querySelector("canvas")).toBeTruthy();
   fireEvent.change(screen.getByRole("textbox"), { target: { value: "private input" } });
   act(() => { void client.invalidateToken(); });
   expect(socket.stop).toHaveBeenCalledTimes(1);
   expect(view.container.querySelector("canvas")).toBeNull();
   expect(screen.queryByRole("textbox")).toBeNull();
-  view.unmount();
-  await act(async () => vi.advanceTimersByTimeAsync(60_000));
+  fireEvent(window, new PageTransitionEvent("pagehide", { persisted: true }));
+  fireEvent(window, new PageTransitionEvent("pageshow", { persisted: true }));
   expect(desktops.release).not.toHaveBeenCalled();
   expect(desktops.renew).not.toHaveBeenCalled();
   expect(desktops.status).toHaveBeenCalledTimes(1);
+  fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+  await screen.findByRole("textbox");
+  expect(desktops.status).toHaveBeenCalledTimes(2);
 });
 
 it("never opens or releases a previous identity’s late grant", async () => {
@@ -204,13 +205,11 @@ it("never opens or releases a previous identity’s late grant", async () => {
   let resolve!: (grant: unknown) => void;
   desktops.takeover.mockReturnValueOnce(new Promise(value => { resolve = value; }));
   render(<ComputerLiveView client={client} sessionId="chat" />);
-  fireEvent.click(await screen.findByRole("button", { name: "Take over" }));
   await waitFor(() => expect(desktops.takeover).toHaveBeenCalled());
   act(() => { void client.invalidateToken(); });
+  desktops.status.mockResolvedValueOnce({ enabled: false });
   fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
-  await screen.findByRole("img");
   await act(async () => resolve(lease));
   expect(socket.open).not.toHaveBeenCalled();
   expect(desktops.release).not.toHaveBeenCalled();
-  expect(screen.getByRole("img")).toBeTruthy();
 });

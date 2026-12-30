@@ -13,14 +13,16 @@ import { ComputerLiveView } from "@caltra/react/ui";
 
 export function SessionDesktop({ client, sessionId }: { client: CaltraClient; sessionId: string }) {
   return <section style={{ height: "80dvh" }}>
-    <ComputerLiveView client={client} sessionId={sessionId} labels={{ takeOver: "Take control" }} />
+    <ComputerLiveView client={client} sessionId={sessionId} labels={{ refresh: "Retry" }} />
   </section>;
 }
 ```
 
-Opening checks availability and shows a snapshot if the session already has a desktop. **Refresh** requests a new snapshot. Only the session owner can interact, and the hosted agent needs **Sandbox / VM** enabled. **Take over** starts or resumes the private desktop and pauses agent input. Click or tap the desktop, or enter text in the toolbar and choose **Type**. **Hand back** ends input and releases control. Changing the session or client, unmounting the component, or leaving the page also disconnects. Calling `client.invalidateToken()` immediately detaches the viewer and clears its snapshot. The user must choose **Refresh** before the component requests access again. The server expires abandoned leases.
+Mount the viewer when the user opens a desktop and unmount it when they close it. Opening starts or resumes the private session VM and connects with keyboard and pointer input enabled. Only the session owner can interact, and the hosted agent needs **Sandbox / VM** enabled. Click or tap the desktop, or enter text in the toolbar and choose **Type**. While connected, the agent’s desktop actions are blocked. A quick reopen may wait briefly for the previous connection to close.
 
-The viewer loads noVNC on demand. Allow WebSocket connections to the Caltra relay (`wss://app.caltra.dev` in production) in your Content Security Policy and allow inline PNG snapshots under `img-src data:`. Register the embedding site’s exact HTTPS origin with the environment. Keep the grant and lease out of application logs. Customize styling with `className` and translate controls, feedback and accessible names with `labels` (`Partial<ComputerLiveViewLabels>`).
+Changing the session or client, unmounting the component, or leaving the page disconnects and releases the input lease. Calling `client.invalidateToken()` immediately disconnects locally and lets the server expire the lease to avoid obtaining new credentials. Use **Refresh** to retry after an error, restoring a cached page or an identity reset.
+
+The viewer loads noVNC on demand. Allow WebSocket connections to the Caltra relay (`wss://app.caltra.dev` in production) in your Content Security Policy. Register the embedding site’s exact HTTPS origin with the environment. Keep the grant and lease out of application logs. Customize styling with `className` and translate controls, feedback and accessible names with `labels` (`Partial<ComputerLiveViewLabels>`).
 
 ## Styled chat
 
