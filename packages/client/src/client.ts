@@ -8,6 +8,7 @@ import { CaltraSessionRuntime, type CaltraSessionRuntimeOptions } from "./sessio
 import { CaltraAgentsClient } from "./agents.js";
 import { z } from "zod";
 import { CaltraApiError, CaltraMessageNotSentError } from "./error.js";
+import { ToolEvents, ToolSchema, type CaltraToolConnection, type CaltraToolSummaryEvent, type CaltraToolDetailEvent } from "./tool_events.js";
 import { CaltraSessionEventConnection } from "./event_connection.js";
 import { CaltraClientTokenProvider } from "./token_provider.js";
 import { SessionHistoryCache } from "./session_history_cache.js";
@@ -63,9 +64,6 @@ const SessionSchema = z.object({
   updated_at: z.string(),
 }).strict();
 
-const ToolSchema = z.object({ id: z.string(), name: z.string(), arguments: z.record(z.string(), z.unknown()).optional(),
-  status: z.enum(["running", "completed", "failed", "cancelled"]), result: z.unknown().optional() }).strict();
-
 const MessageSchema = z.object({
   attachments: z.array(z.object({ id: z.string().uuid(), name: z.string(), media_type: z.string(), size_bytes: z.number().int() }).strict()).optional(),
   created_at: z.string(),
@@ -110,6 +108,20 @@ export class CaltraClient {
   private readonly fetchImplementation: typeof fetch;
   private readonly tokenProvider: CaltraClientTokenProvider;
   private countHistoryUnsupported = false;
+  private unkeyedAccess?: AbortController;
+
+  /** Unkeyed providers cannot share transcripts, but still revoke an individual runtime's retained reads. */
+  get sessionAccessSignal(): AbortSignal | undefined {
+    return this.unkeyedAccess?.signal;
+  }
+
+  private revokeSessionAccess() {
+    SessionHistoryCache.forClient(this)?.clear();
+    const previous = this.unkeyedAccess;
+    if (!previous) return;
+    this.unkeyedAccess = new AbortController();
+    previous.abort();
+  }
 
   constructor(options: CaltraClientOptions) {
     this.apiUrl = (options.apiUrl ?? "https://api.caltra.dev").replace(/\/+$/, "");
@@ -124,7 +136,7 @@ export class CaltraClient {
       () => SessionHistoryCache.forClient(this)?.syncIdentity(),
       changed => {
         const history = SessionHistoryCache.forClient(this);
-        if (changed) history?.clear();
+        if (changed) this.revokeSessionAccess();
         else if (!auth) history?.forgetTranscripts();
       },
     );
@@ -132,6 +144,8 @@ export class CaltraClient {
     if (!auth || auth.getSessionKey) {
       new SessionHistoryCache(this, auth ? () => auth.getSessionKey!() : undefined,
         identity => this.tokenProvider.hasCurrentToken(identity));
+    } else {
+      this.unkeyedAccess = new AbortController();
     }
     this.agents = new CaltraAgentsClient(this);
     this.sessions = new CaltraSessionsClient(this);
@@ -257,11 +271,37 @@ export class CaltraClient {
   }
 
   /** Loads one call's arguments/result without executing or retrying the tool. */
-  async getSessionToolDetails(sessionId: string, messageId: string, toolCallId: string) {
+  async getSessionToolDetails(sessionId: string, messageId: string, toolCallId: string, signal?: AbortSignal) {
     return await this.request(
       `/sessions/${encodeURIComponent(sessionId)}/messages/${encodeURIComponent(messageId)}/tools/${encodeURIComponent(toolCallId)}`,
-      ToolSchema.required({ arguments: true }), { method: "GET" },
+      ToolSchema.required({ arguments: true }), { method: "GET", signal },
     );
+  }
+
+  /** The first snapshot includes all persisted summaries for the requested turn. */
+  async openSessionToolSummaryEvents(sessionId: string, turnId: string, options: { signal?: AbortSignal } = {}):
+    Promise<CaltraToolConnection<CaltraToolSummaryEvent>> {
+    const path = `/sessions/${encodeURIComponent(sessionId)}/turns/${encodeURIComponent(turnId)}/tools/events`;
+    return ToolEvents.summaries(await this.openToolEvents(path, options.signal), sessionId, turnId);
+  }
+
+  /** Sends full arguments and output only for the inspected call. */
+  async openSessionToolDetailEvents(sessionId: string, messageId: string, toolId: string, options: { signal?: AbortSignal } = {}):
+    Promise<CaltraToolConnection<CaltraToolDetailEvent>> {
+    const path = `/sessions/${encodeURIComponent(sessionId)}/messages/${encodeURIComponent(messageId)}/tools/${encodeURIComponent(toolId)}/events`;
+    return ToolEvents.details(await this.openToolEvents(path, options.signal), sessionId, messageId, toolId);
+  }
+
+  private async openToolEvents(path: string, signal?: AbortSignal) {
+    const response = await this.fetchImplementation(this.url(path), {
+      method: "GET", signal, headers: await this.headers({ accept: "text/event-stream" }),
+    });
+    if (!response.ok) throw await CaltraApiError.fromResponse(response);
+    if (!response.headers.get("content-type")?.includes("text/event-stream")) {
+      await response.body?.cancel();
+      throw new Error("Caltra did not return a tool event stream.");
+    }
+    return response;
   }
 
   /** Retrieves only displayable reasoning with a stream watermark for race-free reconciliation. */
@@ -476,7 +516,7 @@ export class CaltraClient {
 
   async invalidateToken(): Promise<void> {
     this.tokenProvider.invalidate();
-    SessionHistoryCache.forClient(this)?.clear();
+    this.revokeSessionAccess();
   }
 
   /** Reads the current runtime's dictation setting for an authorized session. */

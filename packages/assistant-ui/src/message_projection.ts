@@ -269,7 +269,7 @@ export class MessageProjection {
       const details = message.turn_activity?.details;
       const reasoning = details ? details.reasoning.length > 0 : message.reasoning !== undefined;
       const commentary = message.turn_activity?.commentary ?? "";
-      const tools = MessageProjection.tools(message, questionParts, details?.tools, live);
+      const tools = MessageProjection.tools(message, questionParts, details?.tools, true);
       return reasoning || commentary || tools ? [{ messageId: message.id, reasoning, commentary, tools,
         ...(details ? { reasoningParts: details.reasoning } : {}) }] : [];
     });
@@ -280,11 +280,13 @@ export class MessageProjection {
       : undefined;
   }
 
-  private static tools(message: CaltraSessionMessage, questionParts?: boolean, resolved?: readonly CaltraToolCall[], live = false): CountedToolMessage | undefined {
+  private static tools(message: CaltraSessionMessage, questionParts?: boolean, resolved?: readonly CaltraToolCall[], activity = false): CountedToolMessage | undefined {
     const tools = (resolved ?? message.tool_calls ?? []).filter(tool => !(questionParts && tool.name === "ask_user_questions"));
+    // A count after a model step only describes cardinality. Keep any calls
+    // learned from tool.started available to the disclosure across that read.
     const pendingCount = resolved ? 0 : message.tool_call_count ?? 0;
     const count = Math.max(pendingCount, tools.length);
     return count ? { messageId: message.id, count, status: message.status,
-      ...(!pendingCount || (live && tools.length) ? { toolCalls: tools } : {}) } : undefined;
+      ...(!pendingCount || (activity && tools.length) ? { toolCalls: tools } : {}) } : undefined;
   }
 }

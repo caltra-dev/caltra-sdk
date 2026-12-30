@@ -98,8 +98,8 @@ function TurnActivityContent({ activity, session, labels, open, showReasoning }:
   showReasoning: boolean;
 }) {
   const steps = open ? activity.steps : [];
-  const tools = steps.flatMap(step => step.tools ? [step.tools] : []);
-  const summaries = useCountedToolSummaries(tools, activity.id, session, open);
+  const tools = useMemo(() => activity.steps.flatMap(step => step.tools ? [step.tools] : []), [activity.steps]);
+  const summaries = useCountedToolSummaries(tools, activity.id, session, open, !!activity.live);
 
   return <>
     {steps.map(step => <div key={step.messageId} className="space-y-2">
@@ -111,8 +111,8 @@ function TurnActivityContent({ activity, session, labels, open, showReasoning }:
       {step.commentary && <ActivityMarkdown text={step.commentary} />}
       {step.tools && <CountedToolRows messages={[step.tools]} summaries={summaries.summaries} session={session} labels={labels} />}
     </div>)}
-    {!activity.live && summaries.loading && <DetailsLoading label={labels.toolDetailsLoading} />}
-    {!activity.live && open && summaries.failed && <div role="alert">{labels.toolDetailsFailed} <button type="button" onClick={summaries.retry}>{labels.retry}</button></div>}
+    {!activity.live && open && summaries.loading && <DetailsLoading label={labels.toolDetailsLoading} />}
+    {open && summaries.failed && <div role="alert">{labels.toolDetailsFailed} <button type="button" onClick={summaries.retry}>{labels.retry}</button></div>}
   </>;
 }
 

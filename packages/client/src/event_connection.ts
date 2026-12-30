@@ -1,5 +1,6 @@
 import { LivePhotoCommandSchema } from "./live_photo_capture.js";
-import { createParser, type EventSourceMessage } from "eventsource-parser";
+import { EventConnection } from "./stream.js";
+import type { EventSourceMessage } from "eventsource-parser";
 import { z } from "zod";
 import type { CaltraSessionEvent } from "./types.js";
 
@@ -14,100 +15,20 @@ const DeltaDataSchema = EventDataSchema.extend({ delta: z.string(), phase: z.lit
 const SessionUpdatedDataSchema = z.object({ session_id: z.string().uuid() }).strict();
 
 /** Converts one authenticated fetch response into validated Caltra lifecycle events. */
-export class CaltraSessionEventConnection implements AsyncIterable<CaltraSessionEvent> {
+export class CaltraSessionEventConnection extends EventConnection<CaltraSessionEvent> {
   /** The API can serve an initial chat snapshot on this stream's server version. */
   readonly supportsBootstrap: boolean;
   readonly supportsPhotoCommands: boolean;
-  private readonly events: CaltraSessionEvent[] = [];
-  private readonly waiters: Array<{
-    reject: (reason: unknown) => void;
-    resolve: (value: IteratorResult<CaltraSessionEvent>) => void;
-  }> = [];
-  private error: unknown;
-  private finished = false;
-  private readonly reader: ReadableStreamDefaultReader<Uint8Array>;
-  private silenceTimer?: ReturnType<typeof setTimeout>;
+  readonly supportsToolStreams: boolean;
 
   constructor(response: Response) {
-    if (!response.body) throw new Error("Caltra's event response does not contain a body.");
+    super(response);
+    this.supportsToolStreams = response.headers.get("x-caltra-tool-streams") === "1";
     this.supportsPhotoCommands = response.headers.get("x-caltra-live-photo-commands") === "1";
     this.supportsBootstrap = response.headers.get("x-caltra-session-bootstrap") === "1";
-    this.reader = response.body.getReader();
-    void this.read();
   }
 
-  [Symbol.asyncIterator](): AsyncIterator<CaltraSessionEvent> {
-    return {
-      next: async () => await this.next(),
-      return: async () => {
-        await this.close();
-        return { done: true, value: undefined };
-      },
-    };
-  }
-
-  async close(): Promise<void> {
-    if (this.finished) return;
-    this.finished = true;
-    clearTimeout(this.silenceTimer);
-    this.resolveWaiters();
-    await this.reader.cancel();
-  }
-
-  private resetDeadline(): void {
-    // Three missed 15-second heartbeats. SSE comments count before parsing.
-    clearTimeout(this.silenceTimer);
-    this.silenceTimer = setTimeout(() => {
-      this.fail(new Error("Caltra event stream timed out after 45 seconds without data."));
-    }, 45_000);
-    if (typeof this.silenceTimer === "object") this.silenceTimer.unref?.();
-  }
-
-  private fail(error: unknown): void {
-    if (this.finished) return;
-    this.finished = true;
-    this.error = error;
-    clearTimeout(this.silenceTimer);
-    this.rejectWaiters(error);
-    // Let the runtime reconnect even if cancelling the stalled transport hangs.
-    void this.reader.cancel().catch(() => undefined);
-  }
-
-  private async next(): Promise<IteratorResult<CaltraSessionEvent>> {
-    const event = this.events.shift();
-    if (event) return { done: false, value: event };
-    if (this.error) throw this.error;
-    if (this.finished) return { done: true, value: undefined };
-    return await new Promise<IteratorResult<CaltraSessionEvent>>((resolve, reject) => {
-      this.waiters.push({ reject, resolve });
-    });
-  }
-
-  private async read(): Promise<void> {
-    const decoder = new TextDecoder();
-    const parser = createParser({
-      onEvent: (message) => this.push(this.parse(message)),
-    });
-    try {
-      this.resetDeadline();
-      while (!this.finished) {
-        const result = await this.reader.read();
-        if (this.finished) return;
-        if (result.done) break;
-        if (!result.value.byteLength) continue;
-        this.resetDeadline();
-        parser.feed(decoder.decode(result.value, { stream: true }));
-      }
-      parser.feed(decoder.decode());
-      this.finished = true;
-      clearTimeout(this.silenceTimer);
-      this.resolveWaiters();
-    } catch (error) {
-      this.fail(error);
-    }
-  }
-
-  private parse(message: EventSourceMessage): CaltraSessionEvent {
+  protected parse(message: EventSourceMessage): CaltraSessionEvent {
     const event = message.event;
     const value: unknown = JSON.parse(message.data);
     if (event === "session.live.photo.requested") {
@@ -141,17 +62,4 @@ export class CaltraSessionEventConnection implements AsyncIterable<CaltraSession
     throw new Error(`Unsupported Caltra session event: ${event ?? "unnamed"}`);
   }
 
-  private push(event: CaltraSessionEvent): void {
-    const waiter = this.waiters.shift();
-    if (waiter) waiter.resolve({ done: false, value: event });
-    else this.events.push(event);
-  }
-
-  private resolveWaiters(): void {
-    for (const waiter of this.waiters.splice(0)) waiter.resolve({ done: true, value: undefined });
-  }
-
-  private rejectWaiters(error: unknown): void {
-    for (const waiter of this.waiters.splice(0)) waiter.reject(error);
-  }
 }

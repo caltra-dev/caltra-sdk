@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
-import { CaltraSessionRuntime, type CaltraSessionEvent, type CaltraSessionMessage } from "@caltra/client";
+import { CaltraSessionRuntime, type CaltraSessionEvent, type CaltraSessionMessage,
+  type CaltraToolSummaryEvent, type CaltraToolDetailEvent } from "@caltra/client";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { CaltraChat } from "../src/ui/chat.js";
 
@@ -10,12 +11,12 @@ beforeAll(() => {
 });
 afterEach(cleanup);
 
-function eventChannel() {
-  const queue: CaltraSessionEvent[] = [];
+function eventChannel<Event = CaltraSessionEvent>() {
+  const queue: Event[] = [];
   let signal = Promise.withResolvers<void>();
   let closed = false;
   return {
-    push(event: CaltraSessionEvent) { queue.push(event); signal.resolve(); },
+    push(event: Event) { queue.push(event); signal.resolve(); },
     async *[Symbol.asyncIterator]() {
       while (!closed) {
         const event = queue.shift();
@@ -26,7 +27,7 @@ function eventChannel() {
         }
       }
     },
-    async close() { closed = true; signal.resolve(); },
+    close: vi.fn(async () => { closed = true; signal.resolve(); }),
   };
 }
 
@@ -124,7 +125,7 @@ describe("turn activity", () => {
       expect(client.getSessionToolDetails).not.toHaveBeenCalled();
       fireEvent.click(tool);
       await vi.waitFor(() => expect(client.getSessionToolDetails)
-        .toHaveBeenCalledExactlyOnceWith("activity-session", "analysis-step", "call"));
+        .toHaveBeenCalledExactlyOnceWith("activity-session", "analysis-step", "call", expect.any(AbortSignal)));
       expect(await screen.findByText("132", { exact: true })).toBeTruthy();
       expect(screen.getByText("The result is 132.")).toBeTruthy();
 
@@ -169,6 +170,64 @@ describe("turn activity", () => {
       expect(screen.getByText("Thinking")).toBeTruthy();
       expect(client.openSessionReasoningEvents).not.toHaveBeenCalled();
       expect(client.getSessionReasoning).not.toHaveBeenCalled();
+    } finally { await runtime.stop(); }
+  });
+
+  it("releases hidden and collapsed tool streams independently on a shared runtime", async () => {
+    const { client, runtime, events } = fixture(true);
+    const summaries = eventChannel<CaltraToolSummaryEvent>();
+    const details = eventChannel<CaltraToolDetailEvent>();
+    const resumedSummaries = eventChannel<CaltraToolSummaryEvent>();
+    const resumedDetails = eventChannel<CaltraToolDetailEvent>();
+    const openSessionToolSummaryEvents = vi.fn().mockResolvedValueOnce(summaries).mockResolvedValueOnce(resumedSummaries);
+    const openSessionToolDetailEvents = vi.fn().mockResolvedValueOnce(details).mockResolvedValueOnce(resumedDetails);
+    Object.assign(client, { openSessionToolSummaryEvents, openSessionToolDetailEvents });
+    await runtime.start();
+    try {
+      const chat = render(<CaltraChat runtime={runtime} reasoningDisplay="hidden" />);
+      const data = { session_id: "activity-session", turn_id: "turn", message_id: "analysis-step" };
+      await act(async () => {
+        events.push({ event: "message.started", id: "step", data: { ...data, turn_activity: true } });
+        for (const id of ["one", "two"]) events.push({ event: "tool.started", id,
+          data: { ...data, tool_call_id: id, tool_name: "demo." + id } });
+      });
+      const first = await screen.findByRole("button", { name: /demo\.one/ });
+      expect(openSessionToolSummaryEvents).toHaveBeenCalledExactlyOnceWith(data.session_id, data.turn_id,
+        expect.objectContaining({ signal: expect.any(AbortSignal) }));
+      expect(openSessionToolDetailEvents).not.toHaveBeenCalled();
+      fireEvent.click(first);
+      expect(openSessionToolDetailEvents).toHaveBeenCalledExactlyOnceWith(data.session_id, data.message_id, "one",
+        expect.objectContaining({ signal: expect.any(AbortSignal) }));
+      await act(async () => details.push({ id: "arguments", event: "tool.details", data: {
+        session_id: data.session_id, message_id: data.message_id,
+        tool_call: { id: "one", name: "demo.one", status: "running", arguments: { path: "initial-folder" } },
+      } }));
+      expect(await screen.findByText(/initial-folder/)).toBeTruthy();
+      await act(async () => chat.rerender(<CaltraChat runtime={runtime} hidden reasoningDisplay="hidden" />));
+      expect(summaries.close).toHaveBeenCalledOnce();
+      expect(details.close).toHaveBeenCalledOnce();
+      expect(events.close).not.toHaveBeenCalled();
+      chat.rerender(<CaltraChat runtime={runtime} reasoningDisplay="hidden" />);
+      expect(screen.getByRole("button", { name: /demo\.one/ })).toBe(first);
+      expect(first.getAttribute("aria-expanded")).toBe("true");
+      expect(await screen.findByText(/initial-folder/)).toBeTruthy();
+      expect(openSessionToolSummaryEvents).toHaveBeenCalledTimes(2);
+      expect(openSessionToolDetailEvents).toHaveBeenCalledTimes(2);
+      // Detail settlement can precede the summary snapshot. The trigger must
+      // retain its terminal status even when it loses the detail subscription.
+      await act(async () => resumedDetails.push({ id: "final", event: "tool.details", data: {
+        session_id: data.session_id, message_id: data.message_id,
+        tool_call: { id: "one", name: "demo.one", status: "completed", arguments: { path: "initial-folder" }, result: "opened" },
+      } }));
+      expect(await screen.findByText("opened")).toBeTruthy();
+      await act(async () => fireEvent.click(first));
+      expect(screen.getByRole("button", { name: "Used tool: demo.one" })).toBe(first);
+      expect(resumedDetails.close).toHaveBeenCalledOnce();
+      expect(resumedSummaries.close).not.toHaveBeenCalled();
+      await act(async () => chat.unmount());
+      expect(resumedSummaries.close).toHaveBeenCalledOnce();
+      expect(events.close).not.toHaveBeenCalled();
+      expect(client.getSessionToolDetails).not.toHaveBeenCalled();
     } finally { await runtime.stop(); }
   });
 

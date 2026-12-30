@@ -2,10 +2,16 @@
 
 import type { ToolCallMessagePartProps } from "@assistant-ui/react";
 import type { CaltraSessionRuntime, CaltraToolCall } from "@caltra/client";
-import { useEffect, useState } from "react";
+import { createContext, useContext, useMemo, useState, useSyncExternalStore } from "react";
 import { ToolFallback } from "./upstream/components/assistant-ui/elements/tool-fallback.aui.js";
 import type { CaltraChatLabels } from "./labels.js";
 import { DetailsLoading } from "./details_loading.js";
+
+// A hidden chat keeps disclosure state mounted but releases its resource leases.
+export const ToolResourcesVisible = createContext(true);
+
+const inactive = () => () => {};
+const emptySnapshot = () => null;
 
 type LazyToolProps = Pick<ToolCallMessagePartProps, "toolName" | "toolCallId" | "status"> & {
   session: CaltraSessionRuntime; messageId: string; lifecycle?: CaltraToolCall["status"]; labels: CaltraChatLabels;
@@ -13,38 +19,37 @@ type LazyToolProps = Pick<ToolCallMessagePartProps, "toolName" | "toolCallId" | 
 
 /** Adds read-on-expand behavior using upstream parts without changing assistant-ui's implementation. */
 export function LazyTool(props: LazyToolProps) {
-  const [open, setOpen] = useState(false);
-  return <ToolFallback.Root open={open} onOpenChange={setOpen}>
-    <ToolFallback.Trigger toolName={props.toolName} status={props.status} />
+  const [open, setOpen] = useState<boolean>();
+  const visible = useContext(ToolResourcesVisible);
+  const { session, messageId, toolCallId, lifecycle, labels } = props;
+  // Keep the terminal snapshot available to the trigger after collapse.
+  const inspected = open !== undefined;
+  const resource = useMemo(() => inspected ? session.toolDetail(messageId, toolCallId, lifecycle) : null,
+    [inspected, session, messageId, toolCallId, lifecycle]);
+  const snapshot = resource?.getSnapshot ?? emptySnapshot;
+  const state = useSyncExternalStore(visible && open && resource ? resource.subscribe : inactive, snapshot, snapshot);
+  const details = state?.details;
+  // The detail stream can deliver its final result before the enclosing summary.
+  const status = details && details.status !== "running" ? toolStatus(details.status) : props.status;
+  return <ToolFallback.Root open={!!open} onOpenChange={setOpen}>
+    <ToolFallback.Trigger toolName={props.toolName} status={status} />
     <ToolFallback.Content>
-      {open && <ToolDetails key={JSON.stringify([props.messageId, props.toolCallId, props.lifecycle])} {...props} />}
+      {open && visible && <>
+        <ToolFallback.Error status={status} />
+        {details && <>
+          <ToolFallback.Args argsText={JSON.stringify(details.arguments)} />
+          <ToolFallback.Result result={details.result} />
+        </>}
+        {state?.error && <div role="alert">{labels.toolDetailsFailed} <button type="button" onClick={resource?.retry}>{labels.retry}</button></div>}
+        {!details && !state?.error && <DetailsLoading label={labels.toolDetailsLoading} />}
+      </>}
     </ToolFallback.Content>
   </ToolFallback.Root>;
 }
 
-function ToolDetails({ session, messageId, toolCallId, lifecycle, status, labels }: LazyToolProps) {
-  const [attempt, setAttempt] = useState(0);
-  const [state, setState] = useState<{ details?: CaltraToolCall; error?: boolean }>({});
-  const cached = session.getCachedToolDetails(messageId, toolCallId, lifecycle);
-  useEffect(() => {
-    if (cached) return;
-    let active = true;
-    setState({});
-    void session.getToolDetails(messageId, toolCallId, lifecycle).then(
-      details => { if (active) setState({ details }); },
-      () => { if (active) setState({ error: true }); },
-    );
-    return () => { active = false; };
-  }, [cached, session, messageId, toolCallId, lifecycle, attempt]);
-
-  const details = cached ?? state.details;
-  return <>
-    <ToolFallback.Error status={status} />
-    {details ? <>
-      <ToolFallback.Args argsText={JSON.stringify(details.arguments)} />
-      <ToolFallback.Result result={details.result} />
-    </> : state.error
-      ? <div role="alert">{labels.toolDetailsFailed} <button type="button" onClick={() => setAttempt(value => value + 1)}>{labels.retry}</button></div>
-      : <DetailsLoading label={labels.toolDetailsLoading} />}
-  </>;
+export function toolStatus(lifecycle: CaltraToolCall["status"]): ToolCallMessagePartProps["status"] {
+  if (lifecycle === "running") return { type: "running" };
+  if (lifecycle === "failed") return { type: "incomplete", reason: "error" };
+  if (lifecycle === "cancelled") return { type: "incomplete", reason: "cancelled" };
+  return { type: "complete" };
 }

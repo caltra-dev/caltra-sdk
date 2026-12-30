@@ -323,11 +323,13 @@ describe("CaltraChat", () => {
     await f.resolve();
     fireEvent.change(screen.getByRole("textbox"), { target: { value: "Keep this draft" } });
     rendered.rerender(<CaltraChat client={f.client as never} sessionId="session" hidden theme="ocean" colorMode="dark" labels={{ welcomeTitle: "Ciao" }} style={{ "--caltra-accent": "blue" }} />);
+    expect((await f.client.openSessionEvents.mock.results[0]!.value).close).toHaveBeenCalledOnce();
     rendered.rerender(<CaltraChat client={f.client as never} sessionId="session" theme="assistant-ui" colorMode="system" labels={{ welcomeTitle: "Ciao" }} />);
     expect(screen.getByText("Ciao")).toBeTruthy();
     expect((screen.getByRole("textbox") as HTMLTextAreaElement).value).toBe("Keep this draft");
-    expect(f.client.openSessionEvents).toHaveBeenCalledOnce();
-    expect(f.client.listSessionMessages).toHaveBeenCalledOnce();
+    await f.resolve();
+    expect(f.client.openSessionEvents).toHaveBeenCalledTimes(2);
+    expect(f.client.listSessionMessages).toHaveBeenCalledTimes(2);
   });
 
   it("allows welcome customization without showing it before confirmed empty history", async () => {
@@ -659,7 +661,8 @@ it.each([false, true])('respects runtime ownership of pending WebRTC connections
     expect(client.startLiveConnection).not.toHaveBeenCalled();
     view.rerender(<CaltraChat {...source} live={{ initialView: 'embedded' }} />);
     expect(screen.getByRole<HTMLTextAreaElement>('textbox').value).toBe('Keep this draft');
-    expect(f.client.openSessionEvents).toHaveBeenCalledOnce();
+    if (!callerOwned) await f.resolve("Saved history");
+    expect(f.client.openSessionEvents).toHaveBeenCalledTimes(callerOwned ? 1 : 2);
   } finally {
     view.unmount();
     await runtime?.stop();

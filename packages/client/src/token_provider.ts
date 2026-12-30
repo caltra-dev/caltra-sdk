@@ -58,13 +58,19 @@ export class CaltraClientTokenProvider {
       try {
         sessionToken = await provider.getSessionToken();
       } catch (error) {
-        if (invalidation === this.invalidation) this.invalidate();
+        if (invalidation === this.invalidation) {
+          this.invalidate();
+          this.tokenReplaced?.(true);
+        }
         throw error;
       }
       if (invalidation !== this.invalidation) throw new Error("The Caltra session changed while signing in.");
       sessionKey = sessionToken;
     }
     if (this.session !== (sessionKey ?? undefined)) {
+      // Without a synchronous session key, the next credential read is the
+      // first opportunity to fence any results belonging to the prior viewer.
+      if (provider && !provider.getSessionKey && this.session !== undefined) this.tokenReplaced?.(true);
       this.session = sessionKey ?? undefined;
       this.clearToken();
     }

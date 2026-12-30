@@ -22,7 +22,7 @@ import { themeStyle, type CaltraChatStyle } from "./theme_style.js";
 import { defaultCaltraChatLabels, type CaltraChatLabels } from "./labels.js";
 import { italian } from "./italian-labels.js";
 
-import { LazyTool } from "./lazy_tool.js";
+import { LazyTool, ToolResourcesVisible } from "./lazy_tool.js";
 import { CountedTools } from "./counted_tools.js";
 import { LiveReasoningProvider, LiveThinkingDescription, LiveTurnActivityView, TurnActivityView } from "./turn_activity.js";
 import { EarlierHistory } from "./earlier_history.js";
@@ -97,7 +97,7 @@ export interface CaltraChatPresentationProps {
   theme?: CaltraThemeName | CaltraTheme;
   /** System follows prefers-color-scheme, including changes while the chat is mounted. */
   colorMode?: CaltraColorMode;
-  /** Hide the panel while preserving its session and draft. A chat-owned WebRTC connection still in progress is cancelled. */
+  /** Pause chat-owned text streams while preserving the conversation, draft and active Live call. */
   hidden?: boolean;
   submitMode?: CaltraComposerProps["submitMode"];
   /** Live call options. Video applies when the runtime allows camera input. */
@@ -145,9 +145,23 @@ function ChatSession(props: CaltraChatProps) {
     [props.runtime, props.client, props.sessionId, toolHistory]);
   useEffect(() => {
     if (props.runtime) return;
-    void session.start().catch(() => undefined);
     return () => { void session.stop(); };
   }, [session, props.runtime]);
+  useEffect(() => {
+    if (props.runtime) return;
+    if (!hidden) {
+      void session.start().catch(() => undefined);
+      return;
+    }
+    // A connected Live call needs the session channel until it relinquishes ownership.
+    const live = session.live;
+    const pauseWhenIdle = () => {
+      if (!live || (live.getSnapshot().status === "idle" && !live.owner)) void session.pause();
+    };
+    const unsubscribe = live?.subscribe(pauseWhenIdle);
+    pauseWhenIdle();
+    return () => { unsubscribe?.(); };
+  }, [session, props.runtime, hidden]);
   useLayoutEffect(() => {
     const live = session.live;
     if (!hidden || props.runtime || !live) return;
@@ -241,7 +255,7 @@ function ChatSession(props: CaltraChatProps) {
   return <CaltraLiveContext.Provider value={liveContext}><AssistantRuntimeProvider runtime={runtime}>
     <ThreadLocaleProvider value={props.locale ?? "en"}><ThreadTextOverrides.Provider value={textOverrides}>
     <ChatSlots.Provider value={slots}>
-    <ToolContext.Provider value={toolSettings}>
+    <ToolContext.Provider value={toolSettings}><ToolResourcesVisible.Provider value={!hidden}>
       <QuestionAnswersRenderer />
       <CountedToolsRenderer />
       <TurnActivityRenderer />
@@ -257,7 +271,7 @@ function ChatSession(props: CaltraChatProps) {
         </div>
       </div>
     </PopoverPortalContainer.Provider></ThreadPortalContainer.Provider>
-    </ToolContext.Provider></ChatSlots.Provider></ThreadTextOverrides.Provider></ThreadLocaleProvider>
+    </ToolResourcesVisible.Provider></ToolContext.Provider></ChatSlots.Provider></ThreadTextOverrides.Provider></ThreadLocaleProvider>
   </AssistantRuntimeProvider></CaltraLiveContext.Provider>;
 }
 
@@ -338,11 +352,11 @@ const QuestionAnswersRenderer = makeAssistantDataUI<{ answers: CaltraQuestionAns
   },
 });
 
-const CountedToolsRenderer = makeAssistantDataUI<{ messages: CountedToolMessage[]; revision: string }>({
+const CountedToolsRenderer = makeAssistantDataUI<{ messages: CountedToolMessage[] }>({
   name: "caltra-tool-count",
   render: function ToolCount({ data }) {
     const { session, labels } = useContext(ToolContext);
-    return session ? <CountedTools messages={data.messages} revision={data.revision} session={session} labels={labels} /> : null;
+    return session ? <CountedTools messages={data.messages} session={session} labels={labels} /> : null;
   },
 });
 
