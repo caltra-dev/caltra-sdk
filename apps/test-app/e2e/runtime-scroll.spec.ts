@@ -23,7 +23,12 @@ test("keeps the user message anchored as a typed vault request resolves after st
     return route.fulfill({ response, json: result });
   });
   const target = Promise.withResolvers<void>();
+  const replies: unknown[] = [];
   await page.route(`**/vault-password-requests/${requestId}`, async route => {
+    if (route.request().method() === "POST") {
+      replies.push(route.request().postDataJSON());
+      return route.fulfill({ json: { status: "updated", submission_message_id: requestId } });
+    }
     await target.promise;
     await route.fulfill({ json: { id: requestId, vault_item_id: requestId, status: "pending", vault_name: "Scheduling",
       label: "Daily bookings", username: "operator", origins: ["https://example.test"], expires_at: new Date(Date.now() + 60000).toISOString() } });
@@ -48,9 +53,35 @@ test("keeps the user message anchored as a typed vault request resolves after st
   } finally {
     target.resolve();
   }
-  await expect(viewport.getByLabel("New password")).toBeVisible();
+  const password = viewport.getByLabel("New password", { exact: true });
+  const confirmation = viewport.getByLabel("Confirm new password", { exact: true });
+  await expect(password).toHaveAttribute("type", "password");
+  await expect(confirmation).toHaveAttribute("type", "password");
   await expect(page.getByRole("button", { name: "Stop generating", exact: true })).toBeHidden();
   expect(Math.abs(await offset() - initial)).toBeLessThan(2);
+  const card = viewport.getByRole("region", { name: "Update vault password" });
+  expect(await card.evaluate(node => node.scrollWidth - node.clientWidth)).toBeLessThan(2);
+  await input.fill("Keep this draft");
+  await password.fill("fixture only");
+  await confirmation.fill("fixture only ");
+  await card.getByRole("button", { name: "Show new password" }).click();
+  await expect(password).toHaveAttribute("type", "text");
+  await expect(confirmation).toHaveAttribute("type", "password");
+  await card.getByRole("button", { name: "Show password confirmation" }).click();
+  await expect(confirmation).toHaveAttribute("type", "text");
+  await card.getByRole("button", { name: "Hide new password" }).click();
+  await expect(password).toHaveAttribute("type", "password");
+  await expect(confirmation).toHaveAttribute("type", "text");
+  await confirmation.press("Enter");
+  await expect(card.getByRole("alert")).toBeVisible();
+  expect(replies).toEqual([]);
+  await confirmation.fill("fixture only");
+  await expect(card.getByRole("alert")).toBeHidden();
+  await card.getByRole("button", { name: "OK", exact: true }).click();
+  await expect(viewport.getByText("Password updated", { exact: true })).toBeVisible();
+  expect(replies).toEqual([{ password: "fixture only" }]);
+  await expect(input).toHaveValue("Keep this draft");
+  await expect(latest).toHaveText("/activity");
 });
 
 test("keeps the latest message anchored with a compact question above the composer", async ({ page }) => {
