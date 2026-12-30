@@ -77,6 +77,7 @@ it("uses separate chat histories and session creation targets when switching run
   await screen.findByRole("heading", { name: codexChat.title });
   expect((screen.getByRole("textbox", { name: "Draft" }) as HTMLInputElement).value).toBe("");
   expect(screen.queryByRole("button", { name: "Browser" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Computer use" })).toBeNull();
   expect(window.location.search).toBe("?runtime=codex");
   expect(screen.queryByRole("dialog", { name: "Settings" })).toBeNull();
   expect(document.activeElement).toBe(screen.getByRole("button", { name: "Settings" }));
@@ -93,6 +94,7 @@ it("uses separate chat histories and session creation targets when switching run
   fireEvent.change(codexRuntime, { target: { value: "hosted" } });
   await screen.findByRole("heading", { name: hostedChat.title });
   await waitFor(() => expect(screen.getByRole("button", { name: "Browser" })).toBeTruthy());
+  expect(screen.getByRole("button", { name: "Computer use" })).toBeTruthy();
   expect(window.location.search).toBe("");
   expect(fetchImplementation.mock.calls.filter(([input]) => input === "/api/codex-agent")).toHaveLength(1);
 });

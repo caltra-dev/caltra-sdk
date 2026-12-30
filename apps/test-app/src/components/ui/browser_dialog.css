@@ -55,7 +55,8 @@
   border-radius: .5rem;
 }
 
-.browser-toolbar > .demo-icon-button:first-of-type { grid-column: 4; }
+.browser-toolbar.computer-toolbar { grid-template-columns: minmax(0, 1fr) auto; }
+.browser-toolbar:not(.computer-toolbar) > .demo-icon-button:first-of-type { grid-column: 4; }
 
 .browser-options-positioner { z-index: 10; }
 
@@ -144,7 +145,7 @@
   background: var(--ink);
 }
 
-.browser-stage .caltra-browser-live-view {
+.browser-stage :is(.caltra-browser-live-view, .caltra-computer-live-view) {
   --caltra-background: var(--ink);
   --caltra-foreground: #ecebdc;
   --caltra-accent: var(--acid);

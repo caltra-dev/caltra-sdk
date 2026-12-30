@@ -4,6 +4,7 @@ import {
 } from "@caltra/client";
 import { LoaderCircle } from "lucide-react";
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { ComputerDrawer } from "./components/computer_drawer.js";
 import { BrowserDrawer } from "./components/browser_drawer.js";
 import { Chat } from "./components/chat.js";
 import { SessionList } from "./components/session_list.js";
@@ -173,7 +174,10 @@ function ConnectedApp({ connection, runtime, connectionSettings, settingsTrigger
             />
           </DemoChatsDialog>
         </DemoChatsRoot>
-        {!localStub && runtime === "hosted" && client && <BrowserDrawer client={client} />}
+        {!localStub && runtime === "hosted" && client && <>
+          <BrowserDrawer client={client} />
+          <ComputerDrawer client={client} sessionId={selected?.id} />
+        </>}
       </DemoSettingsBar>
 
       <div className="app-frame">

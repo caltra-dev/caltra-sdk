@@ -3,6 +3,25 @@
 Ready-to-use Caltra chat with scoped standard styling, plus a headless assistant-ui runtime.
 The styled entry point is available starting in **0.9.0**.
 
+## Session desktop
+
+Use `ComputerLiveView` from the same styled entry as `BrowserLiveView`. The client and the selected chat’s session ID are the only required props. Provide a height for the desktop, just as you would for the chat.
+
+```tsx
+import type { CaltraClient } from "@caltra/client";
+import { ComputerLiveView } from "@caltra/react/ui";
+
+export function SessionDesktop({ client, sessionId }: { client: CaltraClient; sessionId: string }) {
+  return <section style={{ height: "80dvh" }}>
+    <ComputerLiveView client={client} sessionId={sessionId} labels={{ takeOver: "Take control" }} />
+  </section>;
+}
+```
+
+Opening checks availability and shows a snapshot if the session already has a desktop. **Refresh** requests a new snapshot. Only the session owner can interact, and the hosted agent needs **Sandbox / VM** enabled. **Take over** starts or resumes the private desktop and pauses agent input. Click or tap the desktop, or enter text in the toolbar and choose **Type**. **Hand back** ends input and releases control. Changing the session or client, unmounting the component, or leaving the page also disconnects. The server expires abandoned leases.
+
+The viewer loads noVNC on demand. Allow WebSocket connections to the Caltra relay (`wss://app.caltra.dev` in production) in your Content Security Policy and allow inline PNG snapshots under `img-src data:`. Register the embedding site’s exact HTTPS origin with the environment. Keep the grant and lease out of application logs. Customize styling with `className` and translate controls, feedback and accessible names with `labels` (`Partial<ComputerLiveViewLabels>`).
+
 ## Styled chat
 
 Install the styled chat and its peer dependencies:

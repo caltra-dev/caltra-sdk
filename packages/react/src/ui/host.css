@@ -583,3 +583,43 @@
   from { opacity: .65; }
   to { opacity: 0; }
 }
+
+/* Desktop input stays in the viewer toolbar even when the host keyboard covers the lower screen. */
+.caltra-computer-live-view .caltra-computer-actions { max-height: 45%; overflow-y: auto; }
+.caltra-computer-live-view .caltra-computer-keyboard {
+  display: flex;
+  flex: 1 1 24rem;
+  flex-wrap: wrap;
+  min-width: 0;
+  align-items: center;
+  gap: .5rem;
+}
+.caltra-computer-live-view .caltra-computer-keyboard input {
+  flex: 1 1 8rem;
+  min-width: 4rem;
+  height: 2.75rem;
+  padding-inline: .75rem;
+  border-radius: .5rem;
+  border: 1px solid var(--border);
+  background: var(--muted);
+  color: var(--foreground);
+  font-size: 1rem;
+}
+.caltra-computer-live-view button { min-height: 2.75rem; min-width: 2.75rem; }
+.caltra-computer-live-view :is(canvas, input):focus-visible {
+  outline: 2px solid var(--foreground);
+  outline-offset: -2px;
+}
+.caltra-computer-live-view .caltra-computer-notice {
+  position: relative;
+  display: grid;
+  place-items: center;
+  height: 100%;
+  overflow: auto;
+  padding: 1rem;
+  text-align: center;
+  background: var(--background);
+  color: var(--muted-foreground);
+  font-size: .875rem;
+}
+.caltra-computer-live-view .caltra-computer-notice[role="alert"] { color: var(--destructive); }
