@@ -207,6 +207,18 @@ describe("tool step projection", () => {
     ]);
   });
 
+  it("keeps the call identity when a settled activity combines a count with known calls", () => {
+    const projection = new MessageProjection(undefined, { turnActivity: true });
+    const row = step("progress", { tool_call_count: 2, turn_activity: {
+      id: "turn", started_at: null, completed_at: "2026-10-24T00:00:07Z", commentary: "",
+    } });
+    expect(projection.project([row])[0]?.content).toMatchObject([
+      { type: "data", name: "caltra-turn-activity", data: {
+        steps: [{ tools: { messageId: row.id, count: 2, toolCalls: row.tool_calls } }],
+      } },
+    ]);
+  });
+
   it("streams steps in place through steering and collapses them ahead of the final answer", () => {
     const projection = new MessageProjection(undefined, { turnActivity: true });
     const activity = { id: "turn", started_at: "2026-10-24T00:00:00Z", completed_at: null, commentary: "" };

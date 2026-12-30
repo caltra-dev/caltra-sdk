@@ -70,7 +70,7 @@ customizes the fallback button, `olderLoading` the accessible loading announceme
 `olderFailed` the sanitized error feedback, and `retry` the retry button.
 
 Keep the same client instance for the same authenticated identity. Keep the component mounted
-and use `hidden` when collapsing a panel to retain its draft and connection.
+and use `hidden` when collapsing a panel to retain its draft and transcript.
 
 ## Live calls and video (unreleased)
 
@@ -96,7 +96,7 @@ During startup and WebRTC recovery, CaltraChat displays **Connecting…** or **R
 
 Callers can mute, stop video, change views or hang up while connecting. **Start video** becomes available when the call connects. If the browser goes offline during startup, CaltraChat briefly shows an offline notification near the controls. During recovery the reconnecting indicator takes its place. The notification uses `locale`, or the document language when `locale` is omitted, and accepts a `labels.liveOffline` override.
 
-When `hidden` is set, CaltraChat cancels any pending WebRTC startup or reconnect on a runtime it owns. The conversation, draft, and connected call stay in place. A runtime passed through `runtime` remains under the host's control.
+When `hidden` is set, CaltraChat releases its tool and reasoning subscriptions and pauses a chat-owned session stream while Live is idle. Showing it again resumes the session with the transcript and draft in place. A connected call keeps its session channel. CaltraChat cancels pending WebRTC startup or reconnect on a runtime it owns. A runtime passed through `runtime` remains under the host's control.
 
 In the transcript, drag the video or the animated orb to move the controls and preview together. They snap to the nearest of nine positions. You can also focus the group and use the arrow keys. With the camera off, the controls are still movable.
 
@@ -314,8 +314,13 @@ Deploy the API supporting summary pages and the scoped detail endpoint before pu
 this SDK change. Legacy `include_tools=true` still returns full details.
 
 `CaltraChat` loads only tool counts in transcript history by default. Opening
-a group loads its tool names and statuses. Opening an individual tool loads
-its arguments and result. Set `toolHistory="summary"` to include tool names
+a group loads its tool names and statuses. On supporting servers, live activity
+subscribes to one stream of names and statuses per active turn. Each expanded
+running tool receives its own argument and result updates. Closing the disclosure
+releases that subscription. Completed tools fetch missing details once and reuse
+them across reopens. Older servers use the HTTP summary and detail endpoints.
+
+Set `toolHistory="summary"` to include tool names
 and statuses in history. Chat-owned runtimes use summary history when a custom
 `components.Tool` renderer is supplied. The client also falls back to summary
 history against APIs earlier than 0.2.143. If you supply your own runtime,
