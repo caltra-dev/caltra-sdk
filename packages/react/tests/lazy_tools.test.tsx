@@ -152,3 +152,49 @@ it("grows one native group across backend steps and loads details with their sou
   view.unmount();
   await runtime.stop();
 });
+
+const pageImage = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+
+it.each(["summary", "live receipt", "legacy receipt", "inline"] as const)("shows mixed tool output on expansion for %s", async mode => {
+  URL.createObjectURL = vi.fn(() => "blob:tool-page");
+  URL.revokeObjectURL = vi.fn();
+  const receipt = { content: [{ type: "text", text: "Page 1 of 3" }], structuredContent: { attachment_id: "manual", name: "Manual.pdf", page: 1 } };
+  const full = { ...receipt, content: [...receipt.content, { type: "image", mimeType: "image/png", data: pageImage }] };
+  const summary = { id: "page", name: mode === "legacy receipt" ? "read_attachment" : "pdf_render", status: "completed" };
+  const args = { attachment_id: "manual", page: 1 };
+  const saved = mode === "legacy receipt" ? { attachment_id: "manual", name: "Manual.pdf" } : receipt;
+  const call = mode === "summary" ? summary : { ...summary, arguments: args, result: mode === "inline" ? full : saved };
+  const client = {
+    openSessionEvents: async () => ({ async *[Symbol.asyncIterator]() { await new Promise(() => undefined); }, close: async () => undefined }),
+    listSessionMessages: async () => ({ data: [{ id: "m", created_at: new Date().toISOString(), role: "assistant", status: "completed", text: "", tool_calls: [call] }], next_cursor: null }),
+    getSessionById: async () => ({ id: "session", is_running: false }),
+    getSessionToolDetails: vi.fn().mockResolvedValueOnce({ ...summary, arguments: args, result: full })
+      .mockResolvedValueOnce({ ...summary, arguments: args, result: saved }),
+  };
+  const runtime = new CaltraSessionRuntime(client as never, "session");
+  await runtime.start();
+  const view = render(<CaltraChat runtime={runtime} />);
+  fireEvent.click(screen.getByRole("button", { name: "1 tool call" }));
+  const trigger = screen.getByRole("button", { name: "Used tool: " + summary.name });
+  expect(client.getSessionToolDetails).not.toHaveBeenCalled();
+  expect(URL.createObjectURL).not.toHaveBeenCalled();
+  fireEvent.click(trigger);
+  expect((await screen.findByAltText("Manual.pdf")).getAttribute("src")).toBe("blob:tool-page");
+  expect(screen.getByText("Page 1 of 3")).toBeTruthy();
+  expect(view.container.textContent).not.toContain(pageImage);
+  expect(screen.getByText("Image details").parentElement?.hasAttribute("open")).toBe(false);
+  fireEvent.click(trigger);
+  await waitFor(() => expect(URL.revokeObjectURL).toHaveBeenCalledWith("blob:tool-page"));
+  if (mode === "inline") {
+    expect(client.getSessionToolDetails).not.toHaveBeenCalled();
+  } else {
+    expect(runtime.getCachedToolDetails("m", "page", "completed")).toBeUndefined();
+    fireEvent.click(trigger);
+    await waitFor(() => expect(client.getSessionToolDetails).toHaveBeenCalledTimes(2));
+    await screen.findByText(mode === "legacy receipt" ? /Manual.pdf/ : /Page 1 of 3/);
+    expect(screen.queryByAltText("Manual.pdf")).toBeNull();
+    expect(runtime.getCachedToolDetails("m", "page", "completed")).toBeUndefined();
+  }
+  view.unmount();
+  await runtime.stop();
+});

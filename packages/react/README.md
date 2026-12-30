@@ -301,10 +301,15 @@ available to custom renderers. See [source provenance](src/ui/upstream/README.md
 
 React 0.12.0 with client 0.11.0 requests `include_tools=summary` for history: tool ID, name
 and status arrive with the page, while arguments/results are omitted. Opening the default tool
-card calls `getSessionToolDetails(sessionId, messageId, toolCallId)` once. The session runtime
+card calls `getSessionToolDetails(sessionId, messageId, toolCallId, { includeImages: true })`. The session runtime
 caches and deduplicates requests per call/lifecycle state, retries failed reads, and refreshes
 details when a running call becomes terminal. The panel uses upstream ToolFallback parts;
-their presentation stays native. Closing/reopening a completed call reuses its cached details.
+their presentation stays native. Closing/reopening an ordinary completed call reuses its cached details.
+For a result containing MCP image blocks, expanding the card shows inline PNG, JPEG, GIF or
+WebP previews in the original order alongside their text. Select an image to zoom. Expand
+**Image details** for available metadata. The scoped detail request asks for `include_images=true`
+only when expanded. Closing the card releases its temporary image URLs and reopening rechecks
+access. A server returning a receipt alone continues to show its JSON result.
 While details load, the panel shows a mini spinner with an accessible loading label.
 The custom `components.Tool` slot remains caller-owned; headless integrations can use
 `runtime.getToolDetails(messageId, toolCallId)`. `CaltraToolCall.arguments` is optional on

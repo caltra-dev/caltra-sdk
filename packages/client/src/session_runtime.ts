@@ -54,18 +54,25 @@ export type CaltraSessionTransport = Pick<CaltraClient,
     } & AsyncIterable<CaltraSessionEvent>>;
   };
 
-/** Full event data may contain only the authorized receipt until the user expands a tool. */
-export function toolMedia(result: unknown) {
+/** Identify image blocks and completed attachment receipts that need a scoped detail read. */
+export function toolMedia(result: unknown, call?: { name: string; status: unknown; arguments?: unknown }) {
   if (!result || typeof result !== "object") return;
   const envelope = "status" in result && result.status === "completed" && "result" in result ? result.result : result;
-  if (!envelope || typeof envelope !== "object" || !("content" in envelope) || !Array.isArray(envelope.content)) return;
-  const content = (envelope.content as unknown[]).filter((block): block is Record<string, unknown> =>
+  if (!envelope || typeof envelope !== "object") return;
+  const blocks: unknown[] = "content" in envelope && Array.isArray(envelope.content) ? envelope.content : [];
+  const content = blocks.filter((block): block is Record<string, unknown> =>
     !!block && typeof block === "object" && "type" in block && (block.type === "image" || block.type === "text"));
-  const hasImages = content.some(block => block.type === "image");
   const metadata = "structuredContent" in envelope ? envelope.structuredContent : undefined;
-  if (hasImages || (metadata && typeof metadata === "object" && "attachment_id" in metadata)) {
-    return { content, metadata, hasImages };
-  }
+  if (content.some(block => block.type === "image")) return { content, metadata, hasImages: true };
+
+  if (call?.status !== "completed" || (call.name !== "read_attachment" && call.name !== "pdf_render")) return;
+  // Older read_attachment responses contain only the original file ID and name.
+  const legacy = call.name === "read_attachment" && Object.keys(result).length === 2;
+  const receipt = legacy ? result : metadata;
+  if (!receipt || typeof receipt !== "object" || !("attachment_id" in receipt) || typeof receipt.attachment_id !== "string"
+    || !("name" in receipt) || typeof receipt.name !== "string" || !call.arguments || typeof call.arguments !== "object"
+    || !("attachment_id" in call.arguments) || receipt.attachment_id !== call.arguments.attachment_id) return;
+  return { content, metadata: receipt, hasImages: false };
 }
 
 type ToolDetailCacheEntry = { pending: Promise<CaltraToolCall>; result?: CaltraToolCall };
@@ -587,7 +594,7 @@ export class CaltraSessionRuntime {
     const key = lifecycle && JSON.stringify([messageId, toolId, lifecycle]);
     const cached = key ? this.toolDetails.get(key) : undefined;
     // Live history can carry complete arguments and a lightweight image receipt.
-    const media = toolMedia(tool?.result);
+    const media = toolMedia(tool?.result, tool);
     const embedded = tool?.status === lifecycle && tool?.arguments !== undefined && (!media || media.hasImages) ? tool : undefined;
     return { key, cached, details: embedded ?? cached?.result };
   }
@@ -609,7 +616,7 @@ export class CaltraSessionRuntime {
     try {
       const details = await entry.pending;
       // Image previews and their receipt-only fallbacks require a new authorization check on each open.
-      if (toolMedia(details.result)) {
+      if (toolMedia(details.result, details)) {
         if (this.toolDetails.get(key) === entry) this.toolDetails.delete(key);
       } else {
         entry.result = details;

@@ -275,3 +275,14 @@ it("requests lightweight pages and fetches encoded tool details separately", asy
   await client.getSessionToolDetails(sessionId, agentIdentityId, tool.id, { includeImages: true });
   expect(new URL(String(fetchImplementation.mock.calls.at(-1)?.[0])).search).toBe("?include_images=true");
 });
+
+it("requests a fresh read only for matching completed legacy image receipts", async () => {
+  const { toolMedia } = await import("../src/session_runtime.js");
+  const receipt = { attachment_id: "file", name: "Drawing.png" };
+  const call = { name: "read_attachment", arguments: { attachment_id: "file" }, status: "completed" };
+  expect(toolMedia(receipt, call)?.hasImages).toBe(false);
+  expect(toolMedia(receipt, { ...call, arguments: { attachment_id: "other" } })).toBeUndefined();
+  expect(toolMedia(receipt, { ...call, name: "third_party" })).toBeUndefined();
+  expect(toolMedia(receipt, { ...call, status: "failed" })).toBeUndefined();
+  expect(toolMedia({ ...receipt, extra: true }, call)).toBeUndefined();
+});

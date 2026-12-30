@@ -16,6 +16,8 @@ Integration adaptations to retain when refreshing source:
   Keep the native message group mounted while the saved transcript arrives
   above that turn. Standalone Thread retains its original loading behavior.
 
+- The native image zoom dialog mounts inside the owning Thread portal container
+  so its scoped viewport, close button and theme also apply to tool previews.
 - Sent attachment access resolves through Caltra's current session. Raster images
   use the native preview dialog with lifecycle-managed object URLs; other files
   use native File components and reauthorize downloads. Composer tiles stay native.

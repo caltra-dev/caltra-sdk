@@ -421,7 +421,7 @@ export function CaltraTool(props: ToolCallMessagePartProps) {
       : lifecycle === "running"
         ? { type: "running" }
         : props.status;
-  const media = toolMedia(props.result);
+  const media = toolMedia(props.result, { name: props.toolName, status: lifecycle, arguments: props.args });
   if (media?.hasImages) return <ImageTool {...props} status={status} media={media} />;
   if (session && artifact && typeof artifact === "object" && "caltraToolDetailsLoaded" in artifact
     && (artifact.caltraToolDetailsLoaded === false || media) && "caltraMessageId" in artifact && typeof artifact.caltraMessageId === "string") {
