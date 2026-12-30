@@ -5,6 +5,7 @@ import type { CaltraSessionRuntime, CaltraToolCall } from "@caltra/client";
 import { createContext, useContext, useMemo, useState, useSyncExternalStore } from "react";
 import { ToolFallback } from "./upstream/components/assistant-ui/elements/tool-fallback.aui.js";
 import type { CaltraChatLabels } from "./labels.js";
+import { ToolResult } from "./tool_result.js";
 import { DetailsLoading } from "./details_loading.js";
 
 // A hidden chat keeps disclosure state mounted but releases its resource leases.
@@ -36,10 +37,7 @@ export function LazyTool(props: LazyToolProps) {
     <ToolFallback.Content>
       {open && visible && <>
         <ToolFallback.Error status={status} />
-        {details && <>
-          <ToolFallback.Args argsText={JSON.stringify(details.arguments)} />
-          <ToolFallback.Result result={details.result} />
-        </>}
+        {details && <ToolResult result={details.result} call={details} />}
         {state?.error && <div role="alert">{labels.toolDetailsFailed} <button type="button" onClick={resource?.retry}>{labels.retry}</button></div>}
         {!details && !state?.error && <DetailsLoading label={labels.toolDetailsLoading} />}
       </>}

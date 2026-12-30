@@ -1,5 +1,5 @@
 import type { CaltraApiError } from "./error.js";
-import type { CaltraSessionTransport } from "./session_runtime.js";
+import { toolMedia, type CaltraSessionTransport } from "./session_runtime.js";
 import { ToolResource } from "./tool_resource.js";
 import type { CaltraSessionMessage, CaltraToolCall } from "./types.js";
 
@@ -70,6 +70,8 @@ export class ToolRuntime {
 
   cachedDetail(messageId: string, toolId: string, status?: CaltraToolCall["status"]) {
     const details = this.calls.get(JSON.stringify([messageId, toolId]))?.getSnapshot().details;
+    // A scoped image belongs only to its active disclosure, never to a future subscription.
+    if (details && toolMedia(details.result, details)) return undefined;
     if (details && (status === undefined || details.status === status || status === "running")) return details;
     return undefined;
   }
@@ -79,7 +81,8 @@ export class ToolRuntime {
     let resource = this.calls.get(key);
     if (!resource) {
       resource = new ToolResource<Detail>(embedded ? { ...emptyDetail, details: embedded } : emptyDetail,
-        this.delay, this.invalidate, this.checkIdentity);
+        this.delay, this.invalidate, this.checkIdentity,
+        state => toolMedia(state.details?.result, state.details) ? emptyDetail : undefined);
       resource.negotiate(this.supportsStreams);
       resource.setPaused(this.paused);
       this.calls.set(key, resource);
@@ -87,23 +90,34 @@ export class ToolRuntime {
     const owner = resource;
     const lifecycle = embedded && embedded.status !== "running" ? embedded.status : status ?? embedded?.status;
     const open = this.client.openSessionToolDetailEvents?.bind(this.client);
+    const read = async (signal: AbortSignal) => {
+      if (!this.client.getSessionToolDetails) throw new Error("This transport does not support tool details.");
+      const details = await this.client.getSessionToolDetails(this.sessionId, messageId, toolId, signal, { includeImages: true });
+      if (details.id !== toolId) throw new Error("Caltra returned a different tool call.");
+      return { details, loading: false, error: null };
+    };
     return owner.view({
       key: lifecycle ?? "unknown",
       embedded: embedded?.arguments !== undefined && embedded.status !== "running" ? { ...emptyDetail, details: embedded } : undefined,
-      stream: lifecycle === "running" && open ? signal => owner.consume(
-        open(this.sessionId, messageId, toolId, { signal }), signal, ({ data }) => {
+      stream: lifecycle === "running" && open ? async signal => {
+        let receipt = false;
+        await owner.consume(open(this.sessionId, messageId, toolId, { signal }), signal, ({ data }) => {
           const details = data.tool_call;
           const terminal = details.status !== "running";
+          // A stream supplies receipts only. Close it before reading the selected image on demand.
+          if (terminal && toolMedia(details.result, details)?.hasImages === false) {
+            receipt = true;
+            return true;
+          }
           owner.publish({ details, loading: false, error: null }, terminal);
           return terminal;
-        }) : undefined,
-      read: async signal => {
-        if (embedded?.arguments !== undefined && embedded.status !== "running") return { ...emptyDetail, details: embedded };
-        if (!this.client.getSessionToolDetails) throw new Error("This transport does not support tool details.");
-        const details = await this.client.getSessionToolDetails(this.sessionId, messageId, toolId, signal);
-        if (details.id !== toolId) throw new Error("Caltra returned a different tool call.");
-        return { details, loading: false, error: null };
-      },
+        });
+        if (receipt && !signal.aborted) {
+          const snapshot = await read(signal);
+          if (!signal.aborted) owner.publish(snapshot, true);
+        }
+      } : undefined,
+      read,
       isTerminal: state => !!state.details && state.details.status !== "running",
     });
   }

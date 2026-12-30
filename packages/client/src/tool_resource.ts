@@ -17,10 +17,12 @@ export class ToolResource<T extends ResourceState> {
   private disposed = false;
   private paused = false;
   private streams?: boolean;
+  private refreshOnOpen = false;
 
   constructor(private state: T, private readonly retryDelay: (attempt: number) => Promise<void>,
     private readonly invalidate: (error: CaltraApiError, signal: AbortSignal) => Promise<void>,
-    private readonly checkIdentity: () => void) {}
+    private readonly checkIdentity: () => void,
+    private readonly releaseSnapshot?: (state: T) => T | undefined) {}
 
   readonly getSnapshot = (): T => {
     this.checkIdentity();
@@ -41,13 +43,14 @@ export class ToolResource<T extends ResourceState> {
         // server confirms settlement. Legacy reads refresh on lifecycle changes.
         if (!this.controller || !this.streams || !this.request?.stream) {
           if (this.request?.key !== request.key || !!this.request.stream !== !!request.stream) this.disconnect();
-          this.request = request;
+          // A scoped terminal preview has already settled its stream, even if the group still says running.
+          this.request = this.refreshOnOpen ? { ...request, stream: undefined } : request;
           this.start();
         }
         return () => {
           this.listeners.delete(notify);
           // React can replace a subscription in the same commit, including when a turn settles.
-          if (!this.listeners.size) queueMicrotask(() => { if (!this.listeners.size) this.disconnect(); });
+          if (!this.listeners.size) queueMicrotask(() => { if (!this.listeners.size) this.release(); });
         };
       },
     };
@@ -142,6 +145,19 @@ export class ToolResource<T extends ResourceState> {
     void connection?.close().catch(() => undefined);
   }
 
+  /** Discard access-bound previews when the final viewer closes or the chat pauses. */
+  private release() {
+    this.disconnect();
+    const reset = this.releaseSnapshot?.(this.state);
+    if (!reset) return;
+    this.state = reset;
+    this.terminal = false;
+    this.loaded = undefined;
+    this.refreshOnOpen = true;
+    if (this.request) this.request = { ...this.request, stream: undefined };
+    for (const listener of this.listeners) listener();
+  }
+
   /** A legacy server's session update can complete a tool without changing the count. */
   reconcile() {
     if (this.terminal || (this.streams && this.request?.stream)) return;
@@ -159,7 +175,7 @@ export class ToolResource<T extends ResourceState> {
 
   setPaused(paused: boolean) {
     this.paused = paused;
-    if (paused) this.disconnect();
+    if (paused) this.release();
     else this.start();
   }
 

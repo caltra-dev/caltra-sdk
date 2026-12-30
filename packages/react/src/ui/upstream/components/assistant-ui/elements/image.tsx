@@ -1,10 +1,12 @@
 "use client";
 
+import { ThreadPortalContainer } from "../../../lib/portal-container.js";
 import { useThreadText } from "../../../lib/thread-i18n.js";
 
 import {
   memo,
   useState,
+  useContext,
   useEffect,
   useCallback,
   useRef,
@@ -401,6 +403,7 @@ type ImageZoomProps = PropsWithChildren<{
 
 function ImageZoom({ src, alt: suppliedAlt, children }: ImageZoomProps) {
   const t = useThreadText();
+  const container = useContext(ThreadPortalContainer);
   const alt = suppliedAlt ?? t("Image preview");
   const [isOpen, setIsOpen] = useState(false);
   const triggerRef = useRef<HTMLDivElement>(null);
@@ -509,7 +512,7 @@ function ImageZoom({ src, alt: suppliedAlt, children }: ImageZoomProps) {
               <XIcon className="size-5" />
             </button>
           </div>,
-          document.body,
+          container ?? document.body,
         )}
     </>
   );

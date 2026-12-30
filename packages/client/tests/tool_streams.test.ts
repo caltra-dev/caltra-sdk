@@ -128,6 +128,61 @@ describe("scoped tool resources", () => {
     expect(expanded.getSnapshot().details).toBeUndefined();
   });
 
+  it("expands a streamed receipt once, clears the image on close and rechecks access after settlement", async () => {
+    const f = new Fixture();
+    const feed = new Feed();
+    f.connect(new Feed(), feed);
+    await f.runtime.start();
+    const file = { attachment_id: "file", name: "Chart.png" };
+    const receipt = { ...finished, name: "read_attachment", arguments: { attachment_id: file.attachment_id },
+      result: { content: [{ type: "text", text: file.name }], structuredContent: file } };
+    const image = { ...receipt, result: { ...receipt.result,
+      content: [...receipt.result.content, { type: "image", mimeType: "image/png", data: "page" }] } };
+    f.get.mockResolvedValueOnce(image).mockResolvedValueOnce(receipt);
+    const expanded = f.runtime.toolDetail(messageId, call.id, "running");
+    expect(f.get).not.toHaveBeenCalled();
+    const close = expanded.subscribe(vi.fn());
+    feed.details({ ...call, arguments: {} });
+    await vi.waitFor(() => expect(expanded.getSnapshot().details?.status).toBe("running"));
+    expect(f.get).not.toHaveBeenCalled();
+    feed.details(receipt);
+    await vi.waitFor(() => expect(expanded.getSnapshot().details).toEqual(image));
+    expect(f.get).toHaveBeenCalledExactlyOnceWith(sessionId, messageId, call.id, expect.any(AbortSignal), { includeImages: true });
+    expect(feed.cancel).toHaveBeenCalledOnce();
+    const settled = f.runtime.toolDetail(messageId, call.id, "completed");
+    close();
+    const release = settled.subscribe(vi.fn());
+    expect(settled.getSnapshot().details).toEqual(image);
+    expect(f.get).toHaveBeenCalledTimes(1);
+    release();
+    await Promise.resolve();
+    expect(settled.getSnapshot().details).toBeUndefined();
+    const reopen = settled.subscribe(vi.fn());
+    await vi.waitFor(() => expect(settled.getSnapshot().details).toEqual(receipt));
+    expect(f.get).toHaveBeenCalledTimes(2);
+    expect(f.detail).toHaveBeenCalledTimes(1);
+    reopen();
+    await f.runtime.stop();
+  });
+
+  it("cancels the image read when the expanded call closes before authorization finishes", async () => {
+    const f = new Fixture();
+    await f.runtime.start();
+    let finish!: (value: unknown) => void;
+    f.get.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    const view = f.runtime.toolDetail(messageId, call.id, "completed");
+    const release = view.subscribe(vi.fn());
+    await vi.waitFor(() => expect(f.get).toHaveBeenCalledOnce());
+    const signal = f.get.mock.calls[0]![3] as AbortSignal;
+    release();
+    await Promise.resolve();
+    expect(signal.aborted).toBe(true);
+    finish({ ...finished, arguments: {}, result: { content: [{ type: "image", data: "private" }] } });
+    await Promise.resolve();
+    expect(view.getSnapshot().details).toBeUndefined();
+    await f.runtime.stop();
+  });
+
   it("reconnects from snapshots after EOF and retains arguments across pause and collapse", async () => {
     const f = new Fixture();
     const first = new Feed();

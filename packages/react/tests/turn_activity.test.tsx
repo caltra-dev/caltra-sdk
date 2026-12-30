@@ -125,7 +125,7 @@ describe("turn activity", () => {
       expect(client.getSessionToolDetails).not.toHaveBeenCalled();
       fireEvent.click(tool);
       await vi.waitFor(() => expect(client.getSessionToolDetails)
-        .toHaveBeenCalledExactlyOnceWith("activity-session", "analysis-step", "call", expect.any(AbortSignal)));
+        .toHaveBeenCalledExactlyOnceWith("activity-session", "analysis-step", "call", expect.any(AbortSignal), { includeImages: true }));
       expect(await screen.findByText("132", { exact: true })).toBeTruthy();
       expect(screen.getByText("The result is 132.")).toBeTruthy();
 

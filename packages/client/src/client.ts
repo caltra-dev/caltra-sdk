@@ -271,9 +271,10 @@ export class CaltraClient {
   }
 
   /** Loads one call's arguments/result without executing or retrying the tool. */
-  async getSessionToolDetails(sessionId: string, messageId: string, toolCallId: string, signal?: AbortSignal) {
+  async getSessionToolDetails(sessionId: string, messageId: string, toolCallId: string,
+    signal?: AbortSignal, options: { includeImages?: boolean } = {}) {
     return await this.request(
-      `/sessions/${encodeURIComponent(sessionId)}/messages/${encodeURIComponent(messageId)}/tools/${encodeURIComponent(toolCallId)}`,
+      `/sessions/${encodeURIComponent(sessionId)}/messages/${encodeURIComponent(messageId)}/tools/${encodeURIComponent(toolCallId)}${options.includeImages ? "?include_images=true" : ""}`,
       ToolSchema.required({ arguments: true }), { method: "GET", signal },
     );
   }

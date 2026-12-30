@@ -56,6 +56,28 @@ export type CaltraSessionTransport = Pick<CaltraClient,
     } & AsyncIterable<CaltraSessionEvent>>;
   };
 
+/** Identify image blocks and completed attachment receipts that need a scoped detail read. */
+export function toolMedia(result: unknown, call?: { name: string; status: unknown; arguments?: unknown }) {
+  if (!result || typeof result !== "object") return;
+  const envelope = "status" in result && result.status === "completed" && "result" in result ? result.result : result;
+  if (!envelope || typeof envelope !== "object") return;
+  const blocks: unknown[] = "content" in envelope && Array.isArray(envelope.content) ? envelope.content : [];
+  const content = blocks.filter((block): block is Record<string, unknown> =>
+    !!block && typeof block === "object" && "type" in block && (block.type === "image" || block.type === "text"));
+  const metadata = "structuredContent" in envelope ? envelope.structuredContent : undefined;
+  if (content.some(block => block.type === "image")) return { content, metadata, hasImages: true };
+
+  if (call?.status !== "completed" || (call.name !== "read_attachment" && call.name !== "pdf_render")) return;
+  // Older read_attachment responses contain only the original file ID and name.
+  const legacy = call.name === "read_attachment" && "attachment_id" in result && "name" in result
+    && Object.keys(result).length === 2;
+  const receipt = legacy ? result : metadata;
+  if (!receipt || typeof receipt !== "object" || !("attachment_id" in receipt) || typeof receipt.attachment_id !== "string"
+    || !("name" in receipt) || typeof receipt.name !== "string" || !call.arguments || typeof call.arguments !== "object"
+    || !("attachment_id" in call.arguments) || receipt.attachment_id !== call.arguments.attachment_id) return;
+  return { content, metadata: receipt, hasImages: false };
+}
+
 type ToolDetailCacheEntry = { pending: Promise<CaltraToolCall>; result?: CaltraToolCall };
 
 /** Owns reconnectable session state while keeping React and assistant-ui as presentation layers. */
@@ -642,7 +664,9 @@ export class CaltraSessionRuntime {
     const lifecycle = tool && tool.status !== "running" ? tool.status : summaryStatus ?? tool?.status;
     const key = lifecycle && JSON.stringify([messageId, toolId, lifecycle]);
     const cached = key ? this.toolDetails.get(key) : undefined;
-    const embedded = tool?.status === lifecycle && tool?.arguments !== undefined ? tool : undefined;
+    // A completed attachment receipt still needs a scoped read for its preview.
+    const media = toolMedia(tool?.result, tool);
+    const embedded = tool?.status === lifecycle && tool?.arguments !== undefined && (!media || media.hasImages) ? tool : undefined;
     return { key, cached, lifecycle, details: this.tools.cachedDetail(messageId, toolId, lifecycle) ?? embedded ?? cached?.result };
   }
 
@@ -658,11 +682,17 @@ export class CaltraSessionRuntime {
     if (details) return details;
     if (cached) return cached.pending;
     if (!this.client.getSessionToolDetails) throw new Error("This transport does not support tool details.");
-    const entry: ToolDetailCacheEntry = { pending: this.client.getSessionToolDetails(this.sessionId, messageId, toolId) };
+    const entry: ToolDetailCacheEntry = { pending: this.client.getSessionToolDetails(this.sessionId, messageId, toolId, undefined, { includeImages: true }) };
     this.toolDetails.set(key, entry);
     try {
-      entry.result = await entry.pending;
-      return entry.result;
+      const details = await entry.pending;
+      // Image previews and their receipt-only fallbacks require a new authorization check on each open.
+      if (toolMedia(details.result, details)) {
+        if (this.toolDetails.get(key) === entry) this.toolDetails.delete(key);
+      } else {
+        entry.result = details;
+      }
+      return details;
     } catch (error) {
       if (this.toolDetails.get(key) === entry) this.toolDetails.delete(key);
       throw error;
