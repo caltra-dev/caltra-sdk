@@ -2,7 +2,7 @@
 import { CaltraApiError, type CaltraClient } from "@caltra/client";
 import { ClipboardCopyIcon, ClipboardPasteIcon, LoaderCircleIcon, RefreshCwIcon } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { createPortal, flushSync } from "react-dom";
+import { flushSync } from "react-dom";
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogTitle } from "./upstream/components/ui/dialog.js";
 import { ThreadPortalContainer } from "./upstream/lib/portal-container.js";
 import { ComputerControl, type ClipboardFeedback } from "./computer_control.js";
@@ -47,8 +47,6 @@ export interface ComputerLiveViewProps {
   client: CaltraClient;
   sessionId: string;
   className?: string;
-  /** Optional host element for the same control button in a custom header. */
-  actionContainer?: HTMLElement | null;
   labels?: Partial<ComputerLiveViewLabels>;
 }
 
@@ -62,7 +60,7 @@ export function ComputerLiveView(props: ComputerLiveViewProps) {
   return <SessionComputer key={identity.current.revision + ":" + props.sessionId} {...props} />;
 }
 
-function SessionComputer({ client, sessionId, className, actionContainer, labels: overrides }: ComputerLiveViewProps) {
+function SessionComputer({ client, sessionId, className, labels: overrides }: ComputerLiveViewProps) {
   const labels = { ...defaults, ...overrides };
   const [portal, setPortal] = useState<HTMLDivElement | null>(null);
   const display = useRef<HTMLDivElement>(null);
@@ -217,27 +215,28 @@ function SessionComputer({ client, sessionId, className, actionContainer, labels
   const live = phase === "interactive";
   const changing = phase === "taking" || phase === "returning";
   const viewing = live || phase === "watching" || changing;
-  const action = viewing && <Button size="sm" type="button" className="caltra-computer-control"
-    disabled={changing || confirming} aria-busy={changing || undefined}
-    onClick={() => void changeControl(!live)}>
-    {phase === "taking" ? labels.taking : phase === "returning" ? labels.returning : live ? labels.handBack : labels.takeControl}
-  </Button>;
+  const status = agentBusy ? labels.agentBusy : live && feedback ? labels[feedback] : labels[phase];
   const pending = phase === "connecting" || phase === "releasing" || phase === "draining";
   return <div className={`caltra-chat caltra-computer-live-view${className ? " " + className : ""}`}
     role="region" aria-label={labels.title} data-color-mode="system">
-    {action && (actionContainer ? createPortal(action, actionContainer) :
-      <div className="caltra-computer-header">{action}</div>)}
-    {viewing && <div className="caltra-computer-actions">
-      <p className="caltra-chat__connection" role="status">{agentBusy ? labels.agentBusy : live && feedback ? labels[feedback] : labels[phase]}</p>
-      <Button size="icon" variant="ghost" type="button" aria-label={labels.sendClipboard} title={labels.sendClipboard}
-        disabled={!live || transferring} onClick={() => { if (live) void transfer("send"); }}>
-        <ClipboardPasteIcon aria-hidden="true" />
+    {viewing && <header className="caltra-computer-header">
+      <p className="caltra-chat__connection" role="status" title={status}>{status}</p>
+      <Button size="sm" type="button" className="caltra-computer-control"
+        disabled={changing || confirming} aria-busy={changing || undefined}
+        onClick={() => void changeControl(!live)}>
+        {phase === "taking" ? labels.taking : phase === "returning" ? labels.returning : live ? labels.handBack : labels.takeControl}
       </Button>
-      <Button size="icon" variant="ghost" type="button" aria-label={labels.copyClipboard} title={labels.copyClipboard}
-        disabled={!live || !canCopy || transferring} onClick={() => { if (live) void transfer("copy"); }}>
-        <ClipboardCopyIcon aria-hidden="true" />
-      </Button>
-    </div>}
+      <div className="caltra-computer-actions">
+        <Button size="icon" variant="ghost" type="button" aria-label={labels.sendClipboard} title={labels.sendClipboard}
+          disabled={!live || transferring} onClick={() => { if (live) void transfer("send"); }}>
+          <ClipboardPasteIcon aria-hidden="true" />
+        </Button>
+        <Button size="icon" variant="ghost" type="button" aria-label={labels.copyClipboard} title={labels.copyClipboard}
+          disabled={!live || !canCopy || transferring} onClick={() => { if (live) void transfer("copy"); }}>
+          <ClipboardCopyIcon aria-hidden="true" />
+        </Button>
+      </div>
+    </header>}
     <div className="relative min-h-0 w-full flex-1 overflow-hidden" aria-busy={pending}>
       <div className="absolute inset-0" ref={display} hidden={!viewing && phase !== "connecting"} aria-hidden={live ? undefined : true} />
       {viewing && !live && <Button type="button" variant="ghost" className="caltra-computer-shield"

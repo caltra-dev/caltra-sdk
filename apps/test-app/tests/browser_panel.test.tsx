@@ -147,7 +147,13 @@ it("only starts the hosted session desktop in the open computer drawer and cance
   expect(desktops.status).not.toHaveBeenCalled();
   fireEvent.click(trigger);
   await waitFor(() => expect(desktops.status.mock.calls).toEqual([["selected-chat"]]));
-  fireEvent.click(screen.getByRole("button", { name: "Close computer use" }));
+  const close = screen.getByRole("button", { name: "Close computer use" });
+  const toolbar = close.closest("header")!;
+  expect(toolbar.children).toHaveLength(2);
+  expect(toolbar.querySelectorAll("button")).toHaveLength(1);
+  expect(toolbar.querySelector("button")).toBe(close);
+  expect(toolbar.contains(screen.getByRole("region", { name: "Session desktop" }))).toBe(false);
+  fireEvent.click(close);
   await act(async () => resolve({ enabled: true, ready: false, controlled: false }));
   expect(desktops.watch).not.toHaveBeenCalled();
   await waitFor(() => expect(document.activeElement).toBe(trigger));

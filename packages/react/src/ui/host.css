@@ -584,24 +584,28 @@
   to { opacity: 0; }
 }
 
+.caltra-computer-live-view { container-type: inline-size; }
+
+/* Equal side tracks keep the control centered when status or clipboard state changes. */
+.caltra-computer-live-view .caltra-computer-header {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) min(8.5rem, 100% - 11.5rem) minmax(0, 1fr);
+  align-items: center;
+  flex: none;
+  gap: .25rem;
+  padding: 0 .75rem .375rem;
+}
+.caltra-computer-live-view .caltra-computer-header p {
+  max-height: 2.75rem;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  margin: 0;
+  padding: 0;
+  line-height: 1.25;
+}
 .caltra-computer-live-view .caltra-computer-actions {
   display: flex;
-  align-items: center;
-  gap: .25rem;
-  padding-inline: .75rem;
-  padding-bottom: .25rem;
-}
-.caltra-computer-live-view .caltra-computer-actions p {
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
-  line-height: 1.125rem;
-  min-height: 2.25rem;
-  flex: 1;
-  margin: 0;
-  padding: .25rem 0;
-  overflow-wrap: anywhere;
+  justify-self: end;
 }
 .caltra-computer-live-view button { min-height: 2.75rem; min-width: 2.75rem; }
 .caltra-computer-live-view canvas:focus-visible {
@@ -624,10 +628,25 @@
 }
 .caltra-computer-live-view .caltra-computer-notice [role="alert"] { color: var(--destructive); }
 
-.caltra-computer-live-view .caltra-computer-header {
-  display: flex;
-  justify-content: center;
-  padding: 0 .75rem .375rem;
+.caltra-computer-live-view .caltra-computer-control {
+  width: 100%;
+  height: 2.75rem;
+  min-width: 0;
+  padding-inline: .375rem;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.2;
+  overflow: hidden;
+  cursor: pointer;
+}
+
+@container (width < 21rem) {
+  .caltra-computer-live-view .caltra-computer-header {
+    grid-template-columns: minmax(0, 1fr) min(7rem, 100% - 9.5rem) minmax(0, 1fr);
+    padding-inline: .375rem;
+  }
+  .caltra-computer-live-view .caltra-computer-header p { font-size: .75rem; }
+  .caltra-computer-live-view .caltra-computer-actions button { min-width: 2.25rem; }
 }
 .caltra-computer-live-view .caltra-computer-shield {
   position: absolute;

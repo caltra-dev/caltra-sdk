@@ -20,7 +20,7 @@ export function SessionDesktop({ client, sessionId }: { client: CaltraClient; se
 
 Mount the viewer when the user opens a desktop and unmount it when they close it. Opening starts or resumes the private session VM in watch mode. The agent can continue acting. Select **Take control** in the header or click the desktop and confirm to pause agent input. The original click is discarded. **Hand back** restores watch mode on the same connection. Only session owners can interact, and the hosted agent needs **Sandbox / VM** enabled. When the agent is still finishing an operation, the stream stays open and you can retry.
 
-The viewer centers its action above the desktop. To put the same button in an existing header, pass that header’s dedicated host element as `actionContainer`. The button is portalled there when connected. The display and input mode stay bound to the same mounted viewer.
+The SDK renders a single header with connection and clipboard feedback on the left, **Take control** or **Hand back** in the center and clipboard buttons on the right. The viewer includes the controls and their styles automatically.
 
 Keyboard input, modifier reset and clipboard controls are active only after the server confirms control. While you control the desktop, the remote canvas accepts keyboard input directly. A quick reopen may wait briefly for the previous connection to close.
 

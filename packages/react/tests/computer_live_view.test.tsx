@@ -368,38 +368,37 @@ it("leaves keyboard focus alone when a clipboard write resolves after the sessio
 
 it("cancels the watch overlay prompt and transfers control on the original canvas only after confirmation", async () => {
   const { client, desktops } = setup();
-  const header = document.createElement("header");
-  document.body.appendChild(header);
-  try {
-    const view = render(<ComputerLiveView client={client} sessionId="chat" actionContainer={header} />);
-    const overlay = await screen.findByRole("button", { name: "Watching the desktop" });
-    const canvas = view.container.querySelector("canvas");
-    expect(header.querySelector("button")?.textContent).toBe("Take control");
-    fireEvent.click(overlay);
-    const dialog = await screen.findByRole("dialog");
-    expect(dialog.textContent).toMatch(/agent/i);
-    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
-    expect(desktops.control).not.toHaveBeenCalled();
-    expect(readOnly()).toBe(true);
-    fireEvent.click(overlay);
-    const modal = await screen.findByRole("dialog");
-    const confirm = Array.from(modal.querySelectorAll("button")).find(button => button.textContent === "Take control")!;
-    fireEvent.click(confirm);
-    await screen.findByRole("button", { name: "Hand back" });
-    expect(desktops.control.mock.calls).toEqual([["chat", lease.leaseId]]);
-    expect(readOnly()).toBe(false);
-    expect(document.activeElement).toBe(canvas);
-    fireEvent.click(screen.getByRole("button", { name: "Hand back" }));
-    expect(readOnly()).toBe(true);
-    await screen.findByRole("button", { name: "Watching the desktop" });
-    expect(desktops.handback.mock.calls).toEqual([["chat", lease.leaseId]]);
-    expect(view.container.querySelector("canvas")).toBe(canvas);
-    expect(socket.open).toHaveBeenCalledOnce();
-    expect(socket.stop).not.toHaveBeenCalled();
-    expect(desktops.release).not.toHaveBeenCalled();
-    expect((screen.getByRole("button", { name: "Copy from desktop" }) as HTMLButtonElement).disabled).toBe(true);
-    view.unmount();
-  } finally { header.remove(); }
+  const view = render(<ComputerLiveView client={client} sessionId="chat" />);
+  const overlay = await screen.findByRole("button", { name: "Watching the desktop" });
+  const canvas = view.container.querySelector("canvas");
+  const header = view.container.querySelector("header")!;
+  expect(screen.getByRole("status").closest("header")).toBe(header);
+  expect(screen.getByRole("button", { name: "Take control" }).closest("header")).toBe(header);
+  expect(screen.getByRole("button", { name: "Copy from desktop" }).closest("header")).toBe(header);
+  fireEvent.click(overlay);
+  const dialog = await screen.findByRole("dialog");
+  expect(dialog.textContent).toMatch(/agent/i);
+  fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  expect(desktops.control).not.toHaveBeenCalled();
+  expect(readOnly()).toBe(true);
+  fireEvent.click(overlay);
+  const modal = await screen.findByRole("dialog");
+  const confirm = Array.from(modal.querySelectorAll("button")).find(button => button.textContent === "Take control")!;
+  fireEvent.click(confirm);
+  expect((await screen.findByRole("button", { name: "Hand back" })).closest("header")).toBe(header);
+  expect(desktops.control.mock.calls).toEqual([["chat", lease.leaseId]]);
+  expect(readOnly()).toBe(false);
+  expect(document.activeElement).toBe(canvas);
+  fireEvent.click(screen.getByRole("button", { name: "Hand back" }));
+  expect(readOnly()).toBe(true);
+  await screen.findByRole("button", { name: "Watching the desktop" });
+  expect(desktops.handback.mock.calls).toEqual([["chat", lease.leaseId]]);
+  expect(view.container.querySelector("canvas")).toBe(canvas);
+  expect(socket.open).toHaveBeenCalledOnce();
+  expect(socket.stop).not.toHaveBeenCalled();
+  expect(desktops.release).not.toHaveBeenCalled();
+  expect((screen.getByRole("button", { name: "Copy from desktop" }) as HTMLButtonElement).disabled).toBe(true);
+  view.unmount();
 });
 
 it("keeps the socket read-only during a delayed control request and discards a late acknowledgement on logout", async () => {
