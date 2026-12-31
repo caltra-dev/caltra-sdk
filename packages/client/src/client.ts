@@ -17,6 +17,7 @@ import { CaltraAuthorizationCodeEndpointProvider } from "./authorization_code_pr
 import { CaltraSessionsClient } from "./sessions.js";
 import { CaltraBrowserProfilesClient } from "./browser_profiles.js";
 import { CaltraDesktopsClient } from "./desktops.js";
+import { CaltraVaultsClient } from "./vaults.js";
 import { CaltraWebCredentialsClient } from "./web_credentials.js";
 import type {
   CaltraMessageInput,
@@ -110,6 +111,7 @@ export class CaltraClient {
   readonly sessions: CaltraSessionsClient;
   readonly browserProfiles: CaltraBrowserProfilesClient;
   readonly desktops: CaltraDesktopsClient;
+  readonly vaults: CaltraVaultsClient;
   readonly webCredentials: CaltraWebCredentialsClient;
   private readonly apiUrl: string;
   private readonly fetchImplementation: typeof fetch;
@@ -164,6 +166,7 @@ export class CaltraClient {
     this.sessions = new CaltraSessionsClient(this);
     this.browserProfiles = new CaltraBrowserProfilesClient(this);
     this.desktops = new CaltraDesktopsClient(this);
+    this.vaults = new CaltraVaultsClient(this);
     this.webCredentials = new CaltraWebCredentialsClient(this);
   }
 
