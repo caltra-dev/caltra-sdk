@@ -50,6 +50,20 @@ Provision the user’s hosted agent through the server SDK before opening the br
 
 `await client.cancelSession(sessionId)` cancels the active turn in an owned active session and returns `{ turn_id: string | null }`; null means already idle. It uses the browser token's `messages:create` permission. Callers should refetch messages after success. API errors propagate normally. Requires the server's `POST /client/v1/sessions/:session_id/cancel` endpoint.
 
+## Workspace vaults
+
+Use `client.vaults.list()` with the signed-in workspace client to get `data` and
+`canCreateCompany`. A vault's `role` controls access. Use `listMemberCandidates(vaultId)`
+to pick a workspace user or an agent by name. Pass the corresponding `{ tenantUserId }`
+or `{ agentIdentityId }` to `grantMember(vaultId, member, role)` or `revokeMember(vaultId, member)`.
+
+`listItems(vaultId)` returns metadata. `getItem(vaultId, itemId)` adds private notes
+for the owner. Pass a password to `createItem` and omit it from `updateItem` to keep
+the existing password. Both return metadata. `generateVaultPassword()` creates a
+24-character password locally with Web Crypto. Keep drafts and notes out of logs,
+query caches and persistent storage. Pass `{ signal }` as the final argument to cancel
+an in-flight vault request.
+
 ## Framework-neutral session runtime (0.10.0)
 
 `CaltraClient` owns authentication and transport. `CaltraSessionRuntime` owns the in-memory state of one session and has no React or UI-framework dependencies. Creating it performs no I/O:

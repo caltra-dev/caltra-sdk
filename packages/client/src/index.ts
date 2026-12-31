@@ -51,6 +51,13 @@ export type { CaltraLivePhotoCaptureSnapshot, CaltraLivePhotoCaptureResult } fro
 
 export { CaltraBrowserProfilesClient } from "./browser_profiles.js";
 export { CaltraDesktopsClient, type CaltraDesktopStatus, type CaltraDesktopLease, type CaltraDesktopControl, type CaltraDesktopScreenshot } from "./desktops.js";
+export { generateVaultPassword } from "./vault_password.js";
+export { CaltraVaultsClient } from "./vaults.js";
+export type {
+  CaltraVault, CaltraVaultList, CaltraVaultCreateInput, CaltraVaultItem, CaltraVaultItemDetail,
+  CaltraVaultItemCreateInput, CaltraVaultItemUpdateInput, CaltraVaultMember, CaltraVaultMemberCandidate,
+  CaltraVaultMemberRole,
+} from "./vaults.js";
 export { CaltraWebCredentialsClient } from "./web_credentials.js";
 export type {
   CaltraBrowserProfile,
