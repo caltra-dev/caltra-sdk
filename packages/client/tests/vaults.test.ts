@@ -3,6 +3,7 @@ import { CaltraApiError, CaltraClient, generateVaultPassword } from "../src/inde
 
 const vaultId = "70000000-0000-4000-8000-000000000001";
 const itemId = "50000000-0000-4000-8000-000000000001";
+const historyId = "40000000-0000-4000-8000-000000000001";
 const userId = "60000000-0000-4000-8000-000000000001";
 const agentId = "80000000-0000-4000-8000-000000000001";
 const principalId = "90000000-0000-4000-8000-000000000001";
@@ -69,7 +70,7 @@ describe("workspace vault management", () => {
     }
   });
 
-  it("keeps passwords write-only, preserves ordered URLs and distinguishes omitted fields from clearing notes", async () => {
+  it("keeps passwords out of item responses, preserves ordered URLs and distinguishes omitted fields from clearing notes", async () => {
     const { vaults, calls } = fixture(
       Response.json({ data: [item] }), Response.json({ ...item, notes: "private" }),
       Response.json(item), Response.json(item), Response.json(item), new Response(null, { status: 204 }),
@@ -92,6 +93,79 @@ describe("workspace vault management", () => {
       ["PATCH", detail, { label: "New" }], ["PATCH", detail, { notes: null, urls: [], password: "replacement" }],
       ["DELETE", detail, undefined],
     ]);
+  });
+
+  it("lists version metadata, reveals only the selected password and restores by ID with confirmed origins", async () => {
+    const previousId = "40000000-0000-4000-8000-000000000002";
+    const earlier = "2026-11-30T00:00:00Z";
+    const { vaults, calls } = fixture(
+      Response.json({ data: [{ id: historyId, replaced_at: date }, { id: previousId, replaced_at: earlier }] }),
+      Response.json({ password: "  current  " }), Response.json({ password: "previous" }),
+      Response.json(item), Response.json({ ...item, urls: [] }),
+    );
+    const options = { signal: new AbortController().signal };
+    expect(await vaults.listPasswordHistory(vaultId, itemId, options)).toEqual([
+      { id: historyId, replacedAt: date }, { id: previousId, replacedAt: earlier },
+    ]);
+    expect(await vaults.revealPassword(vaultId, itemId, undefined, options)).toBe("  current  ");
+    expect(await vaults.revealPassword(vaultId, itemId, historyId, options)).toBe("previous");
+    const origins = ["https://shop.example", "https://id.example"] as const;
+    const restored = await vaults.restorePassword(vaultId, itemId, historyId, origins, options);
+    expect(restored).toMatchObject({ id: itemId, vaultId, urls: item.urls, createdAt: date });
+    expect(restored).not.toHaveProperty("password");
+    await vaults.restorePassword(vaultId, itemId, previousId, [], options);
+    const detail = path + "/items/" + itemId;
+    expect(calls.map(({ method, path, body }) => [method, path, body])).toEqual([
+      ["GET", detail + "/password-history", undefined],
+      ["POST", detail + "/reveal-password", {}],
+      ["POST", detail + "/reveal-password", { history_id: historyId }],
+      ["POST", detail + "/restore-password", { history_id: historyId, confirmed_origins: origins }],
+      ["POST", detail + "/restore-password", { history_id: previousId, confirmed_origins: [] }],
+    ]);
+    for (const { init } of calls) {
+      expect(init?.signal).toBe(options.signal);
+      expect(init?.cache).toBe("no-store");
+      expect(init?.redirect).toBe("error");
+      expect(new Headers(init?.headers).get("authorization")).toBe("Bearer test");
+    }
+  });
+
+  it("redacts malformed history, reveal and restore responses while retaining conflict status", async () => {
+    const secret = "synthetic-test-secret";
+    const { vaults } = fixture(
+      Response.json({ data: [{ id: historyId, replaced_at: date, password: secret }] }),
+      Response.json({ password: secret, extra: secret }), new Error(secret),
+      Response.json({ ...item, password: secret }),
+      Response.json({ code: "request_conflict", detail: secret, request_id: secret }, { status: 409 }),
+    );
+    const errors = await Promise.allSettled([
+      vaults.listPasswordHistory(vaultId, itemId), vaults.revealPassword(vaultId, itemId),
+      vaults.revealPassword(vaultId, itemId, historyId), vaults.restorePassword(vaultId, itemId, historyId, []),
+      vaults.restorePassword(vaultId, itemId, historyId, []),
+    ]);
+    for (const result of errors) {
+      expect(result.status).toBe("rejected");
+      if (result.status === "rejected") {
+        expect(String(result.reason)).not.toContain(secret);
+        expect(JSON.stringify(result.reason)).not.toContain(secret);
+      }
+    }
+    expect(errors[4]).toMatchObject({ reason: { status: 409, code: "request_conflict" } });
+  });
+
+  it("rejects invalid history IDs before dispatch and drops a reveal cancelled during body parsing", async () => {
+    const controller = new AbortController();
+    const response = Response.json({ password: "synthetic" });
+    const { vaults, calls } = fixture(response);
+    await expect(vaults.revealPassword(vaultId, itemId, "")).rejects.toThrow();
+    await expect(vaults.restorePassword(vaultId, itemId, "invalid", [])).rejects.toThrow();
+    expect(calls).toHaveLength(0);
+    vi.spyOn(response, "json").mockImplementation(async () => {
+      controller.abort("private reason");
+      return { password: "synthetic" };
+    });
+    await expect(vaults.revealPassword(vaultId, itemId, undefined, { signal: controller.signal }))
+      .rejects.toMatchObject({ name: "AbortError", message: "Vault request aborted." });
   });
 
   it("keeps user and agent identities distinct in candidate, membership and grant operations", async () => {

@@ -60,9 +60,20 @@ or `{ agentIdentityId }` to `grantMember(vaultId, member, role)` or `revokeMembe
 `listItems(vaultId)` returns metadata. `getItem(vaultId, itemId)` adds private notes
 for the owner. Pass a password to `createItem` and omit it from `updateItem` to keep
 the existing password. Both return metadata. `generateVaultPassword()` creates a
-24-character password locally with Web Crypto. Keep drafts and notes out of logs,
+24-character password locally with Web Crypto. Keep passwords, drafts and notes out of logs,
 query caches and persistent storage. Pass `{ signal }` as the final argument to cancel
 an in-flight vault request.
+
+Vault owners with `vaults:reveal` can use `listPasswordHistory(vaultId, itemId)` to
+get previous versions as `{ id, replacedAt }`, newest first. Call
+`revealPassword(vaultId, itemId, historyId)` only on explicit user action. Pass
+`undefined` for the current password when supplying cancellation options.
+Both operations require `vaults:read`.
+
+With `vaults:write` and `vaults:reveal`, call
+`restorePassword(vaultId, itemId, historyId, confirmedOrigins)` to restore by ID.
+Pass the unique HTTP(S) origins shown to the owner for confirmation, or `[]` for
+an item without URLs. On a conflict, reload the item and ask for confirmation again.
 
 ## Framework-neutral session runtime (0.10.0)
 

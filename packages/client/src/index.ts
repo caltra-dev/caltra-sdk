@@ -56,7 +56,7 @@ export { CaltraVaultsClient } from "./vaults.js";
 export type {
   CaltraVault, CaltraVaultList, CaltraVaultCreateInput, CaltraVaultItem, CaltraVaultItemDetail,
   CaltraVaultItemCreateInput, CaltraVaultItemUpdateInput, CaltraVaultMember, CaltraVaultMemberCandidate,
-  CaltraVaultMemberRole,
+  CaltraVaultMemberRole, CaltraVaultPasswordHistoryEntry,
 } from "./vaults.js";
 export { CaltraWebCredentialsClient } from "./web_credentials.js";
 export type {
