@@ -22,6 +22,10 @@ const Item = ItemFields.transform(({ vault_id, created_at, ...item }) => ({
 }));
 const Detail = ItemFields.extend({ notes: z.string().nullable() })
   .transform(({ vault_id, created_at, ...item }) => ({ ...item, vaultId: vault_id, createdAt: created_at }));
+const PasswordHistoryEntry = z.strictObject({ id: z.uuid(), replaced_at: z.string() })
+  .transform(({ id, replaced_at }) => ({ id, replacedAt: replaced_at }));
+const PasswordHistory = z.strictObject({ data: z.array(PasswordHistoryEntry) });
+const RevealedPassword = z.strictObject({ password: z.string() });
 
 const CandidateFields = z.strictObject({
   tenant_principal_id: z.uuid(), tenant_user_id: z.uuid().nullable(),
@@ -43,6 +47,7 @@ export type CaltraVault = z.infer<typeof Vault>;
 export type CaltraVaultList = z.infer<typeof VaultList>;
 export type CaltraVaultItem = z.infer<typeof Item>;
 export type CaltraVaultItemDetail = z.infer<typeof Detail>;
+export type CaltraVaultPasswordHistoryEntry = z.infer<typeof PasswordHistoryEntry>;
 export type CaltraVaultMemberCandidate = z.infer<typeof Candidate>;
 export type CaltraVaultMember = z.infer<typeof Member>;
 export type CaltraVaultMemberRole = z.infer<typeof MemberRole>;
@@ -63,7 +68,7 @@ const problemCodes = new Set([
   "rate_limited", "internal_error", "invalid_response",
 ]);
 
-/** Manages vaults in the current client workspace. Passwords are accepted only on item writes. */
+/** Manages workspace vaults. Only an explicit reveal returns a plaintext password. */
 export class CaltraVaultsClient {
   constructor(private readonly client: CaltraClient) {}
 
@@ -109,6 +114,31 @@ export class CaltraVaultsClient {
     return this.request(this.path(id, "/items/" + z.uuid().parse(itemId)), undefined, options, "DELETE");
   }
 
+  /** Lists prior versions in server order, newest first, with replacement times only. */
+  async listPasswordHistory(id: string, itemId: string, options?: RequestOptions): Promise<CaltraVaultPasswordHistoryEntry[]> {
+    const path = this.path(id, `/items/${z.uuid().parse(itemId)}/password-history`);
+    const page = await this.request(path, PasswordHistory, options);
+    return page.data;
+  }
+
+  /** Omit historyId for the current password. Keep the result out of caches and logs. */
+  async revealPassword(id: string, itemId: string, historyId?: string, options?: RequestOptions): Promise<string> {
+    const path = this.path(id, `/items/${z.uuid().parse(itemId)}/reveal-password`);
+    const body = historyId === undefined ? {} : { history_id: z.uuid().parse(historyId) };
+    const result = await this.request(path, RevealedPassword, options, "POST", body);
+    return result.password;
+  }
+
+  /** Restore by reference using the exact set of origins the owner confirmed. */
+  async restorePassword(
+    id: string, itemId: string, historyId: string, confirmedOrigins: readonly string[], options?: RequestOptions,
+  ): Promise<CaltraVaultItem> {
+    const path = this.path(id, `/items/${z.uuid().parse(itemId)}/restore-password`);
+    return this.request(path, Item, options, "POST", {
+      history_id: z.uuid().parse(historyId), confirmed_origins: confirmedOrigins,
+    });
+  }
+
   async listMembers(id: string, options?: RequestOptions): Promise<CaltraVaultMember[]> {
     const page = await this.request(this.path(id, "/members"), z.strictObject({ data: z.array(Member) }), options);
     return page.data;
@@ -147,10 +177,14 @@ export class CaltraVaultsClient {
         init.headers = { "content-type": "application/json" };
         init.body = JSON.stringify(body);
       }
-      if (schema) return await this.client.requestResource(path, schema, init);
-      await this.client.requestNoContent(path, init);
+      const result = schema
+        ? await this.client.requestResource(path, schema, init)
+        : await this.client.requestNoContent(path, init);
+      // A custom transport can complete despite cancellation. Discard late secrets as well.
+      options?.signal?.throwIfAborted();
+      return result;
     } catch (error) {
-      // Neither transport exceptions nor server problems are safe to display verbatim after a write.
+      // Transport errors and server problems can reflect secrets on writes and reveals.
       if (options?.signal?.aborted) throw new DOMException("Vault request aborted.", "AbortError");
       if (error instanceof CaltraApiError) {
         throw new CaltraApiError({
