@@ -55,7 +55,17 @@ Provision the user’s hosted agent through the server SDK before opening the br
 Use `client.vaults.list()` with the signed-in workspace client to get `data` and
 `canCreateCompany`. A vault's `role` controls access. Use `listMemberCandidates(vaultId)`
 to pick a workspace user or an agent by name. Pass the corresponding `{ tenantUserId }`
-or `{ agentIdentityId }` to `grantMember(vaultId, member, role)` or `revokeMember(vaultId, member)`.
+or `{ agentIdentityId }` to `grantMember(vaultId, member)` or `revokeMember(vaultId, member)`.
+The owner manages access, vault settings and private notes. Ownership is derived.
+Every explicit membership has role `user`, the default and only supported grant role.
+Replace previous `editor` grants in calling code by omitting the role argument.
+
+Human members can edit items. Agents can search and fill credentials by default.
+Pass `{ agentIdentityId, canManageItems: true }` to also allow item management when
+the acting user has permission. Omit this flag for humans. `listMembers(vaultId)`
+returns `canManageItems` for each grant. It is always false for humans and describes
+only the agent-specific permission. Agents cannot reveal passwords, read notes,
+restore versions or manage access.
 
 `listItems(vaultId)` returns metadata. `getItem(vaultId, itemId)` adds private notes
 for the owner. Pass a password to `createItem` and omit it from `updateItem` to keep
@@ -64,15 +74,15 @@ the existing password. Both return metadata. `generateVaultPassword()` creates a
 query caches and persistent storage. Pass `{ signal }` as the final argument to cancel
 an in-flight vault request.
 
-Vault owners with `vaults:reveal` can use `listPasswordHistory(vaultId, itemId)` to
+Signed-in owners and human members with `vaults:reveal` can use `listPasswordHistory(vaultId, itemId)` to
 get previous versions as `{ id, replacedAt }`, newest first. Call
-`revealPassword(vaultId, itemId, historyId)` only on explicit user action. Pass
+`revealPassword(vaultId, itemId, historyId)` only when the user requests a reveal or copy. Pass
 `undefined` for the current password when supplying cancellation options.
 Both operations require `vaults:read`.
 
 With `vaults:write` and `vaults:reveal`, call
 `restorePassword(vaultId, itemId, historyId, confirmedOrigins)` to restore by ID.
-Pass the unique HTTP(S) origins shown to the owner for confirmation, or `[]` for
+Pass the unique HTTP(S) origins shown to the user for confirmation, or `[]` for
 an item without URLs. On a conflict, reload the item and ask for confirmation again.
 
 ## Framework-neutral session runtime (0.10.0)
