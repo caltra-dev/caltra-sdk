@@ -4,10 +4,14 @@ import { CaltraApiError } from "./error.js";
 import { CaltraMemberBody } from "./members.js";
 import type { CaltraMember } from "./types.js";
 
-const MemberRole = z.enum(["user", "editor"]);
+const MemberRole = z.literal("user");
+const MemberGrant = z.union([
+  z.strictObject({ tenantUserId: z.uuid(), confirmPasswordAccess: z.literal(true) }),
+  z.strictObject({ agentIdentityId: z.uuid(), canManageItems: z.boolean().default(false) }),
+]);
 const Vault = z.strictObject({
   id: z.uuid(), name: z.string(), kind: z.enum(["personal", "company", "shared"]),
-  role: z.enum(["owner", ...MemberRole.options]), created_at: z.string(),
+  role: z.enum(["owner", MemberRole.value]), created_at: z.string(),
 }).transform(({ created_at, ...vault }) => ({ ...vault, createdAt: created_at }));
 const VaultList = z.strictObject({ data: z.array(Vault), can_create_company: z.boolean() })
   .transform(page => ({ data: page.data, canCreateCompany: page.can_create_company }));
@@ -37,10 +41,10 @@ const presentCandidate = (candidate: z.infer<typeof CandidateFields>) => ({
 });
 const Candidate = CandidateFields.transform(presentCandidate);
 const Member = CandidateFields.extend({
-  role: MemberRole, starts_at: z.string(), expires_at: z.string().nullable(),
+  role: MemberRole, can_manage_items: z.boolean(), starts_at: z.string(), expires_at: z.string().nullable(),
 }).transform(member => ({
   ...presentCandidate(member),
-  role: member.role, startsAt: member.starts_at, expiresAt: member.expires_at,
+  role: member.role, canManageItems: member.can_manage_items, startsAt: member.starts_at, expiresAt: member.expires_at,
 }));
 
 export type CaltraVault = z.infer<typeof Vault>;
@@ -51,6 +55,9 @@ export type CaltraVaultPasswordHistoryEntry = z.infer<typeof PasswordHistoryEntr
 export type CaltraVaultMemberCandidate = z.infer<typeof Candidate>;
 export type CaltraVaultMember = z.infer<typeof Member>;
 export type CaltraVaultMemberRole = z.infer<typeof MemberRole>;
+export type CaltraVaultMemberGrant =
+  | { tenantUserId: string; confirmPasswordAccess: true; canManageItems?: never; agentIdentityId?: never }
+  | { agentIdentityId: string; canManageItems?: boolean; confirmPasswordAccess?: never; tenantUserId?: never };
 export type CaltraVaultCreateInput = { name: string; kind?: "company" | "shared" };
 export type CaltraVaultItemCreateInput = {
   label: string;
@@ -129,7 +136,7 @@ export class CaltraVaultsClient {
     return result.password;
   }
 
-  /** Restore by reference using the exact set of origins the owner confirmed. */
+  /** Restore by reference using the exact set of origins the signed-in user confirmed. */
   async restorePassword(
     id: string, itemId: string, historyId: string, confirmedOrigins: readonly string[], options?: RequestOptions,
   ): Promise<CaltraVaultItem> {
@@ -149,8 +156,15 @@ export class CaltraVaultsClient {
     return page.data;
   }
 
-  grantMember(id: string, member: CaltraMember, role: CaltraVaultMemberRole, options?: RequestOptions): Promise<void> {
-    return this.request(this.path(id, "/members"), undefined, options, "PUT", { ...CaltraMemberBody.toWire(member), role });
+  /** Human grants expose passwords. Require explicit owner confirmation even from untyped callers. */
+  async grantMember(
+    id: string, member: CaltraVaultMemberGrant, role: CaltraVaultMemberRole = "user", options?: RequestOptions,
+  ): Promise<void> {
+    const grant = MemberGrant.parse(member);
+    const body = "agentIdentityId" in grant
+      ? { agent_identity_id: grant.agentIdentityId, can_manage_items: grant.canManageItems }
+      : { tenant_user_id: grant.tenantUserId, confirm_password_access: grant.confirmPasswordAccess };
+    return this.request(this.path(id, "/members"), undefined, options, "PUT", { ...body, role: MemberRole.parse(role) });
   }
 
   revokeMember(id: string, member: CaltraMember, options?: RequestOptions): Promise<void> {
