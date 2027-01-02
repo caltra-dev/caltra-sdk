@@ -188,7 +188,7 @@ describe("workspace vault management", () => {
       { ...candidates[0], role: "user", canManageItems: false, startsAt: date, expiresAt: null },
       { ...candidates[1], role: "user", canManageItems: true, startsAt: date, expiresAt: null },
     ]);
-    await vaults.grantMember(vaultId, { tenantUserId: userId });
+    await vaults.grantMember(vaultId, { tenantUserId: userId, confirmPasswordAccess: true });
     const signal = new AbortController().signal;
     await vaults.grantMember(vaultId, { agentIdentityId: agentId });
     await vaults.grantMember(vaultId, { agentIdentityId: agentId, canManageItems: true }, "user", { signal });
@@ -197,11 +197,24 @@ describe("workspace vault management", () => {
     const members = path + "/members";
     expect(calls.map(({ method, path, body }) => [method, path, body])).toEqual([
       ["GET", path + "/member-candidates", undefined], ["GET", members, undefined],
-      ["PUT", members, { tenant_user_id: userId, role: "user" }],
+      ["PUT", members, { tenant_user_id: userId, role: "user", confirm_password_access: true }],
       ["PUT", members, { agent_identity_id: agentId, role: "user", can_manage_items: false }],
       ["PUT", members, { agent_identity_id: agentId, role: "user", can_manage_items: true }],
       ["DELETE", members, { tenant_user_id: userId }],
     ]);
+  });
+
+  it("requires explicit password confirmation for humans and forbids it for agents", async () => {
+    const { vaults, calls } = fixture();
+    // @ts-expect-error Old fill-only grants must fail before dispatch.
+    await expect(vaults.grantMember(vaultId, { tenantUserId: userId })).rejects.toThrow();
+    // @ts-expect-error Only literal true confirms password access.
+    await expect(vaults.grantMember(vaultId, { tenantUserId: userId, confirmPasswordAccess: false })).rejects.toThrow();
+    // @ts-expect-error Agents cannot receive password access.
+    await expect(vaults.grantMember(vaultId, { agentIdentityId: agentId, confirmPasswordAccess: true })).rejects.toThrow();
+    // @ts-expect-error No grant may target both a human and an agent.
+    await expect(vaults.grantMember(vaultId, { tenantUserId: userId, agentIdentityId: agentId, confirmPasswordAccess: true })).rejects.toThrow();
+    expect(calls).toHaveLength(0);
   });
 
   it.each(["owner", "editor"])("rejects %s as an explicit membership on grants and reads", async role => {
@@ -209,7 +222,7 @@ describe("workspace vault management", () => {
       Response.json({ data: [{ ...candidate, role, can_manage_items: false, starts_at: date, expires_at: null }] }),
     );
     // @ts-expect-error Untyped consumers can still supply obsolete or owner roles at runtime.
-    await expect(vaults.grantMember(vaultId, { tenantUserId: userId }, role)).rejects.toThrow();
+    await expect(vaults.grantMember(vaultId, { tenantUserId: userId, confirmPasswordAccess: true }, role)).rejects.toThrow();
     expect(calls).toHaveLength(0);
     await expect(vaults.listMembers(vaultId)).rejects.toThrow("The vault request failed.");
   });

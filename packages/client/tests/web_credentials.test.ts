@@ -34,7 +34,14 @@ describe("web credentials client", () => {
     expect(JSON.stringify(created)).not.toContain("s3cret");
   });
 
-  it("lists, shares, unshares and deletes", async () => {
+  it("blocks legacy human grants before dispatch", async () => {
+    const { client, calls } = clientWith(() => new Response(null, { status: 204 }));
+    // @ts-expect-error Human grants require explicit confirmation through vaults.grantMember.
+    await expect(client.webCredentials.addMember(credentialId, { tenantUserId: userId })).rejects.toThrow();
+    expect(calls).toHaveLength(0);
+  });
+
+  it("lists, shares with agents, revokes human access and deletes", async () => {
     const { client, calls } = clientWith(({ method, url }) => method === "GET" && url.endsWith("/web-credentials")
       ? Response.json({ data: [credential] }) : new Response(null, { status: 204 }));
     expect(await client.webCredentials.list()).toHaveLength(1);

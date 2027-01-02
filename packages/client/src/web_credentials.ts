@@ -31,9 +31,11 @@ export class CaltraWebCredentialsClient {
     return page.data.map((credential) => this.present(credential));
   }
 
-  async addMember(id: string, member: CaltraMember): Promise<void> {
+  /** Use vaults.grantMember with explicit password access confirmation to share with a human. */
+  async addMember(id: string, member: { agentIdentityId: string; tenantUserId?: never }): Promise<void> {
+    const agent = z.strictObject({ agentIdentityId: z.uuid() }).parse(member);
     await this.client.requestNoContent(`/web-credentials/${encodeURIComponent(id)}/members`, {
-      method: "PUT", headers: JSON_HEADERS, body: JSON.stringify(CaltraMemberBody.toWire(member)),
+      method: "PUT", headers: JSON_HEADERS, body: JSON.stringify(CaltraMemberBody.toWire(agent)),
     });
   }
 

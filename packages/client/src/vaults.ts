@@ -5,6 +5,10 @@ import { CaltraMemberBody } from "./members.js";
 import type { CaltraMember } from "./types.js";
 
 const MemberRole = z.literal("user");
+const MemberGrant = z.union([
+  z.strictObject({ tenantUserId: z.uuid(), confirmPasswordAccess: z.literal(true) }),
+  z.strictObject({ agentIdentityId: z.uuid(), canManageItems: z.boolean().default(false) }),
+]);
 const Vault = z.strictObject({
   id: z.uuid(), name: z.string(), kind: z.enum(["personal", "company", "shared"]),
   role: z.enum(["owner", MemberRole.value]), created_at: z.string(),
@@ -52,8 +56,8 @@ export type CaltraVaultMemberCandidate = z.infer<typeof Candidate>;
 export type CaltraVaultMember = z.infer<typeof Member>;
 export type CaltraVaultMemberRole = z.infer<typeof MemberRole>;
 export type CaltraVaultMemberGrant =
-  | { tenantUserId: string; canManageItems?: never }
-  | { agentIdentityId: string; canManageItems?: boolean };
+  | { tenantUserId: string; confirmPasswordAccess: true; canManageItems?: never; agentIdentityId?: never }
+  | { agentIdentityId: string; canManageItems?: boolean; confirmPasswordAccess?: never; tenantUserId?: never };
 export type CaltraVaultCreateInput = { name: string; kind?: "company" | "shared" };
 export type CaltraVaultItemCreateInput = {
   label: string;
@@ -152,14 +156,15 @@ export class CaltraVaultsClient {
     return page.data;
   }
 
-  /** Only owners can grant access. Ownership is derived from the vault and cannot be granted. */
+  /** Human grants expose passwords. Require explicit owner confirmation even from untyped callers. */
   async grantMember(
     id: string, member: CaltraVaultMemberGrant, role: CaltraVaultMemberRole = "user", options?: RequestOptions,
   ): Promise<void> {
-    return this.request(this.path(id, "/members"), undefined, options, "PUT", {
-      ...CaltraMemberBody.toWire(member), role: MemberRole.parse(role),
-      ...("agentIdentityId" in member ? { can_manage_items: member.canManageItems ?? false } : {}),
-    });
+    const grant = MemberGrant.parse(member);
+    const body = "agentIdentityId" in grant
+      ? { agent_identity_id: grant.agentIdentityId, can_manage_items: grant.canManageItems }
+      : { tenant_user_id: grant.tenantUserId, confirm_password_access: grant.confirmPasswordAccess };
+    return this.request(this.path(id, "/members"), undefined, options, "PUT", { ...body, role: MemberRole.parse(role) });
   }
 
   revokeMember(id: string, member: CaltraMember, options?: RequestOptions): Promise<void> {

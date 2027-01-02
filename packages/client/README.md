@@ -53,19 +53,35 @@ Provision the user’s hosted agent through the server SDK before opening the br
 ## Workspace vaults
 
 Use `client.vaults.list()` with the signed-in workspace client to get `data` and
-`canCreateCompany`. A vault's `role` controls access. Use `listMemberCandidates(vaultId)`
-to pick a workspace user or an agent by name. Pass the corresponding `{ tenantUserId }`
-or `{ agentIdentityId }` to `grantMember(vaultId, member)` or `revokeMember(vaultId, member)`.
-The owner manages access, vault settings and private notes. Ownership is derived.
-Every explicit membership has role `user`, the default and only supported grant role.
-Replace previous `editor` grants in calling code by omitting the role argument.
+`canCreateCompany`. The vault's derived `owner` manages access, settings and private
+notes. Use `listMemberCandidates(vaultId)` to pick a workspace user or an agent by name.
 
-Human members can edit items. Agents can search and fill credentials by default.
+### Upgrading to 0.38.0
+
+Upgrade clients that call `listMembers(vaultId)` alongside the API. Each member now
+includes `can_manage_items` on the wire. Earlier strict clients reject nonempty rosters.
+The sole grant role is `user`. Remove the former `editor` argument.
+
+Human grants now allow editing items and accessing current and previous passwords.
+Show the owner what access the recipient will receive and ask for confirmation.
+Only after the owner agrees, call
+`client.vaults.grantMember(vaultId, { tenantUserId, confirmPasswordAccess: true })`.
+This requires an unrestricted browser token with `vaults:write` and `vaults:reveal`.
+The SDK rejects unconfirmed grants before sending a request. Ask for fresh confirmation
+when replacing an old fill-only grant.
+
+Use `grantMember(vaultId, { agentIdentityId })` for agent search and fill access.
 Pass `{ agentIdentityId, canManageItems: true }` to also allow item management when
-the acting user has permission. Omit this flag for humans. `listMembers(vaultId)`
+the acting user has permission. Omit `confirmPasswordAccess` for agents. `listMembers(vaultId)`
 returns `canManageItems` for each grant. It is always false for humans and describes
 only the agent-specific permission. Agents cannot reveal passwords, read notes,
 restore versions or manage access.
+
+Legacy `webCredentials.addMember` supports agents only. To revoke access, pass
+`{ tenantUserId }` or `{ agentIdentityId }` to `vaults.revokeMember` or
+`webCredentials.removeMember` with the corresponding vault or credential ID.
+
+### Working with items
 
 `listItems(vaultId)` returns metadata. `getItem(vaultId, itemId)` adds private notes
 for the owner. Pass a password to `createItem` and omit it from `updateItem` to keep
